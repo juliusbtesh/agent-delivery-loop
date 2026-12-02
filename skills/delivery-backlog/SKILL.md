@@ -20,6 +20,12 @@ Use the project's existing task source. Read `AGENTS.md` and `AGENT_WORKFLOW.md`
 - Add, reprioritize, or change status only when requested. Preserve the backlog's format and existing decisions. Give each dispatchable task a stable, unique slug or issue ID.
 - Capture enough context for a later agent to act: desired outcome, scope, prerequisites, reuse opportunities, non-goals, and observable acceptance checks. Flag missing prerequisites without silently filling them in.
 
+## Optional fresh-eyes review
+
+Offer a read-only review before finalizing the dispatch when materially different interpretations could change behavior, acceptance, or a hard-to-reverse decision. When the user opts in or project rules require it, draft the relevant requirements and checks before preparing the task worktree. Give a reviewer in a fresh context only the draft and referenced project material needed to understand it. Keep the drafting conversation and preferred answers out of the handoff.
+
+Ask for concrete findings: cite the written rule, show the competing interpretations or missing prerequisite, and give an observable case that would distinguish them. Bring material decisions back to the owner and record the resolution in the canonical requirement or dispatch before marking it ready. Speculative improvements can stay out of scope. If a fresh context is unavailable, report that and offer a manual handoff. Keep unresolved material decisions open and follow any project-specific review requirement. The post-implementation audit still applies. A read-only spec review can happen while prerequisites are pending without dispatching work.
+
 ## Dispatch
 
 When asked to prepare a task for implementation:
