@@ -17,6 +17,10 @@ The coordinator owns the dispatch as well as the handoffs. When the user decides
 
 Default to at most two remediation rounds per task unless the user sets another limit. A tool failure, missing access, material scope change, or unresolved audit finding at the limit stops that task and returns it to the user. Never convert a failed or unverified audit into acceptance to keep the queue moving.
 
+## Manual session boundaries
+
+Keep a project planning session for task selection and owner decisions. For each approved dispatch, open a fresh implementation session in the recorded task worktree. Give it the dispatch path and relevant repository rules. Use a separate fresh audit session for that task, with the same worktree, dispatch and implementation summary. Reuse the respective sessions for remediation rounds within the same task when available. Start fresh sessions for the next task. Record decisions and evidence in the existing project and handoff files so a new session can work without the prior chat transcript.
+
 ## Run one task
 
 1. Use an existing current dispatch for the selected task, or have `delivery-backlog` prepare one on a task-specific feature branch. Do not overwrite an active round merely to restart the loop. Confirm the integration branch, parent branch, exact base commit, feature branch, worktree, prerequisites, and acceptance checks. For an older in-progress dispatch missing branch fields, reconcile its actual checkout and baseline before continuing; do not silently transplant the work. Give all agents that worktree path. Every task runs in its own new worktree on its own feature branch; never in the main checkout. The integration branch is the one the project's workflow names; when it names none, `delivery-backlog` uses `development` if that branch exists and asks otherwise. Keep implementation and audit sequential on the same task; do not dispatch another task in that worktree while one is awaiting audit.
