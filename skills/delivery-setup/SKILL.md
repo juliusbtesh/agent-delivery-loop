@@ -25,7 +25,7 @@ Record in `AGENT_WORKFLOW.md`, or reference its canonical architecture document:
 
 Use `delivery-docs` or `delivery-diagrams` when setup requires substantive artifact authoring. A small workflow edit or link does not need both. Record available boundary, documentation and diagram checks, distinguishing existing commands from proposed checks. Unresolved ownership or dependency decisions that affect a task must be resolved before its implementation; unrelated future choices need not block setup.
 
-Record existing regression, eval and live walkthrough conventions when relevant, including fixture ownership, evidence locations and supported environments. Route quality measurement to `delivery-evals`; see the live walkthrough reference in `delivery-audit` for user journeys.
+Record existing regression, eval and live walkthrough conventions when relevant, including fixture ownership, evidence locations and supported environments. Route quality measurement to `delivery-evals`; see the live walkthrough reference in `delivery-audit` for user journeys. When the project has visual review conventions, record standard viewports, the evidence location and retention policy, and which changes require explicit owner approval before commit. Use the audit walkthrough guide for the default task-scoped evidence location.
 
 ## Fresh project
 

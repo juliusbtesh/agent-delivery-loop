@@ -57,6 +57,14 @@ The [live walkthrough guide](skills/delivery-audit/references/live-walkthrough.m
 
 Record the choice and its rationale. If a prerequisite is unavailable, try at most one targeted recovery when there is a concrete, authorized fix. Then stop the walkthrough, finish independent checks and report the missing evidence. Optional gaps are limitations. A required gap returns **Cannot verify** unless project rules allow an owner waiver. Reproduced defects go through remediation, followed by a replay of the affected path and neighboring transitions.
 
+### Screenshots and pre-commit visual review
+
+For visible changes, the audit can attach screenshots of the running build. Responsive changes should show the affected state at each applicable standard breakpoint, with viewport dimensions and state labeled. Capture both sides of a changed breakpoint when the layout transition matters. Use a short recording or frames for interactions that a still image cannot show.
+
+To require a human visual review, put the gate in the project workflow or the task dispatch. For example, “Show the audited empty and populated views at our mobile, tablet, and desktop breakpoints. Wait for my visual approval before committing.” The audit reports the technical verdict and evidence while the task remains open. The normal closure path applies when no visual gate was selected.
+
+Keep evidence in the project’s designated location or, by default, under `.agent-delivery/dispatch/<task-slug>/evidence/round-<n>/` in the task worktree. Link clearly named captures from the handoff. Keep raw evidence local, commit selected artifacts only when the project calls for it, and preserve evidence still referenced before worktree cleanup.
+
 ## Familiar commands
 
 In Claude Code, the skill directory name becomes its slash command. After installing the ten skills, use their full names; the three shorter commands are optional personal aliases:
