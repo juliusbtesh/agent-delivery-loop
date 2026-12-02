@@ -59,7 +59,7 @@ Record the choice and its rationale. If a prerequisite is unavailable, try at mo
 
 ### Screenshots and pre-commit visual review
 
-For visible changes, the audit can attach screenshots of the running build. Responsive changes should show the affected state at each applicable standard breakpoint, with viewport dimensions and state labeled. Capture both sides of a changed breakpoint when the layout transition matters. Use a short recording or frames for interactions that a still image cannot show.
+For visible changes, the audit can attach screenshots of the running build. Responsive changes should show the affected state at each applicable standard breakpoint, with viewport dimensions and state labeled. Capture both sides of a changed breakpoint when the layout transition matters. Use a short GIF, recording, or sequence of frames for interactions that a still image cannot show.
 
 To require a human visual review, put the gate in the project workflow or the task dispatch. For example, “Show the audited empty and populated views at our mobile, tablet, and desktop breakpoints. Wait for my visual approval before committing.” The audit reports the technical verdict and evidence while the task remains open. The normal closure path applies when no visual gate was selected.
 

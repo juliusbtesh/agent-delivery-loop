@@ -15,7 +15,7 @@ Automated browser checks can drive the normal interface and count for the steps 
 
 ## Rendered evidence and owner review
 
-For visible changes, capture the running build when useful or when the dispatch requires it. For responsive UI, show the changed state at representative viewport sizes for each applicable project breakpoint, including both sides of a breakpoint when its transition changed. Use the project's standard sizes when defined; otherwise choose representative narrow, medium and wide sizes for the supported surfaces. Label each capture with viewport dimensions and state. Include before and after when useful, and a short recording or a sequence of frames when motion or navigation matters. Link the captures from the handoff and present the relevant ones to the owner.
+For visible changes, capture the running build when useful or when the dispatch requires it. For responsive UI, show the changed state at representative viewport sizes for each applicable project breakpoint, including both sides of a breakpoint when its transition changed. Use the project's standard sizes when defined; otherwise choose representative narrow, medium and wide sizes for the supported surfaces. Label each capture with viewport dimensions and state. Include before and after when useful, and a short GIF, recording, or sequence of frames when motion or navigation matters. Use a GIF for brief, silent interactions and a recording when audio or precise timing matters. Link the captures from the handoff and present the relevant ones to the owner.
 
 ### Evidence placement
 
