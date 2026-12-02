@@ -15,6 +15,9 @@ SKILLS = (
     "delivery-audit",
     "delivery-loop",
     "delivery-promote",
+    "delivery-docs",
+    "delivery-diagrams",
+    "delivery-evals",
 )
 CLAUDE_ALIASES = {
     "backlog": "delivery-backlog",
