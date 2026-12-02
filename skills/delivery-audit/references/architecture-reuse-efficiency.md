@@ -15,6 +15,10 @@ Does the change solve the need the way this codebase already solves it, without 
 - Accept a justified departure. Flag an inconsistency when it introduces a concrete behaviour gap, avoidable overhead, a duplicated responsibility or a repository rule violation, and explain why the established path is a viable alternative and what it would cost. When intent or workload evidence is missing, state the uncertainty; novelty alone is not a defect.
 - Check, where relevant: naming, error handling, authorization gates, persistence, migration and backfill, logging, feature flags, dependency registration, serialization, null handling and tests.
 
+## Placement and dependency boundaries
+
+Compare new and changed files with the project's module map, placement conventions and allowed dependency directions. Trace relevant imports/calls across boundaries: private-internal imports, cycles, domain logic in controllers or scripts, and shared folders that obscure ownership. Inspect affected diagrams and module documentation against those relationships. Name a concrete responsibility, coupling consequence or project rule violation; do not demand a preferred folder structure or a new abstraction merely for symmetry. When the project has no recorded rule, distinguish an observed maintainability problem from an unchosen architecture decision.
+
 ## Duplication and reuse
 
 - Search for existing helpers, components, queries, validators and business rules that overlap the changed code, including a new method that repeats one that already exists. Look for semantic duplication as well as copy and paste: two implementations of one rule drift apart even when their syntax differs. Name the overlapping locations and the maintenance cost, inconsistency risk or repeated runtime work.

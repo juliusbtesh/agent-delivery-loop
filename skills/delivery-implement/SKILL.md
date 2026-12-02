@@ -16,6 +16,8 @@ The invocation argument is the dispatch slug. Work in the feature branch and wor
 
 ## Implement and verify
 
+- Check the dispatch's placement and artifact obligations against the actual project. Put reusable logic in its owning module and keep entry points/adapters within their defined responsibility. Preserve public/private and dependency boundaries; if a necessary boundary change is outside the approved scope, return it to the coordinator instead of scattering a workaround.
+- Update affected canonical docs and diagrams alongside the behavior, using `delivery-docs` or `delivery-diagrams` for substantive work when applicable. If a newly affected artifact was missed in dispatch, address it within scope or report the scope conflict. Do not create a document or diagram merely to fill a checklist.
 - Make the smallest coherent change that satisfies the outcome. Use existing project patterns and follow the user's scope.
 - Run the affected tests, lint/build checks, and observable checks in the dispatch or `AGENT_WORKFLOW.md`. Do not claim a check passed unless it ran and produced that result.
 - Update the project's backlog or status files when the task requires it. Keep the task in progress until an independent audit accepts it; record outstanding deployment or device checks honestly.
@@ -39,6 +41,9 @@ Worktree: <checkout path used>
 
 ## Verification
 <Exact commands, results, and meaningful counts; note anything not run>
+
+## Structure and artifacts
+<Placement and dependency decisions; canonical documentation/diagram updates or why none were needed; checks and rendering limits>
 
 ## Invariants and limitations
 <Project-specific boundaries checked, deviations, remaining work>
