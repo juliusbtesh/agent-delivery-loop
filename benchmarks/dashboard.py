@@ -109,6 +109,18 @@ def view(report, source, key, evidence):
             'quota_windows': usage.get('quota_windows') or {},
         },
         'timing': report.get('timing') or {},
+        'harness': {
+            'routing_sha256': report.get('routing_sha256'),
+            'tool_calls': number(report.get('tool_calls')),
+            'context_loaded': report.get('context_loaded'),
+            'interruptions': report.get('interruptions'),
+            'skills_scope': report.get('skills_scope'),
+            'skill_coverage': report.get('skill_coverage'),
+            'skills_invoked': [{field: row.get(field) for field in ('skill', 'role', 'at')}
+                               for row in report.get('skills_invoked') or [] if isinstance(row, dict)],
+            'stages': [{field: row.get(field) for field in ('name', 'status', 'elapsed_seconds')}
+                       for row in report.get('stages') or [] if isinstance(row, dict)],
+        },
         'review': (report.get('review_quality') or {}).get('tasks') or {},
         'gates': [{field: row.get(field) for field in ('id', 'category', 'status')} for row in gates if isinstance(row, dict)],
         'evidence': [{'label': EVIDENCE.get(name, 'Local summary'), 'url': f'/evidence/{key}/{name}'} for name in evidence],

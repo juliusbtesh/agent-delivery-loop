@@ -66,8 +66,13 @@ def emit(tool, thread, role):
 
 
 def simulate(repo, prompt):
-    if not prompt.strip().startswith('Use Agent Delivery Loop') or '\n' in prompt.strip():
-        raise ValueError('Expected one short invocation')
+    if 'BENCHMARK.md' not in prompt or '\n' in prompt.strip():
+        raise ValueError('Expected one short invocation naming BENCHMARK.md')
+    if not (repo.parent / 'BENCHMARK.md').is_file():
+        raise ValueError('The run routing file is missing')
+    for skill in ('delivery-setup', 'delivery-loop'):
+        print(json.dumps({'type': 'item.completed', 'item': {
+            'type': 'command_execution', 'command': f'cat {repo.name}/.agents/skills/{skill}/SKILL.md'}}))
     tree = repo.parent / 'task'
     git(repo, 'worktree', 'add', '-b', 'feature/checklist', str(tree), 'development')
     emit('spawn_agent', 'offline-implementer', 'Implement from the dispatch.')

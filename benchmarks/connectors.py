@@ -7,6 +7,7 @@ import re
 import shutil
 
 import codex_usage
+import skill_trace
 
 
 CODEX_PROFILES = {
@@ -215,4 +216,8 @@ class Codex:
             'independent_sessions': sorted(delegates),
             'delegation': delegation,
             'approval_requested': approval,
+            'skills_invoked': skill_trace.from_commands(
+                [item.get('command', '') for item in items if item.get('type') == 'command_execution']) if items else None,
+            'skills_scope': 'coordinator only (SKILL.md reads in Codex exec events)',
+            'interruptions': skill_trace.interruptions(approvals=int(approval)),
         }

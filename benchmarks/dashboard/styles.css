@@ -77,9 +77,9 @@ h3 { font-size: 1.03rem; letter-spacing: -.025em; }
 .run-strip .selected-note { grid-column: 1 / -1; }
 .run-strip .empty { padding: 2px 0; grid-column: 1 / -1; }
 .badge { display: inline-flex; border-radius: 999px; padding: 4px 9px; background: var(--quiet); color: #51566a; font-size: .75rem; font-weight: 720; white-space: nowrap; width: fit-content; }
-.badge[data-status="passed"], .badge[data-status="pass"] { color: var(--positive); background: var(--positive-bg); }
+.badge[data-status="passed"], .badge[data-status="pass"], .badge[data-status="used"] { color: var(--positive); background: var(--positive-bg); }
 .badge[data-status="timed_out"], .badge[data-status="blocked"], .badge[data-status="cannot_verify"] { color: var(--warning); background: var(--warning-bg); }
-.badge[data-status="failed"], .badge[data-status="fail"] { color: var(--danger); background: var(--danger-bg); }
+.badge[data-status="failed"], .badge[data-status="fail"], .badge[data-status="not_seen"] { color: var(--danger); background: var(--danger-bg); }
 .summary-rows { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
 .summary-rows small { display: block; color: var(--muted); font-size: .75rem; margin-bottom: 3px; }
 .summary-rows strong { font-size: .96rem; white-space: nowrap; font-variant-numeric: tabular-nums; }

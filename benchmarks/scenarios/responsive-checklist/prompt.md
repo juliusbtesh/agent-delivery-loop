@@ -1,1 +1,1 @@
-Use Agent Delivery Loop.
+Read BENCHMARK.md in this directory and follow it.

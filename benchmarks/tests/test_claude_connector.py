@@ -1,0 +1,158 @@
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from claude_connector import Claude, auth_environment, skills_invoked, token_counts
+
+
+class ClaudeConnectorTests(unittest.TestCase):
+    def write_stream(self, directory, rows):
+        log = Path(directory) / 'agent.jsonl'
+        log.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        return log
+
+    def test_launch_keeps_prompt_and_requires_native_sandbox(self):
+        connector = Claude('claude-sonnet-5', 'low')
+        prompt = 'Read BENCHMARK.md in this directory and follow it.\n'
+        command = connector.launch(Path('/tmp/run/sample'), Path('/tmp/run'), prompt)
+        config = json.loads(command[command.index('--settings') + 1])
+        self.assertEqual(command[-1], prompt)
+        self.assertNotIn('--restricted', command)
+        self.assertEqual(command[command.index('--setting-sources') + 1], 'project,local')
+        self.assertIn('--forward-subagent-text', command)
+        self.assertNotIn('--dangerously-skip-permissions', command)
+        self.assertEqual(command[command.index('--permission-mode') + 1], 'dontAsk')
+        self.assertEqual(command[command.index('--permission-prompts') + 1], 'none')
+        self.assertTrue(config['sandbox']['failIfUnavailable'])
+        self.assertFalse(config['sandbox']['allowUnsandboxedCommands'])
+        self.assertTrue(config['sandbox']['network']['strictAllowlist'])
+        self.assertEqual(config['sandbox']['filesystem']['allowWrite'], ['/tmp/run'])
+        self.assertEqual(connector.instructions_filename, 'CLAUDE.md')
+        self.assertEqual(connector.skill_directory, '.claude/skills')
+        with patch.dict('os.environ', {'ANTHROPIC_API_KEY': 'example', 'CLAUDE_CODE_USE_BEDROCK': '1'}):
+            self.assertNotIn('ANTHROPIC_API_KEY', auth_environment())
+            self.assertNotIn('CLAUDE_CODE_USE_BEDROCK', auth_environment())
+
+    def test_whole_run_counts_come_from_final_model_totals(self):
+        def assistant(identity, parent, count, blocks=()):
+            return {'type': 'assistant', 'parent_tool_use_id': parent, 'message': {
+                'id': identity, 'model': 'claude-sonnet-5', 'content': list(blocks),
+                'usage': {'input_tokens': count, 'output_tokens': 1, 'cache_read_input_tokens': 20,
+                          'cache_creation_input_tokens': 5},
+            }}
+
+        def delegate(identity, role):
+            return {'type': 'tool_use', 'id': identity, 'name': 'Agent', 'input': {'subagent_type': role}}
+
+        def returns(identity):
+            return {'type': 'user', 'message': {'content': [
+                {'type': 'tool_result', 'tool_use_id': identity, 'is_error': False},
+            ]}}
+
+        implementation = assistant('msg_implement', 'implement', 15)
+        root = assistant('msg_root', None, 50, [delegate('implement', 'adl-implement'), delegate('audit', 'adl-audit')])
+        rows = [
+            root, implementation, implementation, returns('implement'),
+            assistant('msg_audit', 'audit', 20), returns('audit'),
+            {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': 'root',
+             'usage': {'input_tokens': 50, 'output_tokens': 45, 'cache_read_input_tokens': 20,
+                       'cache_creation_input_tokens': 5},
+             'modelUsage': {'claude-sonnet-5': {'inputTokens': 85, 'outputTokens': 95, 'cacheReadInputTokens': 60,
+                                               'cacheCreationInputTokens': 15, 'thinkingTokens': 12}}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self.write_stream(tmp, rows)
+            observed = Claude.read_observations(log)
+            self.assertEqual(observed['independent_sessions'], ['implement', 'audit'])
+            self.assertEqual(observed['tokens']['input'], 75)
+            self.assertEqual(observed['observed_role_settings']['audit'], [{'model': 'claude-sonnet-5', 'reasoning': None}])
+            usage = Claude.measure_usage(log, observed, None, None)
+            self.assertEqual(usage['coverage'], 'complete')
+            self.assertEqual(usage['totals'], {'input': 160, 'output': 95, 'cached': 60, 'uncached_input': 100,
+                                               'cache_write': 15, 'reasoning': 12})
+            child = next(row for row in usage['sessions'] if row['role'] == '/root/implement')
+            self.assertEqual(child['tokens']['input'], 40)
+            self.assertIsNone(child['tokens']['output'])
+
+    def test_interruption_without_final_result_keeps_deduplicated_inputs(self):
+        row = {'type': 'assistant', 'message': {'id': 'same-response', 'usage': {
+            'input_tokens': 10, 'output_tokens': 1, 'cache_read_input_tokens': 2,
+            'cache_creation_input_tokens': 3,
+        }}}
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self.write_stream(tmp, [row, row])
+            observed = Claude.read_observations(log)
+            usage = Claude.measure_usage(log, observed, None, None)
+            self.assertFalse(observed['completed_agent_turn'])
+            self.assertEqual(usage['coverage'], 'partial')
+            self.assertEqual(usage['observed_totals']['input'], 15)
+            self.assertIsNone(usage['observed_totals']['output'])
+            self.assertIsNone(usage['totals']['input'])
+
+    def test_quota_error_keeps_observed_usage_partial(self):
+        rows = [
+            {'type': 'rate_limit_event', 'rate_limit_info': {'status': 'rejected', 'resetsAt': 42}},
+            {'type': 'result', 'subtype': 'error_during_execution', 'is_error': True,
+             'usage': {'input_tokens': 10, 'output_tokens': 6, 'cache_read_input_tokens': 4,
+                       'cache_creation_input_tokens': 2}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self.write_stream(tmp, rows)
+            observed = Claude.read_observations(log)
+            self.assertFalse(observed['completed_agent_turn'])
+            self.assertIn('subscription usage limit', observed['launcher_blocker'])
+            usage = Claude.measure_usage(log, observed, None, None)
+            self.assertEqual(usage['coverage'], 'partial')
+            self.assertEqual(usage['observed_totals']['input'], 16)
+            self.assertIsNone(usage['totals']['input'])
+            self.assertEqual(usage['rate_limit_events'][0]['resetsAt'], 42)
+            self.assertIsNone(token_counts({'input_tokens': 5})['input'])
+
+    def test_missing_project_skills_is_a_launcher_blocker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = self.write_stream(directory, [
+                {'type': 'system', 'subtype': 'init', 'skills': ['design'], 'agents': []},
+                {'type': 'result', 'subtype': 'success', 'is_error': False, 'usage': {}}])
+            seen = Claude.read_observations(log)
+        self.assertIn('delivery-loop', seen['launcher_blocker'])
+        self.assertIn('delivery-loop', seen['context_loaded']['skills_missing'])
+
+    def test_skill_invocations_record_their_role(self):
+        rows = [
+            {'message': {'content': [{'type': 'tool_use', 'id': 'a', 'name': 'Skill', 'input': {'skill': 'delivery-loop'}}]},
+             'parent_tool_use_id': None},
+            {'message': {'content': [{'type': 'tool_use', 'id': 'b', 'name': 'Agent', 'input': {'subagent_type': 'adl-audit'}}]},
+             'parent_tool_use_id': None},
+            {'message': {'content': [{'type': 'tool_use', 'id': 'c', 'name': 'Skill', 'input': {'skill': 'delivery-audit'}}]},
+             'parent_tool_use_id': 'b'}]
+        self.assertEqual([(r['skill'], r['role']) for r in skills_invoked(rows)],
+                         [('delivery-loop', 'coordinator'), ('delivery-audit', 'adl-audit')])
+
+
+    def test_routing_is_product_neutral(self):
+        self.assertEqual(Claude.role_instructions(), '')
+        text = (Path(__file__).resolve().parents[1] / 'scenarios/responsive-checklist/benchmark.md').read_text()
+        for skill in ('delivery-setup', 'delivery-loop'):
+            self.assertIn(skill, text)
+        for product in ('Claude', 'Codex', 'CLAUDE.md'):
+            self.assertNotIn(product, text)
+
+    def test_interruptions_count_denials_and_questions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = self.write_stream(directory, [
+                {'type': 'system', 'subtype': 'init', 'skills': sorted(
+                    ['delivery-loop', 'delivery-backlog', 'delivery-implement', 'delivery-audit']), 'agents': []},
+                {'type': 'assistant', 'message': {'id': 'm', 'content': [
+                    {'type': 'tool_use', 'id': 'q', 'name': 'AskUserQuestion', 'input': {}}]}, 'parent_tool_use_id': None},
+                {'type': 'result', 'subtype': 'success', 'is_error': False, 'usage': {},
+                 'permission_denials': [{'tool_name': 'Bash'}]}])
+            seen = Claude.read_observations(log)
+        self.assertEqual(seen['interruptions']['total'], 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

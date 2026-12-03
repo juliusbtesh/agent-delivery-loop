@@ -1,7 +1,8 @@
 const byId = id => document.getElementById(id);
 const pretty = value => String(value ?? '').replaceAll('_', ' ').replaceAll('-', ' ').replace(/^\w/, c => c.toUpperCase());
 const names = {passed: 'Passed', blocked: 'Blocked', timed_out: 'Timed out', failed: 'Failed',
-  cannot_verify: 'Cannot verify', unverified: 'Unverified', pass: 'Pass', fail: 'Fail'};
+  cannot_verify: 'Cannot verify', unverified: 'Unverified', pass: 'Pass', fail: 'Fail',
+  used: 'Used', not_seen: 'Not seen', optional: 'Optional', not_exposed: 'Not exposed'};
 const coverageNames = {complete: 'Complete usage', partial: 'Partial usage', coordinator_only: 'Coordinator only',
   unavailable: 'Usage unavailable'};
 const counter = new Intl.NumberFormat();
@@ -263,6 +264,39 @@ function details(run) {
     ['ADL revision', run.adl_revision?.slice(0, 12) ?? '—'], ['Protocol / rubric', (run.protocol ?? '—') + ' / ' + (run.rubric_version ?? '—')],
     ['Deadline', duration(run.wall_clock_cap_seconds)], ['Last completed wrapper stage', pretty(run.last_completed_stage) || '—']]);
   if (run.blocker) general.append(node('p', run.blocker));
+
+  const harness = run.harness ?? {};
+  const setup = section(outer, 'Harness and interruptions');
+  const stop = harness.interruptions;
+  definitions(setup, [
+    ['Interruptions', stop ? (stop.total === 0 ? 'None' : numeric(stop.total)) : 'Not observed'],
+    ['Approvals / questions / denials', stop ? [stop.approvals, stop.user_questions, stop.permission_denials].map(numeric).join(' / ') : '—'],
+    ['Tool calls', numeric(harness.tool_calls)],
+    ['Project skills loaded', harness.context_loaded ? (harness.context_loaded.skills_missing.length ? 'Missing ' + harness.context_loaded.skills_missing.join(', ') : 'All required skills visible') : 'Not reported by this host'],
+    ['Routing fingerprint', harness.routing_sha256?.slice(0, 12) ?? '—']]);
+  if (harness.stages?.length) {
+    const wrapper = node('div', null, 'table-scroll');
+    wrapper.append(table(['Wrapper stage', 'Result', 'Time'], harness.stages.map(stage =>
+      ({cells: [pretty(stage.name), badge(stage.status), duration(stage.elapsed_seconds)]}))));
+    setup.append(wrapper);
+  }
+
+  const skills = section(outer, 'Skill coverage');
+  const coverage = harness.skill_coverage;
+  if (coverage?.observed && Object.keys(coverage.skills ?? {}).length) {
+    const rows = Object.entries(coverage.skills).map(([name, entry]) => {
+      const state = entry.count > 0 ? 'used' : entry.need === 'optional' ? 'optional' : coverage.scope?.startsWith('coordinator') && entry.need === 'expected' ? 'not_exposed' : 'not_seen';
+      return {cells: [name, pretty(entry.need), badge(state), entry.roles.join(', ') || '—', numeric(entry.count)]};
+    });
+    const holder = node('div', null, 'table-scroll');
+    holder.append(table(['Skill', 'Expected', 'Seen', 'Roles', 'Calls'], rows));
+    skills.append(holder);
+    if (harness.skills_scope) skills.append(node('p', 'Observed scope: ' + harness.skills_scope + '. Unverified means this host does not expose it, not that it was skipped.'));
+    const order = (harness.skills_invoked ?? []).map(row => row.skill.replace('delivery-', ''));
+    if (order.length) skills.append(node('p', 'Order: ' + order.join(' → ')));
+  } else {
+    skills.append(node('p', 'Skill use was not recorded for this run.'));
+  }
 
   const times = section(outer, 'Timing and roles');
   const t = run.timing;

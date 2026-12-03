@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "default_wall_clock_seconds": 900,
   "automatic_retries": 0,
   "comparison_requires_complete_usage": true,
@@ -19,5 +19,6 @@
     "completed_remediation": "distinct implementation rounds after round one with a conclusive independent re-audit",
     "repair_findings": "blocking findings from the audit or the next-round dispatch",
     "insufficient_evidence": "unknown; do not count mutation tests or tool failures as remediation"
-  }
+  },
+  "routing": "One product-neutral BENCHMARK.md and a short prompt naming it; no product-specific workflow text."
 }

@@ -9,7 +9,7 @@ repo = Path(__file__).resolve().parents[1]
 root = repo.parent
 requests = root / '.benchmark-browser'
 if not requests.is_dir():
-    raise SystemExit('Start this sample through the benchmark wrapper.')
+    raise SystemExit('No browser bridge beside this checkout. Run from the sample or from a task worktree created directly in the run directory next to sample/ (for example ../checklist-reliability), not a nested folder.')
 request = requests / (uuid.uuid4().hex + '.json')
 tmp = request.with_suffix('.tmp')
 tmp.write_text(json.dumps({'checkout': repo.name}))

@@ -1,12 +1,14 @@
 # Agent Delivery Loop benchmark
 
-The benchmark starts with one short invocation. The sample repository holds the product brief and its unattended local delivery policy. A pinned copy of the real ADL skills is available to the agent. ADL owns planning, delegation, audit, commit, integration and local promotion. The wrapper launches, measures and independently scores the outcome.
+The benchmark starts with one short invocation: `Read BENCHMARK.md in this directory and follow it.` Every product receives the same product-neutral `BENCHMARK.md` (from the scenario's `benchmark.md`), so it does not depend on a host auto-loading `AGENTS.md`, `CLAUDE.md` or any other instruction file. It tells the agent to run `delivery-setup` as a verification pass, then `delivery-loop` for the selected task, with implementation and audit in separate fresh agents, and to finish with no questions. The sample repository holds the product brief, the task source and its unattended local delivery policy. A pinned copy of the real ADL skills is available to the agent. ADL owns planning, delegation, audit, commit, integration and local promotion. The wrapper launches, measures and independently scores the outcome.
 
 ```sh
 python3 benchmarks/runner.py rehearse
 python3 benchmarks/runner.py preflight --product codex
 python3 benchmarks/runner.py run --product codex --model gpt-6.1-sol --reasoning low
 python3 benchmarks/runner.py run --product codex --profile sol-astra
+python3 benchmarks/runner.py preflight --product claude
+python3 benchmarks/runner.py run --product claude
 ```
 
 - **Rehearse** uses separate scripted implementation and audit processes, actual Git worktrees and merges, and actual browser measurements. It tests the scorer against the known broken seed and the known good result. This is verification of the wrapper, not a result for an AI product.
@@ -22,6 +24,21 @@ python3 benchmarks/dashboard.py
 Open [the local dashboard](http://127.0.0.1:8730). The dashboard is read-only and uses Python's standard library. It refreshes when opened, when its window regains focus, or when you select **Refresh**. It reads the ignored raw run directory and optional local summaries. Preflight probes and scripted rehearsals stay out of the comparison view. Use the synthetic **Examples** tab to explore the dashboard before you have a measured run. Use **Overview** for the comparison chart and **Run history** for the paginated, filterable list. Select a bar for its summary or open a history row for evidence and role detail.
 
 The dashboard server binds to loopback. Real measurements and evidence stay on the machine. Use `--port` to select another local port. Stop the server with Control+C.
+
+## What each run records
+
+Beyond timing, tokens and gates, every run records, product-neutrally:
+
+- **Skill coverage.** Which ADL skills ran, in what order and in which role (`skills_invoked`, `skill_coverage`). Claude Code reports every session. Codex exec exposes only coordinator `SKILL.md` reads, so the report states that scope and marks unseen skills as not exposed rather than skipped. The rubric requires `delivery-setup` before `delivery-loop` and treats the others as expected, with `delivery-discover` optional because the owner already selected the task.
+- **Interruptions.** Approvals, questions and permission denials. A zero-interruption run is a gate.
+- **Context loaded.** Whether the host exposed the project skills. A missing skill or an agent that ends without a tool call is recorded as `blocked`, a harness failure, not a failed product score.
+- **Routing fingerprint.** The hash of the exact `BENCHMARK.md` the agent received.
+
+The dashboard shows these under **Harness and interruptions** and **Skill coverage** in the run details.
+
+## Adding a product
+
+A connector supplies the launch command, the skill discovery directory (`skill_directory`), an optional `instructions_filename`, and `read_observations` returning the shared fields: `skills_invoked`, `interruptions`, `tool_calls`, tokens and delegation. Do not add workflow wording to a connector. Anything the agent needs to know belongs in the scenario's `benchmark.md`.
 
 ## Shared rules for new scenarios and products
 
@@ -39,7 +56,15 @@ The sample's walkthrough command requests fixed browser checks for a disposable 
 
 The `sol-astra` profile sets GPT-6.2 Sol / medium for coordination, GPT-6.2 Sol / low for implementation, and GPT-6.2 Astra / low for independent audit. The wrapper records each session’s observed model label and reasoning settings. An unverified profile cannot pass. The scenario prompt and rubric are shared.
 
-The connector defines only launch, permission probing, skill discovery path, version and normalized observations. The shared wrapper owns lifecycle, rubric, evidence, and output. Only the Codex connector is implemented. It starts a fresh local session and allows Codex to persist its normal session records for delegation. The connector can verify successful child launches from the matching local parent rollout when the CLI event stream omits them. Configured model and reasoning are recorded separately from serving identity. The legacy `tokens` field is the coordinator's final CLI usage. Use `usage.totals` for comparisons. The connector follows local parent/child session links and reads the last cumulative usage per session, including nested agents. Unavailable fields stay null. Missing session records, quota failures, and timeouts preserve any observed counts as partial. Only passing runs with complete token coverage set `comparison_ready`. Rehearsals use no model quota.
+The connector defines only launch, permission probing, skill discovery path, version and normalized observations. The shared wrapper owns lifecycle, rubric, evidence, and output. The Codex connector starts a fresh local session and allows Codex to persist its normal session records for delegation. The connector can verify successful child launches from the matching local parent rollout when the CLI event stream omits them. Configured model and reasoning are recorded separately from serving identity. The legacy `tokens` field is the coordinator's final CLI usage. Use `usage.totals` for comparisons. The connector follows local parent/child session links and reads the last cumulative usage per session, including nested agents. Unavailable fields stay null. Missing session records, quota failures, and timeouts preserve any observed counts as partial. Only passing runs with complete token coverage set `comparison_ready`. Rehearsals use no model quota.
+
+## Claude Code on macOS
+
+The Claude connector uses the existing Claude subscription sign-in. If the offline preflight reports that sign-in is unavailable, use `claude auth login` in Terminal and choose your Claude subscription account. Sign-in is checked before inference, and API keys or alternate providers inherited from the shell are excluded from the launch. The default model is `claude-sonnet-5` at low effort. Use `--model` and `--reasoning` to specify another supported configuration. You can launch the same local runner from the Claude Desktop Code tab.
+
+The measured session loads only project and local settings (`--setting-sources project,local`, so your user-level skills and plugins stay out), applies Claude Code's native Bash sandbox and denies every unlisted permission, with the pinned ADL skills available in the disposable workspace. It delegates to separate native implementation and audit agents. The offline macOS probe exercises Git and the browser bridge with a local filesystem and network restriction. Claude's native tool sandbox and live model access are also required at run time.
+
+Whole-run token totals come from Claude Code's final per-model usage, which includes subagents. Cache reads and writes are counted once in total input. Forwarded subagent messages support per-role observations; child output is unavailable unless the product provides a reliable final counter. Model and effort requests are recorded separately from what the runtime exposes. Rate-limit events are retained without assuming an account-window percentage or spending.
 
 When Codex emits quota snapshots, reports include the first and last observed account percentages for each usage window. Quota deltas are reported in percentage points only when both snapshots are in the same window. They can include concurrent account activity. Keep setup-chat and smoke-probe usage separate when comparing trials.
 

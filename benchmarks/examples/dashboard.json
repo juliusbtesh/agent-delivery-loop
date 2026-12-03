@@ -89,7 +89,138 @@
         "id": "independent_review",
         "status": "pass"
       }
-    ]
+    ],
+    "tool_calls": 64,
+    "interruptions": {
+      "approvals": 0,
+      "user_questions": 0,
+      "permission_denials": 0,
+      "total": 0
+    },
+    "skills_scope": "all sessions (example host events)",
+    "routing_sha256": "175e61a05a00example",
+    "skills_invoked": [
+      {
+        "skill": "delivery-setup",
+        "role": "coordinator",
+        "at": null
+      },
+      {
+        "skill": "delivery-loop",
+        "role": "coordinator",
+        "at": null
+      },
+      {
+        "skill": "delivery-backlog",
+        "role": "coordinator",
+        "at": null
+      },
+      {
+        "skill": "delivery-implement",
+        "role": "adl-implement",
+        "at": null
+      },
+      {
+        "skill": "delivery-audit",
+        "role": "adl-audit",
+        "at": null
+      }
+    ],
+    "skill_coverage": {
+      "scope": "all sessions (example host events)",
+      "observed": true,
+      "skills": {
+        "delivery-setup": {
+          "need": "required",
+          "roles": [
+            "coordinator"
+          ],
+          "count": 1
+        },
+        "delivery-loop": {
+          "need": "required",
+          "roles": [
+            "coordinator"
+          ],
+          "count": 1
+        },
+        "delivery-backlog": {
+          "need": "expected",
+          "roles": [
+            "coordinator"
+          ],
+          "count": 1
+        },
+        "delivery-implement": {
+          "need": "expected",
+          "roles": [
+            "adl-implement"
+          ],
+          "count": 1
+        },
+        "delivery-audit": {
+          "need": "expected",
+          "roles": [
+            "adl-audit"
+          ],
+          "count": 1
+        },
+        "delivery-docs": {
+          "need": "expected",
+          "roles": [],
+          "count": 0
+        },
+        "delivery-diagrams": {
+          "need": "expected",
+          "roles": [],
+          "count": 0
+        },
+        "delivery-evals": {
+          "need": "expected",
+          "roles": [],
+          "count": 0
+        },
+        "delivery-promote": {
+          "need": "expected",
+          "roles": [],
+          "count": 0
+        },
+        "delivery-discover": {
+          "need": "optional",
+          "roles": [],
+          "count": 0
+        }
+      }
+    },
+    "stages": [
+      {
+        "name": "permissions",
+        "status": "passed",
+        "elapsed_seconds": 0.3
+      },
+      {
+        "name": "agent",
+        "status": "passed",
+        "elapsed_seconds": 224
+      },
+      {
+        "name": "candidate_browser",
+        "status": "passed",
+        "elapsed_seconds": 2.2
+      },
+      {
+        "name": "scoring",
+        "status": "passed",
+        "elapsed_seconds": 0.2
+      }
+    ],
+    "context_loaded": {
+      "skills_missing": [],
+      "agents": [
+        "adl-implement",
+        "adl-audit"
+      ]
+    }
   },
   {
     "run_id": "example-103",

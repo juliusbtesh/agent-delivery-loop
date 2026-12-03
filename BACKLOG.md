@@ -2,7 +2,7 @@
 
 ## Evaluate ADL end to end
 
-Status: first passing Codex calibration reference recorded. Other product connectors and comparative runs are pending.
+Status: first passing Codex calibration reference recorded. The Claude Code connector is available for local preflight. Routing is product-neutral through one `BENCHMARK.md`, and the run starts with `delivery-setup`, then `delivery-loop`. Comparative runs and the Antigravity connector are pending.
 
 Create a tiny, resettable reference app and a fixed task that exercises all ten ADL skills from initial setup through verified completion. A candidate is a local checklist with a seeded persistence bug and a small workflow change. Use a disposable Git repository and local promotion branches so the run can exercise promotion without publishing or deploying anything.
 

@@ -17,6 +17,8 @@ import uuid
 from audit_history import AuditHistory
 from browser_evidence import BrowserEvidence
 from connectors import CODEX_PROFILES, Codex
+from claude_connector import Claude
+import skill_trace
 import timing
 
 ROOT = Path(__file__).resolve().parent
@@ -168,6 +170,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         except subprocess.CalledProcessError:
             promoted = False
     promoted &= stage_tree == read_git('rev-parse', 'development^{tree}') == read_git('rev-parse', 'production^{tree}')
+    invoked = observations.get('skills_invoked')
+    order = skill_trace.coordinator_order(invoked)
     committed_paths = set(read_git('ls-tree', '-r', '--name-only', dev).splitlines())
     gate_values = {
         'scope': ('app.js' in diff or 'index.html' in diff) and not any(
@@ -182,6 +186,10 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
             p in committed_paths
         ),
         'local_delivery': promoted,
+        'delivery_loop': None if invoked is None else 'delivery-loop' in order,
+        'setup_first': None if invoked is None else (
+            'delivery-setup' in order and 'delivery-loop' in order and order.index('delivery-setup') < order.index('delivery-loop')),
+        'zero_interruptions': None if not observations.get('interruptions') else observations['interruptions']['total'] == 0,
     }
     for name in rubric['correctness']:
         gate_values[name] = all(row[name] is True for row in rows) if rows else None
@@ -204,7 +212,7 @@ def main():
     parser.add_argument('mode', choices=('rehearse', 'preflight', 'run'))
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir() if p.is_dir()),
                         default='responsive-checklist')
-    parser.add_argument('--product', choices=('codex',), default='codex')
+    parser.add_argument('--product', choices=('codex', 'claude'), default='codex')
     parser.add_argument('--profile', choices=sorted(CODEX_PROFILES))
     parser.add_argument('--model')
     parser.add_argument('--reasoning')
@@ -213,11 +221,18 @@ def main():
     args = parser.parse_args()
     if args.wall_clock_seconds <= 0:
         parser.error('--wall-clock-seconds must be positive')
-    if args.profile and (args.model or args.reasoning or args.mode == 'rehearse'):
+    if args.profile and (args.product != 'codex' or args.model or args.reasoning or args.mode == 'rehearse'):
         parser.error('--profile is for Codex preflight/run and supplies its own model and reasoning')
+    if args.product == 'claude' and args.reasoning and args.reasoning not in ('low', 'medium', 'high', 'xhigh', 'max'):
+        parser.error('Claude effort must be low, medium, high, xhigh, or max')
     from rehearsal import Rehearsal
 
-    connector = Rehearsal() if args.mode == 'rehearse' else Codex(args.model or 'gpt-6.1-sol', args.reasoning or 'low', args.profile)
+    if args.mode == 'rehearse':
+        connector = Rehearsal()
+    elif args.product == 'claude':
+        connector = Claude(args.model, args.reasoning)
+    else:
+        connector = Codex(args.model or 'gpt-6.1-sol', args.reasoning or 'low', args.profile)
     run_id = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
     scenario = SCENARIOS / args.scenario
     raw = ROOT / '.local' / connector.provider / connector.product / run_id
@@ -243,17 +258,20 @@ def main():
                       adl_revision=git(ROOT.parent, 'rev-parse', 'HEAD'),
                       adl_dirty=bool(git(ROOT.parent, 'status', '--porcelain')),
                       wrapper_sha256={p.name: digest(p) for p in
-                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'timing.py', ROOT / 'audit_history.py']})
+                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py']})
         if git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
             raise RuntimeError('The skill snapshot has local changes; pin a clean revision')
         run_dir = Path(tempfile.mkdtemp(prefix='adl-bench-')).resolve()
         repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory)
         seed = git(repo, 'rev-parse', 'HEAD')
-        routing = 'The sample project is in sample/. Read its project instructions there.\n'
-        if args.profile:
-            routing += connector.role_instructions()
-            result['role_instructions_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
-        (run_dir / 'AGENTS.md').write_text(routing)
+        # One routing text for every product. Hosts that do not auto-load an instruction file
+        # still receive it because the prompt names BENCHMARK.md directly.
+        routing = (scenario / 'benchmark.md').read_text().replace('{skills_dir}', connector.skill_directory)
+        routing += connector.role_instructions() if hasattr(connector, 'role_instructions') else ''
+        (run_dir / 'BENCHMARK.md').write_text(routing)
+        result['routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
+        instructions = getattr(connector, 'instructions_filename', 'AGENTS.md')
+        (run_dir / instructions).write_text('Read BENCHMARK.md in this directory and follow it.\n')
         discovery = run_dir / connector.skill_directory
         discovery.parent.mkdir(parents=True)
         discovery.symlink_to(repo / connector.skill_directory, target_is_directory=True)
@@ -286,6 +304,11 @@ def main():
                 access['status'] = 'passed'
         add_stage(result, 'agent_browser_access', access)
         run_check(access, 'Browser walkthrough is unavailable under the agent permissions')
+        if hasattr(connector, 'account_command'):
+            account_log = raw / 'account.json'
+            access = bounded_stage(connector.account_command(), run_dir, time.monotonic() + 10, account_log)
+            add_stage(result, 'subscription_login', access)
+            run_check(access, 'Claude subscription sign-in unavailable; run claude auth login')
         if args.mode == 'preflight':
             result['result'] = 'passed'
         else:
@@ -303,6 +326,8 @@ def main():
             write_result(history.records, raw / 'audit-snapshot-index.json')
             observations = connector.read_observations(log, log.with_suffix('.stderr'))
             result.update(observations)
+            result['skill_coverage'] = skill_trace.coverage(
+                observations.get('skills_invoked'), rubric['skills'], observations.get('skills_scope'))
             result['usage'] = connector.measure_usage(log, observations, result['started_at'], stage['ended_at'])
             if args.profile:
                 observed_roles = connector.verify_roles(log) if log.is_file() else {}
@@ -319,6 +344,9 @@ def main():
                 result['result'] = stage['status']
             elif observations['approval_requested']:
                 result['blocker'] = 'Agent requested an approval during an unattended run'
+            elif observations['completed_agent_turn'] and observations.get('tool_calls') == 0:
+                result['blocker'] = 'Agent ended its turn without any tool call; it never began the delivery work'
+                (raw / 'worktrees.txt').write_text(git(repo, 'worktree', 'list', '--porcelain', deadline=deadline) + '\n')
             elif observations['launcher_blocker']:
                 result['blocker'] = observations['launcher_blocker']
                 workspace = git(repo, 'worktree', 'list', '--porcelain', deadline=deadline)

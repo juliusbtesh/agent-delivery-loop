@@ -1,0 +1,334 @@
+"""Claude Code launcher and stream translation for the local benchmark."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from codex_usage import events
+import skill_trace
+
+
+# A benchmark uses the saved Claude subscription sign-in. Do not inherit an
+# API key, proxy, or alternate provider from the calling chat or shell.
+ACCOUNT_OVERRIDES = (
+    'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+    'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_SUBAGENT_MODEL',
+)
+SESSION_AGENTS = {
+    'adl-implement': {'description': 'Implement the selected ADL dispatch.',
+                      'prompt': 'Follow delivery-implement and the coordinator’s existing dispatch.',
+                      'model': 'inherit'},
+    'adl-audit': {'description': 'Independently audit the selected ADL dispatch.',
+                  'prompt': 'Follow delivery-audit and independently inspect the implementation evidence.',
+                  'model': 'inherit'},
+}
+REQUIRED_SKILLS = {'delivery-loop', 'delivery-backlog', 'delivery-implement', 'delivery-audit'}
+TOOLS = 'Agent,Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet,TaskOutput,TaskStop'
+COUNTS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
+
+
+class Claude:
+    provider = 'anthropic'
+    product = 'claude-code'
+    skill_directory = '.claude/skills'
+    instructions_filename = 'CLAUDE.md'
+
+    def __init__(self, model=None, reasoning=None):
+        self.executable = shutil.which('claude') or 'claude'
+        self.settings = {'model': model or 'claude-sonnet-5', 'reasoning': reasoning or 'low'}
+
+    def version_command(self):
+        return [self.executable, '--version']
+
+    def account_command(self):
+        return [sys.executable, __file__, 'account', self.executable]
+
+    @staticmethod
+    def role_instructions():
+        # Routing is shared and product-neutral; the host's own delegation mechanism supplies the roles.
+        return ''
+
+    @staticmethod
+    def permission_command(repo, root, command):
+        if sys.platform != 'darwin':
+            raise RuntimeError('The Claude Code benchmark permission probe currently supports macOS')
+        # No inference in preflight. Exercise Git and the browser bridge with
+        # the OS restriction Claude's native Bash sandbox uses on this Mac.
+        rules = ('(version 1) (allow default) (deny network*) (deny file-write*) '
+                 f'(allow file-write* (subpath {json.dumps(str(root))}) (literal "/dev/null"))')
+        return ['/usr/bin/sandbox-exec', '-p', rules, *command]
+
+    def launch(self, repo, root, prompt):
+        settings = {
+            'sandbox': {
+                'enabled': True, 'failIfUnavailable': True, 'allowUnsandboxedCommands': False,
+                'autoAllowBashIfSandboxed': True,
+                'filesystem': {'allowWrite': [str(root)]},
+                'network': {'allowedDomains': [], 'strictAllowlist': True},
+            },
+            'disableAllHooks': True,
+            'autoMemoryEnabled': False,
+        }
+        return [sys.executable, __file__, 'stream', self.executable,
+                '-p', '--verbose', '--output-format', 'stream-json', '--forward-subagent-text',
+                '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome',
+                '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
+                '--tools', TOOLS, '--allowedTools', TOOLS,
+                '--settings', json.dumps(settings, separators=(',', ':')),
+                '--agents', json.dumps(SESSION_AGENTS, separators=(',', ':')),
+                '--model', self.settings['model'], '--effort', self.settings['reasoning'], '--', prompt]
+
+    @staticmethod
+    def read_observations(log, stderr=None):
+        rows = load(log)
+        final = next((row for row in reversed(rows) if row.get('type') == 'result'), {})
+        errors = [str(final.get('result') or ''), *[str(error) for error in final.get('errors') or []]]
+        if stderr and stderr.is_file():
+            with stderr.open('rb') as stream:
+                stream.seek(max(0, stderr.stat().st_size - 8192))
+                errors.append(stream.read().decode(errors='replace'))
+        error = '\n'.join(errors).lower()
+        limits = [row.get('rate_limit_info') or {} for row in rows if row.get('type') == 'rate_limit_event']
+        blocker = None
+        if any(limit.get('status') == 'rejected' for limit in limits):
+            blocker = 'Claude subscription usage limit reached; see the local agent log for reset information.'
+        elif any(term in error for term in ('not logged in', 'please run /login', 'authentication failed')):
+            blocker = 'Claude Code is not signed in to the subscription.'
+        elif 'sandbox is required' in error:
+            blocker = 'Claude Code could not start its required native sandbox.'
+        init = next((row for row in rows if row.get('subtype') == 'init'), {})
+        missing = sorted(REQUIRED_SKILLS - set(init.get('skills') or []))
+        if rows and not blocker and (init and missing):
+            blocker = f'Claude Code did not load the project skills: {", ".join(missing)}'
+        found, roles, calls, _ = session_records(rows)
+        main_model = roles.get('coordinator', [])
+        required = {'/root/implement', '/root/audit'}
+        identities = [session['thread_id'] for session in found if session['completed']
+                      and session['role'] in required and session['thread_id'] is not None]
+        observed_roles = {session['role'] for session in found if session['thread_id'] in identities}
+        return {
+            'launcher_blocker': blocker,
+            'context_loaded': {'skills_missing': missing, 'agents': init.get('agents')} if init else None,
+            'skills_invoked': skills_invoked(rows),
+            'skills_scope': 'all sessions (Claude Code Skill tool events)',
+            'interruptions': skill_trace.interruptions(
+                approvals=int(any(row.get('subtype') == 'session_state_changed' and row.get('state') == 'requires_action'
+                                  for row in rows)),
+                questions=sum(block.get('name') == 'AskUserQuestion' for row in rows
+                              for block in (row.get('message') or {}).get('content') or [] if isinstance(block, dict)),
+                denials=len(final.get('permission_denials') or [])),
+            'tokens': token_counts(final.get('usage') or {}),
+            'telemetry_source': 'Claude Code final result.usage (coordinator only)',
+            'telemetry_coverage': 'Coordinator only in legacy tokens; see usage for run-wide accounting',
+            'completed_agent_turn': final.get('subtype') == 'success' and final.get('is_error') is False,
+            'tool_calls': calls if rows else None,
+            'independent_sessions': identities if required <= observed_roles else [],
+            'delegation': [{'role': session['role'], 'sessions': [session['thread_id']],
+                            'completed': session['completed']} for session in found if session['thread_id']],
+            'observed_role_settings': roles,
+            'model_id': main_model[0]['model'] if len(main_model) == 1 else None,
+            'approval_requested': any(row.get('subtype') == 'session_state_changed'
+                                      and row.get('state') == 'requires_action' for row in rows),
+            'permission_denials': len(final.get('permission_denials') or []),
+            'provider_api_retries_observed': sum(row.get('subtype') == 'api_retry' for row in rows),
+        }
+
+    @staticmethod
+    def measure_usage(log, observations, started_at, ended_at):
+        rows = load(log)
+        final = next((row for row in reversed(rows) if row.get('type') == 'result'), {})
+        delegates, _, _, main_seen = session_records(rows)
+        complete = observations['completed_agent_turn']
+        root_result = token_counts(final.get('usage') or {})
+        root_tokens = {key: root_result[key] if root_result[key] is not None else main_seen[key] for key in COUNTS}
+        coordinator = {'role': '/root', 'thread_id': final.get('session_id'), 'parent_thread_id': None,
+                       'completed': complete, 'tokens': root_tokens, 'timing': role_timing(rows, complete),
+                       'source': 'Claude Code final result.usage' if final else 'Observed unique assistant inputs'}
+        per_model = {name: token_counts(record, camel=True)
+                     for name, record in (final.get('modelUsage') or {}).items() if isinstance(record, dict)}
+        model_totals = add_counts(per_model.values())
+        core = ('input', 'output', 'cached', 'cache_write')
+        whole_run = complete and all(model_totals[key] is not None for key in core)
+        # Per-message output counters can be placeholders. Only the final model
+        # totals cover the whole tree, and the final usage covers root output.
+        observed = model_totals if per_model else add_counts((row['tokens'] for row in [coordinator, *delegates]), partial=True)
+        coverage = 'complete' if whole_run else 'partial' if any(v is not None for v in observed.values()) else 'unavailable'
+        limits = [{key: event['rate_limit_info'].get(key) for key in ('status', 'resetsAt', 'utilization', 'errorCode')}
+                  for event in rows if isinstance(event.get('rate_limit_info'), dict)]
+        return {
+            'coverage': coverage,
+            'totals': model_totals if whole_run else dict.fromkeys(COUNTS),
+            'observed_totals': observed,
+            'model_totals': per_model,
+            'sessions': [coordinator, *delegates],
+            'missing_session_refs': [record['thread_id'] for record in delegates if not record['completed']],
+            'quota_windows': {},
+            'rate_limit_events': limits,
+            'quota_scope': 'Claude Code rate-limit events, where emitted; no window deltas inferred.',
+        }
+
+
+def load(path):
+    if not path.is_file():
+        return []
+    with path.open() as stream:
+        return list(events(stream))
+
+
+def nonnegative(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def token_counts(record, camel=False, include_output=True):
+    names = ('inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'thinkingTokens') if camel else (
+        'input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'thinking_tokens')
+    direct, output, cached, writes, reasoning = [nonnegative(record.get(name)) for name in names]
+    return {
+        'input': direct + cached + writes if None not in (direct, cached, writes) else None,
+        'output': output if include_output else None,
+        'cached': cached,
+        'uncached_input': direct + writes if None not in (direct, writes) else None,
+        'cache_write': writes,
+        'reasoning': reasoning if include_output else None,
+    }
+
+
+def add_counts(records, partial=False):
+    records = list(records)
+    totals = {}
+    for key in COUNTS:
+        values = [row[key] for row in records if row[key] is not None]
+        totals[key] = sum(values) if values and (partial or len(values) == len(records)) else None
+    return totals
+
+
+def role_timing(rows, completed):
+    stamps = [row['adl_observed_at'] for row in rows if row.get('adl_observed_at')]
+    start, end = (stamps[0], stamps[-1]) if stamps else (None, None)
+    seconds = max(0, (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()) if stamps else None
+    return {'started_at': start, 'ended_at': end if completed else None,
+            'wall_seconds': seconds if completed else None, 'observed_seconds': seconds,
+            'source': 'Observed Claude Code stream events'}
+
+
+def session_records(rows):
+    agents = {}
+    finished = {}
+    activity = {}
+    calls = set()
+    for row in rows:
+        parent = row.get('parent_tool_use_id')
+        message = row.get('message') or {}
+        if row.get('subtype') == 'task_notification' and row.get('tool_use_id'):
+            finished[row['tool_use_id']] = (row.get('status') == 'completed', row)
+        for block in message.get('content') or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get('type') == 'tool_use' and block.get('id'):
+                key = block['id']
+                calls.add(key)
+                if block.get('name') in ('Agent', 'Task'):
+                    options = block.get('input') or {}
+                    role = {'adl-implement': '/root/implement', 'adl-audit': '/root/audit'}.get(
+                        options.get('subagent_type'), '/root/child')
+                    agents[key] = (role, parent, bool(options.get('run_in_background')), row)
+            if block.get('type') == 'tool_result' and block.get('tool_use_id'):
+                key = block['tool_use_id']
+                if key in agents and not agents[key][2]:
+                    finished[key] = (not block.get('is_error'), row)
+        if row.get('type') == 'assistant' and not message.get('error') and message.get('id'):
+            activity.setdefault(parent, {})[message['id']] = row
+
+    # A general agent that ran delivery-implement or delivery-audit still holds that ADL role.
+    held = {'delivery-implement': '/root/implement', 'delivery-audit': '/root/audit'}
+    for row in rows:
+        for block in (row.get('message') or {}).get('content') or []:
+            if isinstance(block, dict) and block.get('type') == 'tool_use' and block.get('name') == 'Skill':
+                key = row.get('parent_tool_use_id')
+                skill = (block.get('input') or {}).get('skill')
+                if key in agents and agents[key][0] == '/root/child' and skill in held:
+                    agents[key] = (held[skill], *agents[key][1:])
+    records = []
+    settings = {}
+    for key, (role, parent, _, launch) in agents.items():
+        messages = list(activity.get(key, {}).values())
+        completed, terminal = finished.get(key, (False, None))
+        # A tool-result alone cannot establish a separate agent ran.
+        completed &= bool(messages)
+        timing = role_timing([launch, *messages] + ([terminal] if terminal else []), completed)
+        tokens = add_counts(
+            (token_counts(row['message'].get('usage') or {}, include_output=False) for row in messages), partial=True)
+        records.append({'role': role, 'thread_id': key, 'parent_thread_id': parent,
+                        'completed': completed, 'tokens': tokens, 'timing': timing,
+                        'source': 'Unique forwarded Claude Code assistant messages; child output unavailable here'})
+    for key, messages in activity.items():
+        role = agents.get(key, ('/root/child',))[0].removeprefix('/root/') if key else 'coordinator'
+        for row in messages.values():
+            model = row['message'].get('model')
+            if model and not str(model).startswith('<'):
+                observed = {'model': model, 'reasoning': None}
+                values = settings.setdefault(role, [])
+                if observed not in values:
+                    values.append(observed)
+    main_seen = add_counts(
+        (token_counts(row['message'].get('usage') or {}, include_output=False)
+         for row in activity.get(None, {}).values()), partial=True)
+    return records, settings, len(calls), main_seen
+
+
+def skills_invoked(rows):
+    """Ordered Skill-tool invocations, each with the role that made it."""
+    owners = {}
+    for row in rows:
+        for block in (row.get('message') or {}).get('content') or []:
+            if isinstance(block, dict) and block.get('type') == 'tool_use' and block.get('name') in ('Agent', 'Task'):
+                owners[block['id']] = (block.get('input') or {}).get('subagent_type') or 'child'
+    found = []
+    for row in rows:
+        for block in (row.get('message') or {}).get('content') or []:
+            if isinstance(block, dict) and block.get('type') == 'tool_use' and block.get('name') == 'Skill':
+                found.append({'skill': (block.get('input') or {}).get('skill'),
+                              'role': owners.get(row.get('parent_tool_use_id'), 'coordinator'),
+                              'at': row.get('adl_observed_at')})
+    return found
+
+
+def auth_environment():
+    return {key: value for key, value in os.environ.items() if key not in ACCOUNT_OVERRIDES}
+
+
+def account(executable):
+    process = subprocess.run([executable, 'auth', 'status', '--json'], env=auth_environment(),
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=8)
+    try:
+        status = json.loads(process.stdout)
+    except ValueError:
+        status = {}
+    public = {key: status.get(key) for key in ('loggedIn', 'authMethod', 'apiProvider')}
+    print(json.dumps(public), flush=True)
+    if (public['loggedIn'] is True and public['authMethod'] == 'claude.ai'
+            and public['apiProvider'] == 'firstParty'):
+        return 0
+    print('Sign in with the Claude subscription using claude auth login.', file=sys.stderr)
+    return 2
+
+
+def stream(command):
+    with subprocess.Popen(command, env=auth_environment(), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, text=True, encoding='utf-8', errors='replace') as child:
+        for row in events(child.stdout):
+            row['adl_observed_at'] = datetime.now(timezone.utc).isoformat()
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+        return child.wait()
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == 'account':
+        raise SystemExit(account(sys.argv[2]))
+    if sys.argv[1] == 'stream':
+        raise SystemExit(stream(sys.argv[2:]))
+    raise SystemExit('Unknown Claude connector command')

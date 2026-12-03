@@ -100,7 +100,8 @@ def parse(path, record):
     for index, line in enumerate(lines):
         if line.startswith('#'):
             section = line.lstrip('# ').lower()
-        text = line.strip()
+        # A heading such as "## Verdict: ACCEPTED" is a labeled verdict too.
+        text = line.strip().lstrip('#').strip() if line.startswith('#') else line.strip()
         match = VERDICT.match(text) if text else None
         explicit = text.lower().startswith(('verdict:', 'status:'))
         # Accept leading verdict text and explicit labeled verdicts. A later
