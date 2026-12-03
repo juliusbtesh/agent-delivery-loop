@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-from urllib.parse import unquote, urlsplit
 
 import codex_usage
 import skill_trace
@@ -21,8 +20,8 @@ CODEX_PROFILES = {
 
 
 def rollout_workflow_evidence(path, thread, start, end):
-    """Read skill and merge evidence from completed commands in this session."""
-    reads, worktrees, merges = [], {}, []
+    """Read skill evidence from completed commands in this session."""
+    reads = []
     lifecycle = (None, None)
     with path.open() as stream:
         for event in codex_usage.events(stream):
@@ -52,23 +51,26 @@ def rollout_workflow_evidence(path, thread, start, end):
             headers = re.findall(r'^---\r?\nname: (delivery-[a-z]+)\r?\n(?=description:)', output, re.M)
             paths = set(skill_trace.SKILL_FILE.findall(command))
             reads.extend((at, name) for name in headers if name in paths)
-            cwd = Path(unquote(urlsplit(item.get('cwd') or '').path))
-            if not cwd.is_absolute():
-                continue
-            cwd = cwd.resolve()
-            body = (item['command'][-1] if isinstance(item['command'], list) else command).strip()
-            for checkout in re.finditer(r'^\s*git worktree add ([^\s]+) ([^\s]+)\s*$', body, re.M):
-                location, branch = checkout.groups()
-                if f"Preparing worktree (checking out '{branch}')" in output:
-                    worktrees[(cwd / location).resolve()] = branch
-            merge = re.match(r'^git merge --no-ff ([^\s]+)(?:\s|$)', body)
-            if merge and cwd in worktrees and 'Merge made by' in output:
-                merges.append((at, merge[1], worktrees[cwd]))
     kind, at = lifecycle
-    return reads, at if kind == 'task_complete' else None, merges
+    return reads, at if kind == 'task_complete' else None
 
 
-def recorded_workflow(log, started_at, ended_at, sessions_root=None, promotion_chain=()):
+def promotion_times(read_git, chain, start, end):
+    """Read the recorded time of each target ref's final merge."""
+    times = []
+    for source, target in zip(chain, chain[1:]):
+        ref = f'refs/heads/{target}'
+        entry = read_git('reflog', 'show', '-1', '--date=unix', '--format=%gD%x09%gs', ref)
+        if not (match := re.fullmatch(rf'{re.escape(ref)}@\{{([0-9]+)\}}\tmerge {re.escape(source)}: [^\n]+', entry)):
+            return []
+        at = dt.datetime.fromtimestamp(int(match[1]), dt.timezone.utc)
+        if not start.replace(microsecond=0) <= at <= end or (times and at < times[-1]):
+            return []
+        times.append(at)
+    return times
+
+
+def recorded_workflow(log, started_at, ended_at, sessions_root=None, promotion_chain=(), read_git=None):
     """Normalize persisted Codex events without reading unrelated session bodies."""
     with log.open() as stream:
         root_id = next((row.get('thread_id') for row in codex_usage.events(stream)
@@ -80,17 +82,16 @@ def recorded_workflow(log, started_at, ended_at, sessions_root=None, promotion_c
     index = codex_usage.session_index(sessions_root, start, end)
     if root_id not in index:
         return {}
-    trace, delegation, audit_completed, root_merges = [], [], [], []
+    trace, delegation, audit_completed = [], [], []
     for thread, (path, parent, _) in index.items():
         if thread != root_id and parent != root_id:
             continue
         try:
-            reads, completed_at, merges = rollout_workflow_evidence(path, thread, start, end)
+            reads, completed_at = rollout_workflow_evidence(path, thread, start, end)
         except OSError:
             continue
         if thread == root_id:
             session, role = None, 'coordinator'
-            root_merges = merges
         else:
             session = thread
             role = next(({'delivery-implement': '/root/implement', 'delivery-audit': '/root/audit'}[name]
@@ -103,16 +104,17 @@ def recorded_workflow(log, started_at, ended_at, sessions_root=None, promotion_c
     if not trace:
         return {}
     workflow = [(at, {'skill': name, 'session': session}) for at, name, session, _ in trace]
-    # Codex can read the reference early. Successful native merge commands in
-    # the intended target worktrees show when it applied that reference.
-    hops = list(zip(promotion_chain, promotion_chain[1:]))
-    if hops and [(source, target) for _, source, target in root_merges] == hops:
-        first_at = root_merges[0][0]
-        read_before_merge = any(name == 'delivery-promote' and session is None and at <= first_at
+    # Codex can read this skill early. The target refs record when the
+    # promotions occurred, regardless of how the shell commands were grouped.
+    times = promotion_times(read_git, promotion_chain, start, end) if read_git else []
+    if times:
+        first_at = times[0]
+        read_before_merge = any(name == 'delivery-promote' and session is None and at.replace(microsecond=0) <= first_at
                                 for at, name, session, _ in trace)
-        if read_before_merge and any(at <= first_at for at in audit_completed):
-            workflow.append((first_at, {'skill': 'delivery-promote', 'session': None,
-                                        'source': 'successful post-audit promotion merges after skill read'}))
+        if read_before_merge and any(at.replace(microsecond=0) <= first_at for at in audit_completed):
+            applied_at = max(first_at, min(audit_completed))
+            workflow.append((applied_at, {'skill': 'delivery-promote', 'session': None,
+                                         'source': 'Git recorded both promotion refs after audit and the skill read'}))
     workflow.sort(key=lambda event: event[0])
     return {
         'workflow_trace': [event for _, event in workflow],

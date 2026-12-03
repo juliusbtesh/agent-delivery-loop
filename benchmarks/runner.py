@@ -443,7 +443,8 @@ def main():
             if isinstance(connector, Codex) and log.is_file():
                 chain = ('development', *flags['branches']) if not flags['scorer'] else ()
                 observations.update(recorded_workflow(
-                    log, stage['started_at'], stage['ended_at'], promotion_chain=chain))
+                    log, stage['started_at'], stage['ended_at'], promotion_chain=chain,
+                    read_git=lambda *argv: git(repo, *argv, deadline=deadline)))
             result.update(observations)
             result['skill_coverage'] = skill_trace.coverage(
                 observations.get('skills_invoked'), rubric['skills'], observations.get('skills_scope'))

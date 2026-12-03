@@ -71,9 +71,12 @@ class RunnerTests(unittest.TestCase):
                         {'type': 'event_msg', 'timestamp': at(9), 'payload': {'type': terminal}}]
                 (day / f'rollout-{thread}.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
 
+            refs = {}
+
             def gates():
                 result = recorded_workflow(log, at(0), at(20), sessions,
-                                           promotion_chain=('development', 'staging', 'production'))
+                                           promotion_chain=('development', 'staging', 'production'),
+                                           read_git=lambda *argv: refs.get(argv[-1], ''))
                 return verified_delivery(result.get('workflow_trace'), result.get('workflow_delegation', []))
 
             save(root, None, [event(root, 1, 'delivery-loop'), event(root, 2, 'delivery-backlog'),
@@ -87,27 +90,25 @@ class RunnerTests(unittest.TestCase):
             save(auditor, root, [event(auditor, 6, 'delivery-audit')])
             self.assertTrue(gates())
 
-            def git_event(second, path, command, output):
-                row = event(root, second, 'unused')
-                row['payload']['item'].update(
-                    cwd=(sessions / path).as_uri(), command=['/bin/zsh', '-lc', command], aggregated_output=output)
-                return row
+            def update_ref(target, source, second):
+                ref = f'refs/heads/{target}'
+                epoch = int((base + dt.timedelta(seconds=second)).timestamp())
+                refs[ref] = f'{ref}@{{{epoch}}}\tmerge {source}: Merge made by the strategy.'
 
             reads = [event(root, 1, 'delivery-loop'), event(root, 2, 'delivery-backlog'),
                      event(root, 3, 'delivery-promote')]
-            merges = [
-                git_event(10, 'sample', 'git worktree add ../staging staging', "Preparing worktree (checking out 'staging')"),
-                git_event(11, 'staging', 'git merge --no-ff development', 'Merge made by the strategy.'),
-                git_event(12, 'sample', 'git worktree add ../production production',
-                          "Preparing worktree (checking out 'production')"),
-                git_event(13, 'production', 'git merge --no-ff staging', 'Merge made by the strategy.'),
-            ]
-            save(root, None, reads + merges[:-1])
+            save(root, None, reads)
+            update_ref('staging', 'development', 10)
             self.assertFalse(gates())
-            save(root, None, reads[:-1] + merges)
+            update_ref('production', 'development', 12)
             self.assertFalse(gates())
-            save(root, None, reads + merges)
+            update_ref('production', 'staging', 12)
+            save(root, None, reads[:-1])
+            self.assertFalse(gates())
+            save(root, None, reads)
             self.assertTrue(gates())
+            update_ref('staging', 'development', 8)
+            self.assertFalse(gates())
 
     def test_shared_deadline_and_timeout_report(self):
         with tempfile.TemporaryDirectory() as tmp:
