@@ -84,7 +84,7 @@ def bounded_stage(command, cwd, deadline, log, *, stderr=None):
     return dict(record, ended_at=utc(), elapsed_seconds=round(time.monotonic() - start, 6))
 
 
-def reset_fixture(destination, scenario, skill_directory, branches=('staging', 'production')):
+def reset_fixture(destination, scenario, skill_directory, branches=('staging', 'production'), project_links=False):
     destination.mkdir(exist_ok=False)
     shutil.copytree(scenario / 'fixture', destination, dirs_exist_ok=True)
     # Keep Git state inside the isolated run but outside protected checkout metadata.
@@ -93,6 +93,12 @@ def reset_fixture(destination, scenario, skill_directory, branches=('staging', '
     git(destination, 'config', 'user.email', 'benchmark@example.invalid')
     git(destination, 'config', 'core.hooksPath', '/dev/null')
     shutil.copytree(ROOT.parent / 'skills', destination / skill_directory)
+    if project_links:
+        # A project that is already configured has its discovery links in place; the agent's sandbox
+        # protects the agent skill directories, so setup reconciles them instead of creating them.
+        for directory in ('.agents/skills', '.claude/skills'):
+            (destination / directory).mkdir(parents=True, exist_ok=True)
+            (destination / directory / 'project-delivery').symlink_to('../../skills/project-delivery')
     git(destination, 'add', '.')
     git(destination, 'commit', '-m', 'Seed benchmark fixture and pinned skills')
     for branch in branches:
@@ -244,7 +250,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
 def scenario_flags(scenario):
     path = scenario / 'scenario.json'
     flags = json.loads(path.read_text()) if path.is_file() else {}
-    return {'browser': True, 'branches': ['staging', 'production'], 'scorer': None, **flags}
+    return {'browser': True, 'branches': ['staging', 'production'], 'scorer': None, 'project_links': False, **flags}
 
 
 def format_gates(rubric, values, evidence='delivery.json'):
@@ -370,7 +376,7 @@ def main():
         if git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
             raise RuntimeError('The skill snapshot has local changes; pin a clean revision')
         run_dir = Path(tempfile.mkdtemp(prefix='adl-bench-')).resolve()
-        repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory, flags['branches'])
+        repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory, flags['branches'], flags['project_links'])
         seed = git(repo, 'rev-parse', 'HEAD')
         # One routing text for every product. Hosts that do not auto-load an instruction file
         # still receive it because the prompt names BENCHMARK.md directly.

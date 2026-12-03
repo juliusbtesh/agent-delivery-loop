@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +19,19 @@ from audit_history import AuditHistory
 
 
 class RunnerTests(unittest.TestCase):
+    def test_project_links_are_seeded_only_when_asked(self):
+        scenario = Path(r.__file__).parent / 'scenarios' / 'responsive-checklist'
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'a').mkdir()
+            (Path(tmp) / 'b').mkdir()
+            plain = r.reset_fixture(Path(tmp) / 'a' / 'sample', scenario, '.claude/skills')
+            linked = r.reset_fixture(Path(tmp) / 'b' / 'sample', scenario, '.claude/skills', project_links=True)
+            self.assertFalse((plain / '.agents/skills/project-delivery').is_symlink())
+            for directory in ('.agents/skills', '.claude/skills'):
+                link = linked / directory / 'project-delivery'
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(os.readlink(link), '../../skills/project-delivery')
+
     def test_shared_deadline_and_timeout_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
