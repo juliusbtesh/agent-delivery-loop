@@ -1,0 +1,8 @@
+{
+  "version": "2.0.0",
+  "source": "fixture/AGENT_WORKFLOW.md",
+  "mode": "preauthorized-local-only",
+  "human_interactions": 0,
+  "automatic_retries": 0,
+  "remediation_limit": 1
+}

@@ -147,6 +147,10 @@ Run `python3 -m unittest discover -s tests -v` from this repository. The install
 
 For skill instruction changes, also validate frontmatter and relative references, and exercise realistic requests in a disposable project. Include a small change that needs no new artifacts, an existing project with canonical docs, and unavailable diagram rendering. Report observed behavior and limits; valid Markdown alone does not establish that routing and scope decisions work.
 
+## Benchmark the delivery workflow
+
+The [benchmark wrapper and local dashboard](benchmarks/README.md) measure whether an agent can use the pinned ADL skills to deliver a small local project with a short prompt. Rehearse the wrapper offline before starting a measured run. The sample contains the scope and local delivery policy; the wrapper records evidence, timing and usage without driving the workflow.
+
 ## Origin
 
 This workflow is adapted from the backlog, implement, and audit commands used to develop Pulse and Pulse Trade. The public version removes product-specific file paths, model names, deployment assumptions, and security controls so each adopting project can state its own requirements.

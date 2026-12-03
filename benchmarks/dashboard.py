@@ -1,0 +1,189 @@
+"""Serve the read-only ADL benchmark dashboard on this computer."""
+import argparse
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent
+STATIC = ROOT / 'dashboard'
+ASSETS = {
+    '/': ('index.html', 'text/html; charset=utf-8'),
+    '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
+    '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+}
+EVIDENCE = {
+    'result.json': 'Measured report',
+    'usage-recovered.json': 'Recovered usage and timing',
+    'review-quality-recovered.json': 'Recovered audit metrics',
+    'delivery.json': 'Git and delivery evidence',
+    'candidate-browser/browser.json': 'Browser assertions',
+    'audit-snapshot-index.json': 'Audit handoff index',
+}
+TOKENS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
+
+
+def read_json(path):
+    try:
+        if not path.is_symlink() and path.stat().st_size <= 3_000_000:
+            return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def identity(report):
+    parts = tuple(report.get(key) for key in ('provider', 'product', 'run_id'))
+    return parts if all(isinstance(part, str) and part for part in parts) else None
+
+
+def number(value):
+    return value if type(value) in (int, float) and 0 <= value < float('inf') else None
+
+
+def token_counts(row):
+    totals = {key: number(row.get(key)) for key in TOKENS}
+    if totals['uncached_input'] is None and totals['input'] is not None and totals['cached'] is not None:
+        if totals['cached'] <= totals['input']:
+            totals['uncached_input'] = totals['input'] - totals['cached']
+    return totals
+
+
+def read_real_runs(root):
+    summaries = {}
+    for path in sorted((root / 'results').glob('*/*/*/*.summary.json')):
+        record = read_json(path)
+        if isinstance(record, dict) and (key := identity(record)) and path.resolve().is_relative_to(root / 'results'):
+            summaries[key] = (record, {'summary': path})
+    for path in sorted((root / '.local').glob('*/*/*/result.json')):
+        report = read_json(path)
+        if not isinstance(report, dict) or report.get('kind') != 'run' or not (key := identity(report)):
+            continue
+        if not path.resolve().is_relative_to(root / '.local'):
+            continue
+        extra, files = summaries.get(key, ({}, {}))
+        result = dict(extra, **report)
+        for filename in ('usage-recovered.json', 'review-quality-recovered.json'):
+            recovery = read_json(path.with_name(filename))
+            if isinstance(recovery, dict):
+                if filename == 'usage-recovered.json' and recovery.get('run_id') == result['run_id']:
+                    for field in ('usage', 'timing'):
+                        if recovery.get(field) and (not result.get(field) or field == 'usage' and
+                                result[field].get('coverage') != 'complete' and recovery[field].get('coverage') == 'complete'):
+                            result[field] = recovery[field]
+                elif filename == 'review-quality-recovered.json' and not result.get('review_quality'):
+                    result['review_quality'] = recovery
+        for field in ('usage', 'timing', 'review_quality'):
+            if not result.get(field) and extra.get(field):
+                result[field] = extra[field]
+        files.update({name: path.parent / name for name in EVIDENCE if (path.parent / name).is_file()})
+        summaries[key] = (result, files)
+    return summaries
+
+
+def view(report, source, key, evidence):
+    usage = report.get('usage') or {}
+    settings = report.get('requested_settings') or {}
+    gates = report.get('gates') or []
+    if isinstance(gates, dict):
+        gates = [{'id': name, 'status': status} for name, status in gates.items()]
+    coverage = usage.get('coverage', 'coordinator_only' if any(
+        value is not None for value in (report.get('tokens') or {}).values()
+    ) else 'unavailable')
+    keys = ('run_id', 'started_at', 'ended_at', 'provider', 'product', 'scenario', 'result',
+            'blocker', 'last_completed_stage', 'adl_revision', 'rubric_version')
+    return {key: report.get(key) for key in keys} | {
+        'key': key, 'source': source, 'profile': settings.get('profile'), 'model': settings.get('model'),
+        'reasoning': settings.get('reasoning'), 'protocol': (report.get('protocol') or {}).get('version'),
+        'wall_clock_cap_seconds': number(report.get('wall_clock_cap_seconds')),
+        'role_models': report.get('observed_role_settings') or {},
+        'elapsed_seconds': number(report.get('elapsed_seconds')), 'setup_seconds': number(report.get('setup_seconds')),
+        'usage': {
+            'coverage': coverage,
+            'tokens': token_counts(usage.get('totals') or {}) if coverage == 'complete' else token_counts(
+                usage.get('observed_totals') or report.get('tokens') or {}),
+            'sessions': [{'role': row.get('role'), 'completed': row.get('completed'),
+                          'tokens': token_counts(row.get('tokens') or {})} for row in usage.get('sessions', [])],
+            'missing_sessions': len(usage.get('missing_session_refs') or []),
+            'quota_windows': usage.get('quota_windows') or {},
+        },
+        'timing': report.get('timing') or {},
+        'review': (report.get('review_quality') or {}).get('tasks') or {},
+        'gates': [{field: row.get(field) for field in ('id', 'category', 'status')} for row in gates if isinstance(row, dict)],
+        'evidence': [{'label': EVIDENCE.get(name, 'Local summary'), 'url': f'/evidence/{key}/{name}'} for name in evidence],
+    }
+
+
+def catalog(root=ROOT):
+    local_root = root.resolve()
+    real = read_real_runs(local_root)
+    local = []
+    evidence = {}
+    for record_id, (report, candidates) in real.items():
+        key = sha256(json.dumps(record_id).encode()).hexdigest()[:20]
+        files = {name: path for name, path in candidates.items() if not path.is_symlink() and any(
+            path.resolve().is_relative_to(local_root / area) for area in ('.local', 'results')
+        )}
+        evidence[key] = files
+        local.append(view(report, 'local', key, files))
+    examples = read_json(local_root / 'examples' / 'dashboard.json') or []
+    samples = [view(row, 'examples', f'example-{index}', {}) for index, row in enumerate(examples)
+               if isinstance(row, dict)]
+    local.sort(key=lambda item: item.get('started_at') or '', reverse=True)
+    return {'local': local, 'examples': samples}, evidence
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send_data(self, data, content_type):
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                                  "object-src 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        # Keep DNS rebinding and external previews from receiving local results.
+        port = self.server.server_port
+        if self.headers.get('Host') not in (f'127.0.0.1:{port}', f'localhost:{port}'):
+            self.send_error(403)
+            return
+        path = urlsplit(self.path).path
+        if path in ASSETS:
+            filename, mime = ASSETS[path]
+            self.send_data((STATIC / filename).read_bytes(), mime)
+            return
+        if path == '/api/runs':
+            self.send_data(json.dumps(catalog()[0], allow_nan=False).encode(), 'application/json')
+            return
+        parts = path.split('/')
+        if len(parts) == 4 and parts[1] == 'evidence':
+            file = catalog()[1].get(parts[2], {}).get(parts[3])
+            payload = read_json(file) if file else None
+            if payload is not None:
+                self.send_data(json.dumps(payload, indent=2, allow_nan=False).encode(), 'application/json')
+                return
+        self.send_error(404)
+
+    def log_message(self, *_):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port', type=int, default=8730)
+    args = parser.parse_args()
+    try:
+        with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
+            print(f'ADL benchmark dashboard: http://127.0.0.1:{server.server_port}', flush=True)
+            server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == '__main__':
+    main()

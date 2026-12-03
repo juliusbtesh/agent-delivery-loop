@@ -1,0 +1,167 @@
+"""Observe existing ADL handoffs and report audit outcomes without directing repairs."""
+from datetime import datetime, timezone
+import hashlib
+import os
+from pathlib import Path
+import re
+
+ROUND = re.compile(r'\bround\s*:?\s*(\d+)\b', re.I)
+VERDICT = re.compile(r'^(?:[-*]\s+)?(?:(?:verdict|status)\s*:\s*)?'
+                     r'(accepted\b|remediation needed\b|needs remediation\b|cannot verify\b|rejected\b)', re.I)
+STATUSES = {'accepted': 'accepted', 'remediation needed': 'remediation_needed',
+            'needs remediation': 'remediation_needed', 'cannot verify': 'cannot_verify',
+            'rejected': 'rejected'}
+
+
+def read_handoff(path):
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            data = stream.read(65537)
+    except OSError:
+        return None
+    return data if len(data) <= 65536 else None
+
+
+class AuditHistory:
+    """Keep a local copy of handoffs observed before they are superseded."""
+
+    def __init__(self, root, snapshots):
+        self.root = root.resolve()
+        self.snapshots = snapshots
+        self.seen = {}
+        self.file_states = {}
+        self.records = []
+        self.capture_errors = set()
+
+    def capture(self):
+        try:
+            self._capture()
+        except (OSError, RuntimeError) as error:
+            self.capture_errors.add(type(error).__name__)
+
+    def _capture(self):
+        for checkout in sorted(self.root.iterdir()):
+            if not (checkout / '.git').exists() or checkout.is_symlink():
+                continue
+            for area in ('dispatch', 'evidence'):
+                base = checkout / '.agent-delivery' / area
+                for path in sorted(base.rglob('*.md')):
+                    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(self.root):
+                        continue
+                    kind = path.name.endswith(('.audit.md', '.summary.md'))
+                    if not kind and (area != 'dispatch' or not re.fullmatch(r'[a-z0-9][a-z0-9-]*\.md', path.name)):
+                        continue
+                    try:
+                        file_stat = path.stat()
+                    except OSError:
+                        continue
+                    fingerprint = (file_stat.st_ino, file_stat.st_mtime_ns, file_stat.st_size)
+                    if self.file_states.get(path) == fingerprint:
+                        continue
+                    data = read_handoff(path)
+                    if data is None:
+                        continue
+                    self.file_states[path] = fingerprint
+                    digest = hashlib.sha256(data).hexdigest()
+                    rel = str(path.relative_to(self.root))
+                    if self.seen.get(rel) == digest:
+                        continue
+                    self.seen[rel] = digest
+                    self.snapshots.mkdir(exist_ok=True)
+                    snapshot = self.snapshots / f'{digest}.md'
+                    if not snapshot.exists():
+                        snapshot.write_bytes(data)
+                    self.records.append({
+                        'path': rel, 'snapshot': str(snapshot.relative_to(self.snapshots.parent)),
+                        'sha256': digest, 'observed_at': datetime.now(timezone.utc).isoformat(),
+                    })
+
+    def summarize(self):
+        report = summarize(self.snapshots.parent, self.records)
+        report['capture_errors'] = sorted(self.capture_errors)
+        return report
+
+
+def parse(path, record):
+    lines = path.read_text(errors='replace').replace('**', '').splitlines()
+    name = Path(record['path']).name
+    kind = 'audit' if name.endswith('.audit.md') else 'summary' if name.endswith('.summary.md') else 'dispatch'
+    task = name.removesuffix('.md' if kind == 'dispatch' else f'.{kind}.md')
+    # Round declarations belong in the heading or leading metadata. Prose
+    # elsewhere may refer to a prior round or a hypothetical regression.
+    round_number = next((int(match[1]) for line in lines[:16]
+                         if (line.startswith('#') or line.lstrip('- ').lower().startswith('round:'))
+                         and (match := ROUND.search(line))), None)
+    if kind == 'summary':
+        return task, kind, round_number, None, []
+    outcome = None
+    findings = []
+    section = ''
+    for index, line in enumerate(lines):
+        if line.startswith('#'):
+            section = line.lstrip('# ').lower()
+        text = line.strip()
+        match = VERDICT.match(text) if text else None
+        explicit = text.lower().startswith(('verdict:', 'status:'))
+        # Accept leading verdict text and explicit labeled verdicts. A later
+        # heading or prose mention cannot supersede an identified verdict.
+        leading_verdict = match and index < 12 and (
+            not text[match.end():].strip() or text[match.end():].strip()[0] in '.:,—–-')
+        if kind == 'audit' and match and (explicit or 'verdict' in section or leading_verdict):
+            outcome = outcome or STATUSES[match[1].lower()]
+            if STATUSES[match[1].lower()] == 'remediation_needed':
+                details = text[match.end():].lstrip('.: —–-')
+                if details:
+                    findings.append(details)
+        if text.startswith(('- ', '* ')) and (
+            section.startswith(('blocking finding', 'required fix', 'remediation finding', 'required change'))
+            or (section.startswith('finding') and re.match(r'^[-*]\s+(?:\[\s*)?(?:blocking|high|critical)\b', text, re.I))
+        ):
+            findings.append(text[2:])
+    return task, kind, round_number, outcome, list(dict.fromkeys(findings))
+
+
+def summarize(raw, records):
+    tasks = {}
+    seen = set()
+    for record in records:
+        try:
+            task, kind, number, outcome, findings = parse(raw / record['snapshot'], record)
+        except OSError:
+            continue
+        key = (task, kind, record['sha256'])
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = tasks.setdefault(task, {'audits': [], 'implementation_rounds': [], 'repair_handoffs': []})
+        source = {k: record[k] for k in ('path', 'snapshot', 'observed_at')}
+        if kind == 'audit' and outcome:
+            entry['audits'].append({'round': number, 'verdict': outcome, 'findings': findings, 'evidence': source})
+        elif kind == 'summary' and number is not None:
+            entry['implementation_rounds'].append({'round': number, 'evidence': source})
+        elif kind == 'dispatch' and number is not None and number > 1 and findings:
+            entry['repair_handoffs'].append({'round': number, 'findings': findings, 'evidence': source})
+    for entry in tasks.values():
+        verdicts = {audit['verdict'] for audit in entry['audits'] if audit['round'] == 1}
+        # An unverified snapshot can precede a conclusive verdict in the same
+        # round. Conflicting conclusive verdicts leave this measure unknown.
+        if verdicts - {'cannot_verify'}:
+            verdicts.discard('cannot_verify')
+        first = next(iter(verdicts)) if len(verdicts) == 1 else None
+        repairs = {audit['round'] for audit in entry['audits']
+                   if audit['round'] is not None and audit['round'] > 1
+                   and audit['verdict'] != 'cannot_verify'}
+        requested = [
+            {**audit, 'next_round_findings': [repair for repair in entry['repair_handoffs']
+                                            if audit['round'] is not None and repair['round'] == audit['round'] + 1]}
+            for audit in entry['audits'] if audit['verdict'] == 'remediation_needed'
+        ]
+        entry.update({
+            'first_audit_verdict': first,
+            'first_pass_accepted': True if first == 'accepted' else False if first in
+            ('remediation_needed', 'rejected') else None,
+            'completed_remediation_count': len(repairs) if repairs or first == 'accepted' else None,
+            'completed_remediation_rounds': sorted(repairs),
+            'observed_remediation_requests': requested,
+        })
+    return {'tasks': tasks, 'snapshots_observed': len(records)}

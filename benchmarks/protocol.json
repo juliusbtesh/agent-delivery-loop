@@ -1,0 +1,23 @@
+{
+  "version": "1.1.0",
+  "default_wall_clock_seconds": 900,
+  "automatic_retries": 0,
+  "comparison_requires_complete_usage": true,
+  "lifecycle": [
+    "offline_preflight",
+    "agent_workflow",
+    "independent_verification",
+    "report"
+  ],
+  "timing_basis": {
+    "wrapper": "monotonic clock",
+    "roles": "product session lifecycle events",
+    "delivery_milestones": "recorded local Git commit times where applicable"
+  },
+  "review_quality_basis": {
+    "first_pass_acceptance": "explicit independent audit verdict for round one",
+    "completed_remediation": "distinct implementation rounds after round one with a conclusive independent re-audit",
+    "repair_findings": "blocking findings from the audit or the next-round dispatch",
+    "insufficient_evidence": "unknown; do not count mutation tests or tool failures as remediation"
+  }
+}

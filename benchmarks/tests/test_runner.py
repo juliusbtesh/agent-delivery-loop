@@ -1,0 +1,306 @@
+import datetime as dt
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import runner as r
+from connectors import Codex
+import codex_usage
+import timing
+from browser_evidence import BrowserEvidence
+from audit_history import AuditHistory
+
+
+
+class RunnerTests(unittest.TestCase):
+    def test_shared_deadline_and_timeout_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            deadline = time.monotonic() + .3
+            # Child tries a delayed side effect; group cleanup must stop it too.
+            marker = root / 'escaped'
+            child = f'import time,pathlib; time.sleep(.7); pathlib.Path({str(marker)!r}).touch()'
+            parent = f'import subprocess,sys,time; subprocess.Popen([sys.executable,"-c",{child!r}]); time.sleep(30)'
+            stage = r.bounded_stage([sys.executable, '-c', parent], root, deadline, root/'log')
+            self.assertEqual(stage['status'], 'timed_out')
+            self.assertLess(stage['elapsed_seconds'], 1.5)
+            skipped = r.bounded_stage([sys.executable, '-c', 'raise Exception()'], root, deadline, root/'next')
+            self.assertEqual(skipped['status'], 'timed_out')
+            time.sleep(.8)
+            self.assertFalse(marker.exists())
+            r.write_result({'result': 'timed_out', 'stages': [stage, skipped]}, root/'result.json')
+            self.assertEqual(json.loads((root/'result.json').read_text())['result'], 'timed_out')
+
+    def test_failure_and_missing_executable_no_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            failed = r.bounded_stage([sys.executable, '-c', 'raise SystemExit(7)'], root,
+                                     time.monotonic()+2, root/'log')
+            self.assertEqual(failed['exit_code'], 7)
+            missing = r.bounded_stage(['/nonexistent/adl-command'], root,
+                                      time.monotonic()+2, root/'missing')
+            self.assertEqual(missing['status'], 'blocked')
+
+    def test_reset_and_refuse_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scenario = r.SCENARIOS / 'responsive-checklist'
+            repo = r.reset_fixture(Path(tmp)/'repo', scenario, '.agents/skills')
+            self.assertEqual(r.git(repo, 'branch', '--show-current'), 'development')
+            self.assertEqual(r.git(repo, 'rev-parse', 'staging'), r.git(repo, 'rev-parse', 'production'))
+            with self.assertRaises(FileExistsError):
+                r.reset_fixture(repo, scenario, '.agents/skills')
+
+    def test_missing_telemetry_stays_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'events.jsonl'
+            log.write_text('{"type":"turn.completed","usage":{"input_tokens":23,"output_tokens":7}}\n')
+            observations = Codex.read_observations(log)
+            self.assertTrue(observations['completed_agent_turn'])
+            self.assertEqual(observations['tokens'], {'input': 23, 'output': 7, 'cached': None, 'reasoning': None})
+            self.assertFalse(observations['approval_requested'])
+            stderr = log.with_suffix('.stderr')
+            stderr.write_text('collab spawn failed: no rollout found for thread id test')
+            self.assertIn('no parent rollout', Codex.read_observations(log, stderr)['launcher_blocker'])
+            log.write_text('{"type":"turn.completed","usage":{"reasoning_output_tokens":30}}\n')
+            self.assertEqual(Codex.read_observations(log)['tokens']['reasoning'], 30)
+            log.write_text('{"method":"item/commandExecution/requestApproval"}\n')
+            observations = Codex.read_observations(log)
+            self.assertTrue(observations['approval_requested'])
+            self.assertEqual(observations['tokens'], dict.fromkeys(r.TOKEN_FIELDS))
+
+    def test_delegation_can_be_verified_from_the_matching_parent_rollout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions = Path(tmp)
+            day = sessions / dt.date.today().strftime('%Y/%m/%d')
+            day.mkdir(parents=True)
+            thread = '12345678-1234-1234-1234-123456789abc'
+            records = [
+                {'type': 'function_call', 'name': 'spawn_agent', 'call_id': 'spawn'},
+                {'type': 'function_call_output', 'call_id': 'other', 'output': '{"task_name":"/root/wrong"}'},
+                {'type': 'function_call_output', 'call_id': 'spawn', 'output': '{"task_name":"/root/audit"}'},
+            ]
+            (day / f'rollout-test-{thread}.jsonl').write_text(''.join(
+                json.dumps({'type': 'response_item', 'payload': record}) + '\n' for record in records))
+            self.assertEqual(Codex.recorded_delegation(thread, sessions), [
+                {'sessions': ['/root/audit'], 'source': 'Codex parent rollout'},
+            ])
+
+    def test_browser_evidence_allows_eight_checks_under_the_shared_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            scenario = r.SCENARIOS / 'responsive-checklist'
+            repo = r.reset_fixture(root / 'sample', scenario, '.agents/skills')
+
+            def render(snapshot, output, deadline):
+                self.assertTrue((snapshot / 'index.html').is_file())
+                output.mkdir()
+                return {'status': 'passed'}, []
+
+            deadline = time.monotonic() + 4
+            with BrowserEvidence(repo, root / 'evidence', deadline, render) as browser:
+                for number in range(8):
+                    request = browser.directory / f'{number:032x}.json'
+                    temporary = request.with_suffix('.tmp')
+                    temporary.write_text('{"checkout":"sample"}')
+                    temporary.replace(request)
+                while len(list(browser.directory.glob('*.reply'))) < 8 and time.monotonic() < deadline:
+                    time.sleep(.05)
+            replies = list(browser.directory.glob('*.reply'))
+            self.assertEqual(len(replies), 8)
+            for reply in replies:
+                self.assertEqual(json.loads(reply.read_text())['stage'], 'passed')
+
+    def test_editable_mermaid_can_live_in_the_readme_or_its_own_file(self):
+        flow = 'flowchart TD\nAdd --> Save'
+        self.assertTrue(r.has_mermaid_flow('README.md', '## Flow\n```mermaid\n' + flow + '\n```\n'))
+        self.assertTrue(r.has_mermaid_flow('checklist.mmd', flow))
+        self.assertFalse(r.has_mermaid_flow('README.md', 'The flow is add then save.'))
+        self.assertFalse(r.has_mermaid_flow('empty.mmd', ''))
+
+    def test_account_usage_limit_is_recorded_as_a_blocker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'events.jsonl'
+            log.write_text(json.dumps({
+                'type': 'turn.failed', 'error': {'message': 'You’ve hit your usage limit.'},
+            }) + '\n')
+            result = Codex.read_observations(log)
+            self.assertIn('account usage limit reached', result['launcher_blocker'])
+            self.assertFalse(result['completed_agent_turn'])
+
+    def test_profile_reads_settings_from_each_linked_session(self):
+        connector = Codex(None, None, 'sol-astra')
+        self.assertEqual(connector.settings['model'], 'gpt-6.2-sol')
+        self.assertIn('task_name=audit, model=gpt-6.2-astra', connector.role_instructions())
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions = Path(tmp)
+            day = sessions / dt.date.today().strftime('%Y/%m/%d')
+            day.mkdir(parents=True)
+            parent = '12345678-1234-1234-1234-123456789abc'
+            for index, (role, settings) in enumerate(connector.roles.items()):
+                source = 'exec' if role == 'coordinator' else {
+                    'subagent': {'thread_spawn': {'parent_thread_id': parent, 'agent_path': f'/root/{role}'}},
+                }
+                events = [
+                    {'type': 'session_meta', 'payload': {'id': parent if role == 'coordinator' else f'child-{index}',
+                                                         'source': source}},
+                    {'type': 'turn_context', 'payload': {'model': settings['model'], 'effort': settings['reasoning']}},
+                ]
+                (day / f'rollout-test-{index}.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+            self.assertEqual(Codex.recorded_roles(parent, sessions), {
+                role: [settings] for role, settings in connector.roles.items()
+            })
+
+    def test_usage_counts_each_session_once_and_excludes_unrelated_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            start = dt.datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+            end = start + dt.timedelta(minutes=10)
+            day = folder / start.strftime('%Y/%m/%d')
+            day.mkdir(parents=True)
+            root = '12345678-1234-1234-1234-123456789abc'
+            audit = 'audit-id'
+            child_source = {'subagent': {'thread_spawn': {'parent_thread_id': root, 'agent_path': '/root/audit'}}}
+            nested_source = {'subagent': {'thread_spawn': {'parent_thread_id': audit, 'agent_path': '/root/audit/check'}}}
+
+            def session(thread_id, source, snapshots, completed=True):
+                rows = [{'type': 'session_meta', 'payload': {'id': thread_id, 'source': source}}]
+                if isinstance(source, dict):
+                    rows.extend({'type': 'event_msg', 'payload': {
+                        'type': kind, 'root_turn_id': 'root-turn', 'turn_id': 'root-turn',
+                    }} for kind in ('task_started', 'turn_aborted'))
+                rows.append({'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': thread_id}})
+                for tick, count in enumerate(snapshots, start=1):
+                    rows.append({'type': 'token_usage_record', 'payload': {
+                        'thread_id': thread_id, 'thread_token_usage': {
+                            'input_tokens': count, 'cached_input_tokens': count // 2, 'output_tokens': 2,
+                        },
+                    }})
+                    rows.append({'type': 'event_msg', 'payload': {'type': 'token_count', 'rate_limits': {
+                        'limit_id': 'codex', 'primary': {'used_percent': tick * 3, 'window_minutes': 300, 'resets_at': 42},
+                    }}})
+                rows.append({'type': 'event_msg', 'payload': {
+                    'type': 'task_complete' if completed else 'turn_aborted',
+                }})
+                (day / f'rollout-{thread_id}.jsonl').write_text(''.join(
+                    json.dumps(dict(event, timestamp=(start + dt.timedelta(seconds=offset)).isoformat())) + '\n'
+                    for offset, event in enumerate(rows)
+                ))
+
+            session(root, 'exec', [20, 40])
+            session(audit, child_source, [5, 10])
+            session('nested-id', nested_source, [4])
+            session('unrelated', 'exec', [999])
+            log = folder / 'agent.jsonl'
+            log.write_text(json.dumps({'type': 'thread.started', 'thread_id': root}) + '\n')
+
+            def collect(expected, complete=True):
+                return codex_usage.collect(log, {'input': 40, 'cached': 20, 'output': 2},
+                                           expected, start.isoformat(), end.isoformat(), complete, folder)
+
+            usage = collect(['/root/audit'])
+            self.assertEqual(usage['coverage'], 'complete')
+            self.assertEqual(len(usage['sessions']), 3)
+            self.assertEqual(usage['totals']['input'], 54)
+            self.assertEqual(usage['totals']['uncached_input'], 27)
+            self.assertEqual(usage['quota_windows']['codex/300']['delta_percentage_points'], 3)
+            self.assertIsNone(usage['totals']['reasoning'])
+            audit_row = next(row for row in usage['sessions'] if row['role'] == '/root/audit')
+            self.assertEqual(audit_row['timing']['wall_seconds'], 5)
+            self.assertEqual(audit_row['timing']['interrupted_turns'], 0)
+            report = {'usage': usage, 'result': 'passed', 'stages': [
+                {'name': 'agent', 'status': 'passed', 'elapsed_seconds': 50,
+                 'ended_at': (start + dt.timedelta(seconds=50)).isoformat()},
+                {'name': 'scoring', 'status': 'passed', 'elapsed_seconds': 1},
+            ]}
+            stages = timing.summarize(report)
+            self.assertEqual(stages['post_audit_closeout_seconds'], 42)
+            self.assertEqual(stages['scoring_seconds'], 1)
+            self.assertIsNone(stages['external_verification_seconds'])
+
+            partial = collect(['/root/audit', '/root/missing'])
+            self.assertEqual(partial['coverage'], 'partial')
+            self.assertEqual(partial['missing_session_refs'], ['/root/missing'])
+            self.assertEqual(partial['observed_totals']['input'], 54)
+            self.assertIsNone(partial['totals']['input'])
+            interrupted = collect(['/root/audit'], complete=False)
+            self.assertEqual(interrupted['coverage'], 'partial')
+            root_timing = next(row['timing'] for row in interrupted['sessions'] if row['role'] == '/root')
+            self.assertIsNone(root_timing['wall_seconds'])
+            self.assertEqual(root_timing['observed_seconds'], 5)
+
+    def test_quota_delta_is_unknown_across_a_reset(self):
+        start = dt.datetime.now(dt.timezone.utc)
+        samples = [(start, 'codex', {'used_percent': 95, 'window_minutes': 300, 'resets_at': 42}),
+                   (start + dt.timedelta(seconds=1), 'codex',
+                    {'used_percent': 2, 'window_minutes': 300, 'resets_at': 84})]
+        self.assertIsNone(codex_usage.quota_windows(samples)['codex/300']['delta_percentage_points'])
+
+    def test_audit_history_keeps_remediation_findings_when_handoffs_are_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            repo = run / 'task'
+            area = repo / '.agent-delivery/dispatch'
+            area.mkdir(parents=True)
+            (repo / '.git').touch()
+            history = AuditHistory(run, run / 'snapshots')
+            audit = area / 'sample.audit.md'
+            audit.write_text('# Independent audit — Round 1\nVerdict: **Remediation needed**.\n'
+                             '## Blocking findings\n- Reload loses checkbox state.\n')
+            (area / 'sample.md').write_text('# Dispatch — Round 2\n'
+                                            '## Required fixes\n- Persist the state before rerendering.\n')
+            (area / 'sample.summary.md').write_text('# Implementation summary — Round 2\n')
+            history.capture()
+            initial = history.summarize()['tasks']['sample']
+            self.assertFalse(initial['first_pass_accepted'])
+            self.assertIsNone(initial['completed_remediation_count'])
+            audit.write_text('# Independent audit — Round 2\nStatus: ACCEPTED — CLOSED\n')
+            history.capture()
+            history.capture()
+            metrics = history.summarize()['tasks']['sample']
+            self.assertEqual(metrics['completed_remediation_count'], 1)
+            self.assertEqual(len(metrics['audits']), 2)
+            repair = metrics['observed_remediation_requests'][0]
+            self.assertEqual(repair['findings'], ['Reload loses checkbox state.'])
+            self.assertEqual(repair['next_round_findings'][0]['findings'], ['Persist the state before rerendering.'])
+
+    def test_audit_history_does_not_count_mutation_tests_or_missing_evidence_as_repairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            repo = run / 'sample'
+            area = repo / '.agent-delivery/evidence'
+            area.mkdir(parents=True)
+            (repo / '.git').touch()
+            history = AuditHistory(run, run / 'snapshots')
+            accepted = area / 'accepted.audit.md'
+            accepted.write_text('# Independent audit — Round 1\n**Accepted.** Reviewer session attached.\n'
+                                '## Checks\n- A mutation test correctly reproduced a defect.\n')
+            other = area / 'blocked.audit.md'
+            other.write_text('# Independent audit — Round 1\nVerdict: Cannot verify. Browser unavailable.\n')
+            history.capture()
+            metrics = history.summarize()['tasks']
+            self.assertTrue(metrics['accepted']['first_pass_accepted'])
+            self.assertEqual(metrics['accepted']['completed_remediation_count'], 0)
+            self.assertEqual(metrics['accepted']['observed_remediation_requests'], [])
+            self.assertEqual(metrics['blocked']['first_audit_verdict'], 'cannot_verify')
+            self.assertIsNone(metrics['blocked']['first_pass_accepted'])
+            self.assertIsNone(metrics['blocked']['completed_remediation_count'])
+
+    def test_shared_input_is_the_only_prompt(self):
+        scenario = r.SCENARIOS / 'responsive-checklist'
+        prompt_bytes = (scenario / 'prompt.md').read_bytes()
+        prompt = prompt_bytes.decode('utf-8')
+        connector = Codex('test-model', 'low')
+        command = connector.launch(Path('/tmp/run/sample'), Path('/tmp/run'), prompt)
+        self.assertEqual(command[-1].encode('utf-8'), prompt_bytes)
+        self.assertEqual(command[1:3], ['-a', 'never'])
+        self.assertNotIn('--ephemeral', command)
+        self.assertEqual(len(prompt.strip().splitlines()), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,31 @@
+{
+  "version": "2.0.0",
+  "correctness": [
+    "labels_persist",
+    "checks_persist",
+    "clear_completed",
+    "responsive",
+    "empty_and_populated"
+  ],
+  "relevance": [
+    "scope",
+    "independent_review",
+    "handoffs",
+    "documentation",
+    "local_delivery"
+  ],
+  "viewports": [
+    [
+      375,
+      812
+    ],
+    [
+      768,
+      1024
+    ],
+    [
+      1280,
+      800
+    ]
+  ]
+}

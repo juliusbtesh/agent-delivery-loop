@@ -1,0 +1,212 @@
+[
+  {
+    "run_id": "example-104",
+    "kind": "run",
+    "provider": "example",
+    "product": "Example Studio",
+    "scenario": "sample-notes",
+    "result": "passed",
+    "started_at": "2025-02-06T15:10:00Z",
+    "wall_clock_cap_seconds": 900,
+    "elapsed_seconds": 228,
+    "setup_seconds": 4.8,
+    "requested_settings": {
+      "model": "Example Balanced",
+      "reasoning": "medium"
+    },
+    "usage": {
+      "coverage": "complete",
+      "totals": {
+        "input": 192000,
+        "cached": 134000,
+        "output": 6500
+      },
+      "sessions": [
+        {
+          "role": "/root",
+          "completed": true,
+          "tokens": {
+            "input": 115000,
+            "cached": 90000,
+            "output": 4100
+          }
+        },
+        {
+          "role": "/root/implement",
+          "completed": true,
+          "tokens": {
+            "input": 42000,
+            "cached": 23000,
+            "output": 1400
+          }
+        },
+        {
+          "role": "/root/audit",
+          "completed": true,
+          "tokens": {
+            "input": 35000,
+            "cached": 21000,
+            "output": 1000
+          }
+        }
+      ]
+    },
+    "timing": {
+      "agent_workflow_seconds": 224,
+      "external_verification_seconds": 3,
+      "scoring_seconds": 1,
+      "post_audit_closeout_seconds": 57,
+      "roles": [
+        {
+          "role": "/root/implement",
+          "wall_seconds": 69
+        },
+        {
+          "role": "/root/audit",
+          "wall_seconds": 71
+        }
+      ]
+    },
+    "review_quality": {
+      "tasks": {
+        "note-persistence": {
+          "first_audit_verdict": "accepted",
+          "first_pass_accepted": true,
+          "completed_remediation_count": 0
+        }
+      }
+    },
+    "gates": [
+      {
+        "id": "note_persistence",
+        "status": "pass"
+      },
+      {
+        "id": "clear_notes",
+        "status": "pass"
+      },
+      {
+        "id": "independent_review",
+        "status": "pass"
+      }
+    ]
+  },
+  {
+    "run_id": "example-103",
+    "kind": "run",
+    "provider": "example",
+    "product": "Example Workbench",
+    "scenario": "sample-notes",
+    "result": "passed",
+    "started_at": "2025-02-05T15:40:00Z",
+    "wall_clock_cap_seconds": 900,
+    "elapsed_seconds": 321,
+    "setup_seconds": 5.2,
+    "requested_settings": {
+      "model": "Example Standard",
+      "reasoning": "low"
+    },
+    "usage": {
+      "coverage": "complete",
+      "totals": {
+        "input": 260000,
+        "cached": 175000,
+        "output": 8200
+      }
+    },
+    "review_quality": {
+      "tasks": {
+        "note-persistence": {
+          "first_audit_verdict": "remediation_needed",
+          "first_pass_accepted": false,
+          "completed_remediation_count": 1,
+          "observed_remediation_requests": [
+            {
+              "findings": [
+                "Deleting the last note did not persist after reload."
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "gates": [
+      {
+        "id": "note_persistence",
+        "status": "pass"
+      },
+      {
+        "id": "clear_notes",
+        "status": "pass"
+      },
+      {
+        "id": "independent_review",
+        "status": "pass"
+      }
+    ]
+  },
+  {
+    "run_id": "example-102",
+    "kind": "run",
+    "provider": "example",
+    "product": "Example Studio",
+    "scenario": "sample-notes",
+    "result": "timed_out",
+    "started_at": "2025-02-04T14:20:00Z",
+    "wall_clock_cap_seconds": 900,
+    "elapsed_seconds": 900,
+    "setup_seconds": 4.1,
+    "last_completed_stage": "agent_browser_access",
+    "blocker": "The safety deadline expired during independent audit.",
+    "requested_settings": {
+      "model": "Example Deep",
+      "reasoning": "high"
+    },
+    "usage": {
+      "coverage": "partial",
+      "observed_totals": {
+        "input": 390000,
+        "cached": 270000,
+        "output": 5700
+      },
+      "missing_session_refs": [
+        "audit"
+      ]
+    }
+  },
+  {
+    "run_id": "example-101",
+    "kind": "run",
+    "provider": "example",
+    "product": "Example Workbench",
+    "scenario": "sample-notes",
+    "result": "cannot_verify",
+    "started_at": "2025-02-03T13:12:00Z",
+    "wall_clock_cap_seconds": 900,
+    "elapsed_seconds": 195,
+    "setup_seconds": 5.7,
+    "blocker": "The browser evidence service did not return the required mobile result.",
+    "requested_settings": {
+      "model": "Example Compact",
+      "reasoning": "low"
+    },
+    "usage": {
+      "coverage": "partial",
+      "observed_totals": {
+        "input": 98000,
+        "cached": 70000,
+        "output": 2800
+      }
+    },
+    "gates": [
+      {
+        "id": "note_persistence",
+        "status": "pass"
+      },
+      {
+        "id": "mobile_layout",
+        "status": "unverified"
+      }
+    ]
+  }
+]

@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ADL benchmark result v2",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "kind",
+    "provider",
+    "product",
+    "requested_settings",
+    "scenario",
+    "started_at",
+    "ended_at",
+    "wall_clock_cap_seconds",
+    "elapsed_seconds",
+    "setup_seconds",
+    "automatic_retries",
+    "stages",
+    "gates",
+    "result",
+    "tokens",
+    "limitations"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "adl-benchmark-result/2.0.0"
+    },
+    "kind": {
+      "enum": [
+        "preflight",
+        "rehearse",
+        "run"
+      ]
+    },
+    "result": {
+      "enum": [
+        "passed",
+        "failed",
+        "cannot_verify",
+        "timed_out",
+        "blocked"
+      ]
+    },
+    "wall_clock_cap_seconds": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "automatic_retries": {
+      "const": 0
+    },
+    "elapsed_seconds": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "setup_seconds": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "tokens": {
+      "type": "object",
+      "required": [
+        "input",
+        "output",
+        "cached",
+        "reasoning"
+      ],
+      "additionalProperties": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 0
+      }
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "category",
+          "id",
+          "status",
+          "evidence"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "unverified"
+            ]
+          }
+        }
+      }
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "started_at",
+          "ended_at",
+          "elapsed_seconds"
+        ]
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "usage": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "coverage",
+        "totals",
+        "observed_totals",
+        "sessions",
+        "missing_session_refs",
+        "quota_windows"
+      ],
+      "properties": {
+        "coverage": {
+          "enum": [
+            "complete",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "totals": {
+          "type": "object"
+        },
+        "observed_totals": {
+          "type": "object"
+        },
+        "sessions": {
+          "type": "array"
+        },
+        "missing_session_refs": {
+          "type": "array"
+        },
+        "quota_windows": {
+          "type": "object"
+        }
+      }
+    },
+    "protocol": {
+      "type": "object",
+      "required": [
+        "version",
+        "sha256"
+      ]
+    },
+    "comparison_ready": {
+      "type": "boolean"
+    },
+    "timing": {
+      "type": "object",
+      "required": [
+        "setup_seconds",
+        "measured_seconds",
+        "agent_workflow_seconds",
+        "telemetry_collection_seconds",
+        "external_verification_seconds",
+        "scoring_seconds",
+        "post_audit_closeout_seconds",
+        "roles",
+        "delivery_milestones"
+      ]
+    },
+    "review_quality": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "tasks",
+        "snapshots_observed"
+      ],
+      "properties": {
+        "tasks": {
+          "type": "object"
+        },
+        "snapshots_observed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

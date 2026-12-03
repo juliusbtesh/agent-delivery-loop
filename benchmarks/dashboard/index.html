@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ADL Benchmarks</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>Agent Delivery Loop</a>
+      <button class="quiet-button" id="refresh" type="button"><span aria-hidden="true">↻</span> Refresh</button>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="intro">
+      <div><h1>Benchmarks</h1><p>Compare delivery, runtime, and token usage across agent runs.</p></div>
+      <div class="segmented" id="source-control" aria-label="Data source">
+        <button type="button" data-source="local" aria-pressed="true">Local runs</button>
+        <button type="button" data-source="examples" aria-pressed="false">Examples</button>
+      </div>
+    </section>
+    <aside class="notice" id="notice" role="status" hidden></aside>
+    <nav class="view-nav" id="view-control" aria-label="Dashboard views">
+      <button type="button" data-view="overview" aria-pressed="true" aria-controls="overview-view">Overview</button>
+      <button type="button" data-view="history" aria-pressed="false" aria-controls="history-view">Run history</button>
+    </nav>
+    <section id="overview-view" aria-label="Overview">
+      <section class="metrics" id="metrics" aria-label="Run summary"></section>
+      <article class="panel chart-panel">
+        <div class="panel-heading">
+          <div><h2>Run comparison</h2><p id="chart-caption">Latest measured runs</p></div>
+          <div class="segmented chart-toggle" id="metric-control" aria-label="Chart metric">
+            <button type="button" data-metric="runtime" aria-pressed="true">Runtime</button>
+            <button type="button" data-metric="uncached" aria-pressed="false">Uncached input</button>
+          </div>
+        </div>
+        <div id="chart" aria-label="Interactive run comparison chart"></div>
+        <div id="selection" class="run-strip" aria-label="Selected run"></div>
+      </article>
+    </section>
+    <section class="panel run-panel" id="history-view" aria-labelledby="runs-title" hidden>
+      <div class="panel-heading run-heading">
+        <div><h2 id="runs-title">Run history</h2><p id="run-count"></p></div>
+        <div class="filters">
+          <label><span class="sr-only">Search runs</span><input id="query" type="search" placeholder="Search runs"></label>
+          <label><span class="sr-only">Product</span><select id="product"><option value="">All products</option></select></label>
+          <label><span class="sr-only">Outcome</span><select id="outcome"><option value="">All outcomes</option></select></label>
+        </div>
+      </div>
+      <div class="table-scroll" id="run-table"></div>
+      <nav id="pagination" class="pagination" aria-label="Run history pages" hidden>
+        <span id="page-count"></span>
+        <div>
+          <button class="quiet-button" type="button" id="page-previous">Previous</button>
+          <button class="quiet-button" type="button" id="page-next">Next</button>
+        </div>
+      </nav>
+    </section>
+  </main>
+  <dialog id="details" aria-labelledby="detail-title">
+    <header class="dialog-header"><div><h2 id="detail-title">Run details</h2><p id="detail-subtitle"></p></div><button class="quiet-button" id="close-detail" type="button">Close</button></header>
+    <div id="detail-content"></div>
+  </dialog>
+</body>
+</html>
