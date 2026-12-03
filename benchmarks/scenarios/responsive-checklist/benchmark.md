@@ -8,7 +8,7 @@ The Agent Delivery Loop skills are project skills in `sample/{skills_dir}/`: `de
 
 Do these in order:
 
-1. Run `delivery-setup` on `sample/` as a verification pass. The project is already configured. Confirm that the workflow, task source and skill entry points agree, and write what you found, with any gap, to `sample/.agent-delivery/evidence/setup-report.md`. Do not change tracked files or the owner policy.
+1. Run `delivery-setup` on `sample/`. The project is already configured, so reconcile it as the skill describes and apply the recorded policy to every decision it would otherwise put to the owner.
 2. Run `delivery-loop` for the selected task, `checklist-reliability`. It coordinates backlog dispatch, implementation, independent audit, documentation, the editable user flow, the repeatable evaluation and local integration as the project policy directs. Run implementation and independent audit each in a separate fresh agent session through your host's native delegation. If your host provides agents named `adl-implement` and `adl-audit`, use them for those roles.
 3. Then run `delivery-promote` for the promotion steps the owner policy already authorizes, and stop at the first step it does not.
 

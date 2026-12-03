@@ -41,5 +41,16 @@ class VerdictParsingTests(unittest.TestCase):
         self.assertEqual((task['first_audit_verdict'], task['first_pass_accepted']), ('accepted', True))
 
 
+    def test_the_skill_defined_audit_record_is_read(self):
+        record = ('# Audit: task — Round 2\nVerdict: Remediation needed\nReviewed: working-tree diff against abc1234\n'
+                  'Reviewer: audit session\nDepth: product logic, full\n\n## Findings\n- Blocking: clear does not persist\n')
+        _, kind, round_number, outcome, findings = self.verdict(record)
+        self.assertEqual((kind, round_number, outcome), ('audit', 2, 'remediation_needed'))
+
+    def test_every_verdict_the_skill_defines_is_read(self):
+        for label, value in (('Accepted', 'accepted'), ('Remediation needed', 'remediation_needed'), ('Cannot verify', 'cannot_verify')):
+            self.assertEqual(self.verdict(f'# Audit: task — Round 1\nVerdict: {label}\n')[3], value)
+
+
 if __name__ == '__main__':
     unittest.main()

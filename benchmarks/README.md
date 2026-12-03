@@ -36,11 +36,15 @@ Open [the local dashboard](http://127.0.0.1:8730). The dashboard is read-only an
 
 The dashboard server binds to loopback. Real measurements and evidence stay on the machine. Use `--port` to select another local port. Stop the server with Control+C.
 
+## What a gate may require
+
+The wrapper adds no workflow of its own. A gate may only require an artifact that an ADL skill defines (the dispatch, the implementation summary, the audit record, the project-delivery skill and workflow file that setup writes) or that the scenario's brief and recorded owner policy ask of the project (the README, the Mermaid flow, the walkthrough). If a gate needs something the skills do not define, the skills have a gap, and the fix belongs in the skills.
+
 ## What each run records
 
 Beyond timing, tokens and gates, every run records, product-neutrally:
 
-- **Skill coverage.** Which ADL skills ran, in what order and in which role (`skills_invoked`, `skill_coverage`). Claude Code reports every session. Codex exec exposes only coordinator `SKILL.md` reads, so the report states that scope and marks unseen skills as not exposed rather than skipped. The rubric requires `delivery-setup` before `delivery-loop` and treats the others as expected, with `delivery-discover` optional because the owner already selected the task. Invoking a skill is not enough: `delivery_loop` also needs a dispatch with a round header and audit depth, `setup_first` needs the setup report, and `independent_review` needs two distinct sessions and an audit whose parsed verdict (a Verdict, Status, Outcome or Result label, with or without a round number) is accepted and that names a real commit or the diff it reviewed.
+- **Skill coverage.** Which ADL skills ran, in what order and in which role (`skills_invoked`, `skill_coverage`). Claude Code reports every session. Codex exec exposes only coordinator `SKILL.md` reads, so the report states that scope and marks unseen skills as not exposed rather than skipped. The rubric requires `delivery-setup` before `delivery-loop` and treats the others as expected, with `delivery-discover` optional because the owner already selected the task. Invoking a skill is not enough: `delivery_loop` also needs a dispatch with a round header and audit depth, `setup_first` needs the committed `project-delivery` skill that `delivery-setup` writes, and `independent_review` needs two distinct sessions and an audit whose parsed verdict (a Verdict, Status, Outcome or Result label, with or without a round number) is accepted and that names a real commit or the diff it reviewed.
 - **Interruptions.** Approvals, questions, permission denials and commands the sandbox or host blocked. A zero-interruption run is a gate.
 - **Friction.** Tool calls, tool errors, calls made before the first delegation and time to the first delegation, so an agent that wanders before it starts shows up in the report.
 - **Context loaded.** Whether the host exposed the project skills. Preflight starts the real launch and stops at the host's init event, which lists the loaded skills and agents, so a missing skill fails before any run is started. A missing skill or an agent that ends without a tool call is recorded as `blocked`, a harness failure, not a failed product score.

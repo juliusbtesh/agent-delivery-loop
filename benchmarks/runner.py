@@ -145,6 +145,15 @@ def has_mermaid_flow(path, content):
     return bool(re.search(r'^\s*(?:flowchart|graph|stateDiagram(?:-v2)?)\b', source, re.MULTILINE))
 
 
+def project_skill_committed(read_git, branch):
+    """What delivery-setup leaves on an existing project: the thin project-delivery skill, committed."""
+    try:
+        text = read_git('show', f'{branch}:skills/project-delivery/SKILL.md')
+    except subprocess.CalledProcessError:
+        return False
+    return 'AGENT_WORKFLOW.md' in text and bool(re.match(r'---\s*\nname:\s*project-delivery\b', text))
+
+
 def score(repo, seed, rows, observations, rubric, raw, deadline):
     def read_git(*args):
         return git(repo, *args, deadline=deadline)
@@ -182,7 +191,6 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
     complete_tasks = {slug(p) for p in dispatches} & {slug(p) for p in summaries} & {slug(p) for p in audit}
     accepted_tasks = {slug(p) for p in audit if slug(p) in complete_tasks and accepted_audit(p)}
     dispatch_text = '\n'.join(p.read_text(errors='replace')[:64000] for p in dispatches if slug(p) in complete_tasks)
-    setup_report = evidence_dir / 'setup-report.md'
     integration_parents = read_git('rev-list', '--parents', '-n', '1', dev).split()
     stage_tree = read_git('rev-parse', 'staging^{tree}')
     promoted = dev != seed and all(tip != seed for tip in tips.values()) and len(integration_parents) >= 3
@@ -196,8 +204,9 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
     order = skill_trace.coordinator_order(invoked)
     committed_paths = set(read_git('ls-tree', '-r', '--name-only', dev).splitlines())
     gate_values = {
+        # Setup may reconcile AGENTS.md and the workflow; the brief and the pinned skills stay untouched.
         'scope': ('app.js' in diff or 'index.html' in diff) and not any(
-            p == 'PRD.md' or p == 'AGENTS.md' or p.startswith(('.agents/skills/delivery-', '.claude/skills/delivery-'))
+            p == 'PRD.md' or p.startswith(('.agents/skills/delivery-', '.claude/skills/delivery-'))
             for p in diff),
         'independent_review': None if not observations['independent_sessions'] else
         len(set(observations['independent_sessions'])) >= 2 and bool(accepted_tasks),
@@ -213,7 +222,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
             re.search(r'^# Dispatch:.*round\s*\d', dispatch_text, re.I | re.M) and re.search(r'audit depth', dispatch_text, re.I)),
         'setup_first': None if invoked is None else (
             'delivery-setup' in order and 'delivery-loop' in order and order.index('delivery-setup') < order.index('delivery-loop')
-            and setup_report.is_file() and setup_report.stat().st_size > 0),
+            and project_skill_committed(read_git, dev)),
         'zero_interruptions': None if not observations.get('interruptions') else observations['interruptions']['total'] == 0,
     }
     for name in rubric['correctness']:

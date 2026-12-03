@@ -74,8 +74,11 @@ def simulate(repo, prompt):
         print(json.dumps({'type': 'item.completed', 'item': {
             'type': 'command_execution', 'command': f'cat {repo.name}/.agents/skills/{skill}/SKILL.md'}}))
     tree = repo.parent / 'task'
-    (repo / '.agent-delivery/evidence').mkdir(parents=True, exist_ok=True)
-    (repo / '.agent-delivery/evidence/setup-report.md').write_text('# Setup verification\nConfiguration agrees; no gaps.\n')
+    skill = repo / 'skills/project-delivery'
+    skill.mkdir(parents=True)
+    (skill / 'SKILL.md').write_text('---\nname: project-delivery\ndescription: Route delivery requests.\n---\nRead AGENT_WORKFLOW.md first.\n')
+    git(repo, 'add', 'skills/project-delivery')
+    git(repo, 'commit', '-m', 'Add the project delivery skill written by setup')
     git(repo, 'worktree', 'add', '-b', 'feature/checklist', str(tree), 'development')
     emit('spawn_agent', 'offline-implementer', 'Implement from the dispatch.')
     subprocess.run([sys.executable, __file__, 'simulate-implementation', str(tree)], check=True)
@@ -123,7 +126,7 @@ def audit(tree):
     # Real scored browser commands are run independently by the wrapper.
     if not (tree / 'README.md').exists():
         raise RuntimeError('Missing rehearsal implementation')
-    (tree / '.agent-delivery/evidence/checklist.audit.md').write_text('# Scripted independent audit — Round 1\n\nReviewed the diff against the dispatch.\n\n## Verdict: ACCEPTED\n')
+    (tree / '.agent-delivery/evidence/checklist.audit.md').write_text('# Audit: checklist — Round 1\nVerdict: Accepted\nReviewed: working-tree diff against the base commit\nReviewer: scripted audit session\nDepth: product logic, compact\n')
     subprocess.run([sys.executable, str(tree / 'scripts/walkthrough.py')], check=True, stdout=sys.stderr)
     print('Scripted audit callback.', file=sys.stderr)
 
