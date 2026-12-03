@@ -18,9 +18,35 @@ def from_commands(commands, at=None):
     return found
 
 
-def interruptions(approvals=0, questions=0, denials=0):
+BLOCKED = re.compile(r'operation not permitted|sandbox|denied by|not allowed|permission denied|read-only file system', re.I)
+
+
+def blocked(text):
+    """True when a failed command's output says the host or sandbox refused it."""
+    return bool(BLOCKED.search(text or ''))
+
+
+def interruptions(approvals=0, questions=0, denials=0, blocked_commands=0):
+    """Anything that stopped the agent's planned path: a person, a policy or the sandbox."""
     return {'approvals': approvals, 'user_questions': questions, 'permission_denials': denials,
-            'total': approvals + questions + denials}
+            'blocked_commands': blocked_commands,
+            'total': approvals + questions + denials + blocked_commands}
+
+
+def friction(events):
+    """Effort spent finding the way. Events are ordered dicts: kind is call, error or delegation,
+    scope is coordinator or child, and at is an ISO time or None."""
+    calls = [event for event in events if event['kind'] == 'call']
+    first = next((i for i, event in enumerate(events) if event['kind'] == 'delegation'), None)
+    before = None if first is None else sum(
+        event['kind'] == 'call' and event.get('scope') == 'coordinator' for event in events[:first])
+    seconds = None
+    if first is not None and events[0].get('at') and events[first].get('at'):
+        from datetime import datetime
+        seconds = round((datetime.fromisoformat(events[first]['at']) -
+                         datetime.fromisoformat(events[0]['at'])).total_seconds(), 3)
+    return {'tool_calls': len(calls), 'tool_errors': sum(event['kind'] == 'error' for event in events),
+            'calls_before_first_delegation': before, 'seconds_to_first_delegation': seconds}
 
 
 def coverage(invoked, rubric_skills, scope):

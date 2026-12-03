@@ -120,7 +120,9 @@ class Claude:
                                   for row in rows)),
                 questions=sum(block.get('name') == 'AskUserQuestion' for row in rows
                               for block in (row.get('message') or {}).get('content') or [] if isinstance(block, dict)),
-                denials=len(final.get('permission_denials') or [])),
+                denials=len(final.get('permission_denials') or []),
+                blocked_commands=sum(event['kind'] == 'error' and event['blocked'] for event in friction_events(rows))),
+            'friction': skill_trace.friction(friction_events(rows)) if rows else None,
             'tokens': token_counts(final.get('usage') or {}),
             'telemetry_source': 'Claude Code final result.usage (coordinator only)',
             'telemetry_coverage': 'Coordinator only in legacy tokens; see usage for run-wide accounting',
@@ -278,6 +280,27 @@ def session_records(rows):
         (token_counts(row['message'].get('usage') or {}, include_output=False)
          for row in activity.get(None, {}).values()), partial=True)
     return records, settings, len(calls), main_seen
+
+
+def friction_events(rows):
+    events = []
+    for row in rows:
+        scope = 'child' if row.get('parent_tool_use_id') else 'coordinator'
+        for block in (row.get('message') or {}).get('content') or []:
+            if not isinstance(block, dict):
+                continue
+            at = row.get('adl_observed_at')
+            if block.get('type') == 'tool_use':
+                # The spawning call is the delegation, not exploration before it.
+                if block.get('name') in ('Agent', 'Task'):
+                    events.append({'kind': 'delegation', 'scope': scope, 'at': at})
+                events.append({'kind': 'call', 'scope': scope, 'at': at})
+            elif block.get('type') == 'tool_result' and block.get('is_error'):
+                content = block.get('content')
+                text = content if isinstance(content, str) else ' '.join(
+                    part.get('text', '') for part in content or [] if isinstance(part, dict))
+                events.append({'kind': 'error', 'scope': scope, 'at': at, 'blocked': skill_trace.blocked(text)})
+    return events
 
 
 def skills_invoked(rows):

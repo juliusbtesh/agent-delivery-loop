@@ -91,10 +91,27 @@ def view(report, source, key, evidence):
     coverage = usage.get('coverage', 'coordinator_only' if any(
         value is not None for value in (report.get('tokens') or {}).values()
     ) else 'unavailable')
+    dirty = bool(report.get('adl_dirty'))
+    routing = (report.get('routing_sha256') or '')[:8]
+    revision = (report.get('adl_revision') or '')[:8]
+    cohort = ' · '.join(part for part in (
+        report.get('scenario'), f"rubric {report['rubric_version']}" if report.get('rubric_version') else None,
+        f'routing {routing}' if routing else None, f'ADL {revision}' if revision else None,
+        'uncommitted' if dirty else None) if part) or 'Ungrouped'
+    if source == 'examples' or report.get('comparison_ready'):
+        why_not = None
+    elif dirty:
+        why_not = 'ADL had uncommitted changes, so the run cannot be reproduced'
+    elif report.get('result') != 'passed':
+        why_not = 'The run did not pass'
+    elif coverage != 'complete':
+        why_not = 'Token usage is incomplete'
+    else:
+        why_not = 'Not marked comparison-ready'
     keys = ('run_id', 'started_at', 'ended_at', 'provider', 'product', 'scenario', 'result',
             'blocker', 'last_completed_stage', 'adl_revision', 'rubric_version')
     return {key: report.get(key) for key in keys} | {
-        'key': key, 'source': source, 'profile': settings.get('profile'), 'model': settings.get('model'),
+        'key': key, 'source': source, 'cohort': cohort, 'comparable': why_not is None, 'not_comparable_reason': why_not, 'profile': settings.get('profile'), 'model': settings.get('model'),
         'reasoning': settings.get('reasoning'), 'protocol': (report.get('protocol') or {}).get('version'),
         'wall_clock_cap_seconds': number(report.get('wall_clock_cap_seconds')),
         'role_models': report.get('observed_role_settings') or {},
@@ -112,6 +129,7 @@ def view(report, source, key, evidence):
         'harness': {
             'routing_sha256': report.get('routing_sha256'),
             'tool_calls': number(report.get('tool_calls')),
+            'friction': report.get('friction'),
             'context_loaded': report.get('context_loaded'),
             'interruptions': report.get('interruptions'),
             'skills_scope': report.get('skills_scope'),

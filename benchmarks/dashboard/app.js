@@ -17,6 +17,7 @@ let page = 1;
 const pageSize = 6;
 let selected = null;
 let refreshing = false;
+let cohortChosen = false;
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -64,6 +65,12 @@ function pick(key, group) {
 }
 function resetFilters() {
   for (const id of ['product', 'outcome', 'query']) byId(id).value = '';
+  cohortChosen = false;
+}
+// Runs are only comparable inside one scenario, rubric, routing text and ADL revision.
+function scoped() {
+  const value = byId('cohort').value;
+  return (records[source] ?? []).filter(run => !value || run.cohort === value);
 }
 function options(id, values, empty, format) {
   const select = byId(id);
@@ -77,10 +84,14 @@ function updateFilters() {
   options('product', [...products.keys()].filter(Boolean).sort(), 'All products', value => products.get(value));
   options('outcome', [...new Set(runs.map(run => run.result).filter(Boolean))].sort(),
     'All outcomes', value => names[value] ?? pretty(value));
+  const groups = [...new Set(runs.map(run => run.cohort))];
+  options('cohort', groups, 'All comparison groups', value => value);
+  // Open on the newest group so the chart never mixes incompatible runs.
+  if (!cohortChosen && groups.length) byId('cohort').value = runs[0].cohort;
 }
 function filtered() {
   const query = byId('query').value.trim().toLowerCase();
-  return records[source].filter(run => {
+  return scoped().filter(run => {
     const text = [run.run_id, run.scenario, label(run), run.provider, product(run), run.started_at].join(' ').toLowerCase();
     return (!query || text.includes(query))
       && (!byId('product').value || run.product === byId('product').value)
@@ -182,6 +193,7 @@ function selection(run) {
   more.addEventListener('click', () => details(run));
   panel.replaceChildren(identity, summary, more);
   if (run.blocker) panel.append(node('p', run.blocker, 'selected-note'));
+  if (!run.comparable) panel.append(node('p', 'Not comparable: ' + run.not_comparable_reason, 'selected-note'));
 }
 function table(headers, rows) {
   const element = node('table');
@@ -264,13 +276,17 @@ function details(run) {
     ['ADL revision', run.adl_revision?.slice(0, 12) ?? '—'], ['Protocol / rubric', (run.protocol ?? '—') + ' / ' + (run.rubric_version ?? '—')],
     ['Deadline', duration(run.wall_clock_cap_seconds)], ['Last completed wrapper stage', pretty(run.last_completed_stage) || '—']]);
   if (run.blocker) general.append(node('p', run.blocker));
+  general.append(node('p', 'Comparison group: ' + run.cohort + (run.comparable ? '' : ' · not comparable: ' + run.not_comparable_reason)));
 
   const harness = run.harness ?? {};
   const setup = section(outer, 'Harness and interruptions');
   const stop = harness.interruptions;
   definitions(setup, [
     ['Interruptions', stop ? (stop.total === 0 ? 'None' : numeric(stop.total)) : 'Not observed'],
-    ['Approvals / questions / denials', stop ? [stop.approvals, stop.user_questions, stop.permission_denials].map(numeric).join(' / ') : '—'],
+    ['Approvals / questions / denials / blocked commands', stop ? [stop.approvals, stop.user_questions, stop.permission_denials, stop.blocked_commands].map(numeric).join(' / ') : '—'],
+    ['Tool errors', numeric(harness.friction?.tool_errors)],
+    ['Calls before first delegation', numeric(harness.friction?.calls_before_first_delegation)],
+    ['Time to first delegation', duration(harness.friction?.seconds_to_first_delegation)],
     ['Tool calls', numeric(harness.tool_calls)],
     ['Project skills loaded', harness.context_loaded ? (harness.context_loaded.skills_missing.length ? 'Missing ' + harness.context_loaded.skills_missing.join(', ') : 'All required skills visible') : 'Not reported by this host'],
     ['Routing fingerprint', harness.routing_sha256?.slice(0, 12) ?? '—']]);
@@ -373,7 +389,7 @@ function details(run) {
   outer.scrollTop = 0;
 }
 function paint() {
-  const runs = activeView === 'overview' ? records[source] : filtered();
+  const runs = activeView === 'overview' ? scoped() : filtered();
   if (!runs.some(run => run.key === selected)) selected = runs[0]?.key ?? null;
   byId('overview-view').hidden = activeView !== 'overview';
   byId('history-view').hidden = activeView !== 'history';
@@ -439,7 +455,8 @@ byId('view-control').addEventListener('click', event => {
 });
 byId('page-previous').addEventListener('click', () => { page--; paint(); });
 byId('page-next').addEventListener('click', () => { page++; paint(); });
-for (const id of ['query', 'product', 'outcome']) byId(id).addEventListener('input', () => {
+for (const id of ['query', 'product', 'outcome', 'cohort']) byId(id).addEventListener('input', () => {
+  if (id === 'cohort') cohortChosen = true;
   page = 1;
   if (source) paint();
 });

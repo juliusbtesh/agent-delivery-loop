@@ -29,12 +29,15 @@ The dashboard server binds to loopback. Real measurements and evidence stay on t
 
 Beyond timing, tokens and gates, every run records, product-neutrally:
 
-- **Skill coverage.** Which ADL skills ran, in what order and in which role (`skills_invoked`, `skill_coverage`). Claude Code reports every session. Codex exec exposes only coordinator `SKILL.md` reads, so the report states that scope and marks unseen skills as not exposed rather than skipped. The rubric requires `delivery-setup` before `delivery-loop` and treats the others as expected, with `delivery-discover` optional because the owner already selected the task.
-- **Interruptions.** Approvals, questions and permission denials. A zero-interruption run is a gate.
+- **Skill coverage.** Which ADL skills ran, in what order and in which role (`skills_invoked`, `skill_coverage`). Claude Code reports every session. Codex exec exposes only coordinator `SKILL.md` reads, so the report states that scope and marks unseen skills as not exposed rather than skipped. The rubric requires `delivery-setup` before `delivery-loop` and treats the others as expected, with `delivery-discover` optional because the owner already selected the task. Invoking a skill is not enough: `delivery_loop` also needs a dispatch with a round header and audit depth, `setup_first` needs the setup report, and `independent_review` needs two distinct sessions and an audit whose parsed verdict is accepted and that names a real commit or the diff it reviewed.
+- **Interruptions.** Approvals, questions, permission denials and commands the sandbox or host blocked. A zero-interruption run is a gate.
+- **Friction.** Tool calls, tool errors, calls made before the first delegation and time to the first delegation, so an agent that wanders before it starts shows up in the report.
 - **Context loaded.** Whether the host exposed the project skills. A missing skill or an agent that ends without a tool call is recorded as `blocked`, a harness failure, not a failed product score.
 - **Routing fingerprint.** The hash of the exact `BENCHMARK.md` the agent received.
 
-The dashboard shows these under **Harness and interruptions** and **Skill coverage** in the run details.
+The dashboard shows these under **Harness and interruptions** and **Skill coverage** in the run details. It compares runs only inside one comparison group (scenario, rubric, routing hash and ADL revision) and marks any run on uncommitted ADL files as not comparable. Commit skill and wrapper changes before a measured run.
+
+Each run, rehearsal and preflight leaves tens of megabytes of browser captures under the ignored `.local/` folder. Delete runs you no longer need; the dashboard only reads what is there.
 
 ## Adding a product
 

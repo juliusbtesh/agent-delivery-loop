@@ -219,5 +219,23 @@ class Codex:
             'skills_invoked': skill_trace.from_commands(
                 [item.get('command', '') for item in items if item.get('type') == 'command_execution']) if items else None,
             'skills_scope': 'coordinator only (SKILL.md reads in Codex exec events)',
-            'interruptions': skill_trace.interruptions(approvals=int(approval)),
+            'interruptions': skill_trace.interruptions(
+                approvals=int(approval),
+                blocked_commands=sum(skill_trace.blocked(item.get('aggregated_output')) for item in items
+                                     if item.get('type') == 'command_execution' and item.get('exit_code') not in (0, None))),
+            'friction': skill_trace.friction(Codex.friction_events(items)) if items else None,
         }
+
+    @staticmethod
+    def friction_events(items):
+        events = []
+        for item in items:
+            kind = item.get('type')
+            if kind in ('collab_tool_call', 'collab_agent_tool_call') and item.get('tool') in ('spawn_agent', 'spawn'):
+                events.append({'kind': 'delegation', 'scope': 'coordinator', 'at': None})
+            if kind in ('command_execution', 'mcp_tool_call', 'file_change', 'web_search', 'dynamic_tool_call',
+                        'collab_tool_call', 'collab_agent_tool_call'):
+                events.append({'kind': 'call', 'scope': 'coordinator', 'at': None})
+            if kind == 'command_execution' and item.get('exit_code') not in (0, None):
+                events.append({'kind': 'error', 'scope': 'coordinator', 'at': None})
+        return events

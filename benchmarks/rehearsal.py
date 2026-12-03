@@ -74,6 +74,8 @@ def simulate(repo, prompt):
         print(json.dumps({'type': 'item.completed', 'item': {
             'type': 'command_execution', 'command': f'cat {repo.name}/.agents/skills/{skill}/SKILL.md'}}))
     tree = repo.parent / 'task'
+    (repo / '.agent-delivery/evidence').mkdir(parents=True, exist_ok=True)
+    (repo / '.agent-delivery/evidence/setup-report.md').write_text('# Setup verification\nConfiguration agrees; no gaps.\n')
     git(repo, 'worktree', 'add', '-b', 'feature/checklist', str(tree), 'development')
     emit('spawn_agent', 'offline-implementer', 'Implement from the dispatch.')
     subprocess.run([sys.executable, __file__, 'simulate-implementation', str(tree)], check=True)
@@ -82,7 +84,7 @@ def simulate(repo, prompt):
     git(tree, 'add', '.')
     git(tree, 'commit', '-m', 'Complete the scripted checklist rehearsal')
     git(repo, 'merge', '--no-ff', 'feature/checklist', '-m', 'Integrate scripted checklist')
-    shutil.copytree(tree / '.agent-delivery/evidence', repo / '.agent-delivery/evidence')
+    shutil.copytree(tree / '.agent-delivery/evidence', repo / '.agent-delivery/evidence', dirs_exist_ok=True)
     git(repo, 'worktree', 'remove', str(tree))
     git(repo, 'branch', '-d', 'feature/checklist')
     for source, target in [('development', 'staging'), ('staging', 'production')]:
@@ -113,7 +115,7 @@ document.querySelector('#clear').onclick = () => {
     (tree / 'checklist.mmd').write_text('flowchart LR\n  Add --> Toggle --> Clear\n')
     evidence = tree / '.agent-delivery/evidence'
     evidence.mkdir(parents=True)
-    (evidence / 'checklist.md').write_text('Scripted rehearsal dispatch.\n')
+    (evidence / 'checklist.md').write_text('# Dispatch: checklist — Round 1\nStatus: READY FOR IMPLEMENTATION\n\n## Audit depth\nProduct logic, compact. Scripted rehearsal.\n')
     (evidence / 'checklist.summary.md').write_text('# Scripted implementation handoff — Round 1\n')
 
 
@@ -121,7 +123,7 @@ def audit(tree):
     # Real scored browser commands are run independently by the wrapper.
     if not (tree / 'README.md').exists():
         raise RuntimeError('Missing rehearsal implementation')
-    (tree / '.agent-delivery/evidence/checklist.audit.md').write_text('# Scripted independent audit — Round 1\nVerdict: Accepted.\n')
+    (tree / '.agent-delivery/evidence/checklist.audit.md').write_text('# Scripted independent audit — Round 1\n\nReviewed the diff against the dispatch.\n\n## Verdict: ACCEPTED\n')
     subprocess.run([sys.executable, str(tree / 'scripts/walkthrough.py')], check=True, stdout=sys.stderr)
     print('Scripted audit callback.', file=sys.stderr)
 

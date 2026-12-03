@@ -154,5 +154,30 @@ class ClaudeConnectorTests(unittest.TestCase):
         self.assertEqual(seen['interruptions']['total'], 2)
 
 
+    def test_friction_counts_errors_blocks_and_calls_before_delegation(self):
+        def use(i, name, parent=None):
+            return {'message': {'content': [{'type': 'tool_use', 'id': i, 'name': name, 'input': {}}]},
+                    'parent_tool_use_id': parent}
+
+        def result(text):
+            return {'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'x', 'is_error': True, 'content': text}]},
+                    'parent_tool_use_id': None}
+        rows = [use('a', 'Read'), use('b', 'Bash'), result('Operation not permitted'), result('Exit code 1'),
+                use('c', 'Agent'), use('d', 'Bash', 'c')]
+        seen = skill_trace_friction(rows)
+        self.assertEqual((seen['tool_errors'], seen['calls_before_first_delegation'], seen['tool_calls']), (2, 2, 4))
+        self.assertEqual(blocked_count(rows), 1)
+
+
+def skill_trace_friction(rows):
+    import claude_connector
+    return claude_connector.skill_trace.friction(claude_connector.friction_events(rows))
+
+
+def blocked_count(rows):
+    import claude_connector
+    return sum(e['kind'] == 'error' and e['blocked'] for e in claude_connector.friction_events(rows))
+
+
 if __name__ == '__main__':
     unittest.main()

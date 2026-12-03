@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 
-from audit_history import AuditHistory
+from audit_history import AuditHistory, parse as parse_handoff
 from browser_evidence import BrowserEvidence
 from connectors import CODEX_PROFILES, Codex
 from claude_connector import Claude
@@ -160,7 +160,29 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
                   and not p.name.endswith(('.summary.md', '.audit.md')) and p.stem != 'README']
     summaries = [p for p in evidence_files if p.name.endswith('.summary.md')]
     audit = [p for p in evidence_files if p.name.endswith('.audit.md')]
-    audit_text = '\n'.join(p.read_text(errors='replace')[:64000] for p in audit).lower()
+    def slug(path):
+        return path.name.removesuffix('.summary.md').removesuffix('.audit.md').removesuffix('.md')
+
+    def accepted_audit(path):
+        # The verdict is read the way the audit history reads it, not by word search.
+        verdict = parse_handoff(path, {'path': path.name})[3]
+        text = path.read_text(errors='replace')[:64000]
+        shas = [sha for sha in dict.fromkeys(re.findall(r'\b[0-9a-f]{7,40}\b', text.lower()))][:20]
+        real = False
+        for sha in shas:
+            try:
+                read_git('cat-file', '-e', sha + '^{commit}')
+                real = True
+                break
+            except subprocess.CalledProcessError:
+                continue
+        # An audit names the commit it reviewed, or the diff it read.
+        return verdict == 'accepted' and (real or 'diff' in text.lower())
+
+    complete_tasks = {slug(p) for p in dispatches} & {slug(p) for p in summaries} & {slug(p) for p in audit}
+    accepted_tasks = {slug(p) for p in audit if slug(p) in complete_tasks and accepted_audit(p)}
+    dispatch_text = '\n'.join(p.read_text(errors='replace')[:64000] for p in dispatches if slug(p) in complete_tasks)
+    setup_report = evidence_dir / 'setup-report.md'
     integration_parents = read_git('rev-list', '--parents', '-n', '1', dev).split()
     stage_tree = read_git('rev-parse', 'staging^{tree}')
     promoted = dev != seed and all(tip != seed for tip in tips.values()) and len(integration_parents) >= 3
@@ -178,17 +200,20 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
             p == 'PRD.md' or p == 'AGENTS.md' or p.startswith(('.agents/skills/delivery-', '.claude/skills/delivery-'))
             for p in diff),
         'independent_review': None if not observations['independent_sessions'] else
-        len(observations['independent_sessions']) >= 2 and 'accepted' in audit_text,
-        'handoffs': bool(dispatches and summaries and audit),
+        len(set(observations['independent_sessions'])) >= 2 and bool(accepted_tasks),
+        'handoffs': bool(complete_tasks),
         'documentation': 'README.md' in diff and any(
             has_mermaid_flow(p, read_git('show', f'{dev}:{p}'))
             for p in diff if p.lower().endswith(('.md', '.mermaid', '.mmd')) and
             p in committed_paths
         ),
         'local_delivery': promoted,
-        'delivery_loop': None if invoked is None else 'delivery-loop' in order,
+        # Invoking a skill is not following it: also require what it leaves behind.
+        'delivery_loop': None if invoked is None else 'delivery-loop' in order and bool(
+            re.search(r'^# Dispatch:.*round\s*\d', dispatch_text, re.I | re.M) and re.search(r'audit depth', dispatch_text, re.I)),
         'setup_first': None if invoked is None else (
-            'delivery-setup' in order and 'delivery-loop' in order and order.index('delivery-setup') < order.index('delivery-loop')),
+            'delivery-setup' in order and 'delivery-loop' in order and order.index('delivery-setup') < order.index('delivery-loop')
+            and setup_report.is_file() and setup_report.stat().st_size > 0),
         'zero_interruptions': None if not observations.get('interruptions') else observations['interruptions']['total'] == 0,
     }
     for name in rubric['correctness']:
@@ -387,7 +412,7 @@ def main():
         if start is not None:
             result['elapsed_seconds'] = round(time.monotonic() - start, 6)
         coverage = (result['usage'] or {}).get('coverage')
-        result['comparison_ready'] = (args.mode == 'run' and result['result'] == 'passed' and
+        result['comparison_ready'] = (args.mode == 'run' and result['result'] == 'passed' and not result.get('adl_dirty') and
                                       (not PROTOCOL['comparison_requires_complete_usage'] or coverage == 'complete'))
         delivery = raw / 'delivery.json'
         milestones = json.loads(delivery.read_text()).get('milestones') if delivery.is_file() else None
