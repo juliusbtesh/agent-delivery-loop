@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 ROUND = re.compile(r'\bround\s*:?\s*(\d+)\b', re.I)
-VERDICT = re.compile(r'^(?:[-*]\s+)?(?:(?:verdict|status)\s*:\s*)?'
+VERDICT = re.compile(r'^(?:[-*]\s+)?(?:(?:verdict|status|outcome|result)\s*:\s*)?'
                      r'(accepted\b|remediation needed\b|needs remediation\b|cannot verify\b|rejected\b)', re.I)
 STATUSES = {'accepted': 'accepted', 'remediation needed': 'remediation_needed',
             'needs remediation': 'remediation_needed', 'cannot verify': 'cannot_verify',
@@ -103,12 +103,12 @@ def parse(path, record):
         # A heading such as "## Verdict: ACCEPTED" is a labeled verdict too.
         text = line.strip().lstrip('#').strip() if line.startswith('#') else line.strip()
         match = VERDICT.match(text) if text else None
-        explicit = text.lower().startswith(('verdict:', 'status:'))
+        explicit = text.lower().startswith(('verdict:', 'status:', 'outcome:', 'result:'))
         # Accept leading verdict text and explicit labeled verdicts. A later
         # heading or prose mention cannot supersede an identified verdict.
         leading_verdict = match and index < 12 and (
             not text[match.end():].strip() or text[match.end():].strip()[0] in '.:,—–-')
-        if kind == 'audit' and match and (explicit or 'verdict' in section or leading_verdict):
+        if kind == 'audit' and match and (explicit or 'verdict' in section or section.startswith(('outcome', 'result')) or leading_verdict):
             outcome = outcome or STATUSES[match[1].lower()]
             if STATUSES[match[1].lower()] == 'remediation_needed':
                 details = text[match.end():].lstrip('.: —–-')
@@ -143,6 +143,16 @@ def summarize(raw, records):
         elif kind == 'dispatch' and number is not None and number > 1 and findings:
             entry['repair_handoffs'].append({'round': number, 'findings': findings, 'evidence': source})
     for entry in tasks.values():
+        # An audit that does not declare its round is read in the order it was observed,
+        # skipping rounds that other audits declared.
+        declared = {audit['round'] for audit in entry['audits'] if audit['round'] is not None}
+        counter = 0
+        for audit in entry['audits']:
+            if audit['round'] is None:
+                counter += 1
+                while counter in declared:
+                    counter += 1
+                audit['round'], audit['round_inferred'] = counter, True
         verdicts = {audit['verdict'] for audit in entry['audits'] if audit['round'] == 1}
         # An unverified snapshot can precede a conclusive verdict in the same
         # round. Conflicting conclusive verdicts leave this measure unknown.

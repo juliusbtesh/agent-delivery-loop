@@ -28,5 +28,18 @@ class VerdictParsingTests(unittest.TestCase):
         self.assertEqual(outcome, 'remediation_needed')
 
 
+    def test_outcome_heading_is_a_verdict(self):
+        self.assertEqual(self.verdict('# Audit: task — Round 1\n\n## Outcome: ACCEPTED\n')[3], 'accepted')
+
+    def test_an_audit_without_a_round_is_read_as_round_one(self):
+        from audit_history import summarize
+        with tempfile.TemporaryDirectory() as directory:
+            raw = Path(directory)
+            (raw / 'a.md').write_text('# Audit: task\n\n## Verdict: ACCEPTED\n')
+            task = summarize(raw, [{'path': 'w/.agent-delivery/dispatch/task.audit.md', 'snapshot': 'a.md',
+                                    'sha256': 'x', 'observed_at': 't'}])['tasks']['task']
+        self.assertEqual((task['first_audit_verdict'], task['first_pass_accepted']), ('accepted', True))
+
+
 if __name__ == '__main__':
     unittest.main()
