@@ -72,7 +72,8 @@ class RunnerTests(unittest.TestCase):
                 (day / f'rollout-{thread}.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
 
             def gates():
-                result = recorded_workflow(log, at(0), at(10), sessions)
+                result = recorded_workflow(log, at(0), at(20), sessions,
+                                           promotion_chain=('development', 'staging', 'production'))
                 return verified_delivery(result.get('workflow_trace'), result.get('workflow_delegation', []))
 
             save(root, None, [event(root, 1, 'delivery-loop'), event(root, 2, 'delivery-backlog'),
@@ -84,6 +85,28 @@ class RunnerTests(unittest.TestCase):
             save(auditor, root, [event(auditor, 6, 'delivery-audit')], terminal='turn_aborted')
             self.assertFalse(gates())
             save(auditor, root, [event(auditor, 6, 'delivery-audit')])
+            self.assertTrue(gates())
+
+            def git_event(second, path, command, output):
+                row = event(root, second, 'unused')
+                row['payload']['item'].update(
+                    cwd=(sessions / path).as_uri(), command=['/bin/zsh', '-lc', command], aggregated_output=output)
+                return row
+
+            reads = [event(root, 1, 'delivery-loop'), event(root, 2, 'delivery-backlog'),
+                     event(root, 3, 'delivery-promote')]
+            merges = [
+                git_event(10, 'sample', 'git worktree add ../staging staging', "Preparing worktree (checking out 'staging')"),
+                git_event(11, 'staging', 'git merge --no-ff development', 'Merge made by the strategy.'),
+                git_event(12, 'sample', 'git worktree add ../production production',
+                          "Preparing worktree (checking out 'production')"),
+                git_event(13, 'production', 'git merge --no-ff staging', 'Merge made by the strategy.'),
+            ]
+            save(root, None, reads + merges[:-1])
+            self.assertFalse(gates())
+            save(root, None, reads[:-1] + merges)
+            self.assertFalse(gates())
+            save(root, None, reads + merges)
             self.assertTrue(gates())
 
     def test_shared_deadline_and_timeout_report(self):

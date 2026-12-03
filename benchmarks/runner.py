@@ -441,7 +441,9 @@ def main():
             write_result(history.records, raw / 'audit-snapshot-index.json')
             observations = connector.read_observations(log, log.with_suffix('.stderr'))
             if isinstance(connector, Codex) and log.is_file():
-                observations.update(recorded_workflow(log, stage['started_at'], stage['ended_at']))
+                chain = ('development', *flags['branches']) if not flags['scorer'] else ()
+                observations.update(recorded_workflow(
+                    log, stage['started_at'], stage['ended_at'], promotion_chain=chain))
             result.update(observations)
             result['skill_coverage'] = skill_trace.coverage(
                 observations.get('skills_invoked'), rubric['skills'], observations.get('skills_scope'))
