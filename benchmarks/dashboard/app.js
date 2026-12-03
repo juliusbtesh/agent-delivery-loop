@@ -98,6 +98,11 @@ function filtered() {
       && (!byId('outcome').value || run.result === byId('outcome').value);
   });
 }
+function spread(values) {
+  const items = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (items.length < 2) return items.length ? 'One passing run; repeat for variance' : 'Passing runs only';
+  return 'Range ' + duration(items[0]) + ' to ' + duration(items[items.length - 1]) + ' over ' + items.length + ' passes';
+}
 function metrics(runs) {
   const passes = runs.filter(run => run.result === 'passed');
   const started = runs.filter(run => Number.isFinite(run.elapsed_seconds)).length;
@@ -105,7 +110,7 @@ function metrics(runs) {
   const values = [
     ['Runs', numeric(runs.length), 'In this view'],
     ['Passed', numeric(passes.length), runs.length ? Math.round(passes.length / runs.length * 100) + '% of runs' : 'No runs'],
-    ['Median pass time', duration(median(passes.map(run => run.elapsed_seconds))), 'Passing runs only'],
+    ['Median pass time', duration(median(passes.map(run => run.elapsed_seconds))), spread(passes.map(run => run.elapsed_seconds))],
     ['Complete usage', numeric(complete), 'Of ' + numeric(started) + ' measured runs'],
   ];
   byId('metrics').replaceChildren(...values.map(([title, value, description]) => {
@@ -276,6 +281,7 @@ function details(run) {
     ['ADL revision', run.adl_revision?.slice(0, 12) ?? '—'], ['Protocol / rubric', (run.protocol ?? '—') + ' / ' + (run.rubric_version ?? '—')],
     ['Deadline', duration(run.wall_clock_cap_seconds)], ['Last completed wrapper stage', pretty(run.last_completed_stage) || '—']]);
   if (run.blocker) general.append(node('p', run.blocker));
+  if (run.trial) general.append(node('p', 'Trial ' + run.trial.index + ' of ' + run.trial.count + ' (group ' + run.trial.group + ')'));
   general.append(node('p', 'Comparison group: ' + run.cohort + (run.comparable ? '' : ' · not comparable: ' + run.not_comparable_reason)));
 
   const harness = run.harness ?? {};

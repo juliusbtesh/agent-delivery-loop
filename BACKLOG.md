@@ -2,7 +2,7 @@
 
 ## Evaluate ADL end to end
 
-Status: first passing Codex calibration reference recorded. The Claude Code connector is available for local preflight. Routing is product-neutral through one `BENCHMARK.md`, and the run starts with `delivery-setup`, then `delivery-loop`. The first clean Claude Code reference run, repeat runs for variance, a from-scratch setup scenario and the Antigravity connector are pending. Existing earlier runs were deleted because they predate the neutral routing and the artifact-based gates.
+Status: first passing Codex calibration reference recorded. The Claude Code connector is available for local preflight. Routing is product-neutral through one `BENCHMARK.md`, and the run starts with `delivery-setup`, then `delivery-loop`. Preflight proves the host loads the skills, `--repeat N` records variance, and a fresh-project setup scenario exists. The first clean Claude Code baseline (checklist with `--repeat 3`, then greenfield setup), the Codex re-baseline and the Antigravity connector are pending. Existing earlier runs were deleted because they predate the neutral routing and the artifact-based gates.
 
 Create a tiny, resettable reference app and a fixed task that exercises all ten ADL skills from initial setup through verified completion. A candidate is a local checklist with a seeded persistence bug and a small workflow change. Use a disposable Git repository and local promotion branches so the run can exercise promotion without publishing or deploying anything.
 

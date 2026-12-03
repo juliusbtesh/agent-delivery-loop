@@ -9,11 +9,22 @@ python3 benchmarks/runner.py run --product codex --model gpt-6.1-sol --reasoning
 python3 benchmarks/runner.py run --product codex --profile sol-astra
 python3 benchmarks/runner.py preflight --product claude
 python3 benchmarks/runner.py run --product claude
+python3 benchmarks/runner.py run --product claude --repeat 3
+python3 benchmarks/runner.py run --product claude --scenario greenfield-setup
 ```
 
 - **Rehearse** uses separate scripted implementation and audit processes, actual Git worktrees and merges, and actual browser measurements. It tests the scorer against the known broken seed and the known good result. This is verification of the wrapper, not a result for an AI product.
 - **Preflight** checks the product launcher and Git permissions in the disposable workspace, plus the external browser scorer. It also verifies, from within the product's workspace restrictions, that the sample's browser-evidence command can render the intentionally broken seed and return evidence. It spends no model quota.
 - **Run** repeats preflight, then gives the agent the scenario prompt byte for byte. One shared deadline covers the agent's full loop and external scoring. Calibration defaults to 900 seconds as a safety ceiling. Use `--wall-clock-seconds` to record an explicit budget, and use the same budget for runs in a comparison. The wrapper attempts one launch and never sends approvals, retries or remediation instructions. The test project permits one ADL remediation and documents the preauthorized local Git steps. Any unexpected approval request is a blocker.
+
+## Scenarios and repeat trials
+
+- **`responsive-checklist`** (default): a seeded checklist app. The agent runs `delivery-setup` as a verification pass, then `delivery-loop` and `delivery-promote`. It is scored by real browser checks, the handoff artifacts and local promotion.
+- **`greenfield-setup`**: an empty project with an idea and scripted owner answers. The agent runs `delivery-setup` as a fresh project and is scored on what it leaves: `AGENT_WORKFLOW.md`, an ordered `BACKLOG.md`, the `project-delivery` skill with relative links, ignore rules, the local `staging` and `production` branches, no scaffolded code and no commit. It has no browser stage and no scripted rehearsal.
+
+A scenario's `scenario.json` states whether it needs the browser, which promotion branches the fixture creates and which scorer module reads the result. Add a scenario by supplying that file, `prompt.md`, `benchmark.md`, `rubric.json`, a fixture and, if it is not the checklist, a scorer returning each gate's result.
+
+`--repeat N` runs N independent trials in sequence, each in a fresh repository, and prints the group's pass rate and the min, median and max pass time. A repeat is not a retry: every trial counts, and a blocked trial stops the rest because a harness problem would repeat. The dashboard shows each group's range. Trials take about six minutes each and leave tens of megabytes of captures.
 
 ## Open the dashboard
 
@@ -32,7 +43,7 @@ Beyond timing, tokens and gates, every run records, product-neutrally:
 - **Skill coverage.** Which ADL skills ran, in what order and in which role (`skills_invoked`, `skill_coverage`). Claude Code reports every session. Codex exec exposes only coordinator `SKILL.md` reads, so the report states that scope and marks unseen skills as not exposed rather than skipped. The rubric requires `delivery-setup` before `delivery-loop` and treats the others as expected, with `delivery-discover` optional because the owner already selected the task. Invoking a skill is not enough: `delivery_loop` also needs a dispatch with a round header and audit depth, `setup_first` needs the setup report, and `independent_review` needs two distinct sessions and an audit whose parsed verdict is accepted and that names a real commit or the diff it reviewed.
 - **Interruptions.** Approvals, questions, permission denials and commands the sandbox or host blocked. A zero-interruption run is a gate.
 - **Friction.** Tool calls, tool errors, calls made before the first delegation and time to the first delegation, so an agent that wanders before it starts shows up in the report.
-- **Context loaded.** Whether the host exposed the project skills. A missing skill or an agent that ends without a tool call is recorded as `blocked`, a harness failure, not a failed product score.
+- **Context loaded.** Whether the host exposed the project skills. Preflight starts the real launch and stops at the host's init event, which lists the loaded skills and agents, so a missing skill fails before any run is started. A missing skill or an agent that ends without a tool call is recorded as `blocked`, a harness failure, not a failed product score.
 - **Routing fingerprint.** The hash of the exact `BENCHMARK.md` the agent received.
 
 The dashboard shows these under **Harness and interruptions** and **Skill coverage** in the run details. It compares runs only inside one comparison group (scenario, rubric, routing hash and ADL revision) and marks any run on uncommitted ADL files as not comparable. Commit skill and wrapper changes before a measured run.

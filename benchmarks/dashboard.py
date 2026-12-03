@@ -111,6 +111,7 @@ def view(report, source, key, evidence):
     keys = ('run_id', 'started_at', 'ended_at', 'provider', 'product', 'scenario', 'result',
             'blocker', 'last_completed_stage', 'adl_revision', 'rubric_version')
     return {key: report.get(key) for key in keys} | {
+        'trial': report.get('trial'),
         'key': key, 'source': source, 'cohort': cohort, 'comparable': why_not is None, 'not_comparable_reason': why_not, 'profile': settings.get('profile'), 'model': settings.get('model'),
         'reasoning': settings.get('reasoning'), 'protocol': (report.get('protocol') or {}).get('version'),
         'wall_clock_cap_seconds': number(report.get('wall_clock_cap_seconds')),

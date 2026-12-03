@@ -84,7 +84,7 @@ def bounded_stage(command, cwd, deadline, log, *, stderr=None):
     return dict(record, ended_at=utc(), elapsed_seconds=round(time.monotonic() - start, 6))
 
 
-def reset_fixture(destination, scenario, skill_directory):
+def reset_fixture(destination, scenario, skill_directory, branches=('staging', 'production')):
     destination.mkdir(exist_ok=False)
     shutil.copytree(scenario / 'fixture', destination, dirs_exist_ok=True)
     # Keep Git state inside the isolated run but outside protected checkout metadata.
@@ -95,7 +95,7 @@ def reset_fixture(destination, scenario, skill_directory):
     shutil.copytree(ROOT.parent / 'skills', destination / skill_directory)
     git(destination, 'add', '.')
     git(destination, 'commit', '-m', 'Seed benchmark fixture and pinned skills')
-    for branch in ('staging', 'production'):
+    for branch in branches:
         git(destination, 'branch', branch)
     return destination
 
@@ -232,8 +232,59 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
     ]
 
 
+def scenario_flags(scenario):
+    path = scenario / 'scenario.json'
+    flags = json.loads(path.read_text()) if path.is_file() else {}
+    return {'browser': True, 'branches': ['staging', 'production'], 'scorer': None, **flags}
+
+
+def format_gates(rubric, values, evidence='delivery.json'):
+    return [{'category': category, 'id': name,
+             'status': {True: 'pass', False: 'fail', None: 'unverified'}[values.get(name)], 'evidence': evidence}
+            for category in ('correctness', 'relevance') for name in rubric[category]]
+
+
+def load_scorer(scenario, name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('scenario_scorer', scenario / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def repeat_trials(args, argv):
+    """Run independent trials one after another. A repeat is not a retry: every trial counts."""
+    group = uuid.uuid4().hex[:8]
+    trials = []
+    for index in range(1, args.repeat + 1):
+        command = [sys.executable, str(Path(__file__)), *argv, '--trial-group', group,
+                   '--trial-index', str(index), '--trial-count', str(args.repeat)]
+        done = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+        try:
+            line = json.loads(done.stdout.strip().splitlines()[-1])
+            report = json.loads(Path(line['report']).read_text())
+        except (IndexError, ValueError, KeyError, OSError):
+            trials.append({'index': index, 'result': 'blocked', 'blocker': 'The trial produced no report'})
+            break
+        trials.append({'index': index, 'run_id': report['run_id'], 'result': report['result'],
+                       'blocker': report.get('blocker'), 'elapsed_seconds': report.get('elapsed_seconds'),
+                       'comparison_ready': report.get('comparison_ready'),
+                       'uncached_input': ((report.get('usage') or {}).get('totals') or {}).get('uncached_input')})
+        # A blocked trial is a harness problem that every later trial would repeat.
+        if report['result'] == 'blocked':
+            break
+    passed = [t for t in trials if t['result'] == 'passed']
+    times = sorted(t['elapsed_seconds'] for t in passed if t.get('elapsed_seconds') is not None)
+    summary = {'trial_group': group, 'requested': args.repeat, 'completed': len(trials), 'passed': len(passed),
+               'pass_rate': round(len(passed) / len(trials), 3) if trials else None,
+               'pass_seconds': {'min': times[0], 'median': times[len(times) // 2], 'max': times[-1]} if times else None,
+               'trials': trials}
+    print(json.dumps(summary), flush=True)
+    return 0 if len(passed) == len(trials) == args.repeat else 2
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('mode', choices=('rehearse', 'preflight', 'run'))
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir() if p.is_dir()),
                         default='responsive-checklist')
@@ -243,7 +294,27 @@ def main():
     parser.add_argument('--reasoning')
     parser.add_argument('--wall-clock-seconds', type=int, default=DEFAULT_WALL_CLOCK_SECONDS,
                         help='Hard ceiling for the measured trial in seconds')
+    parser.add_argument('--repeat', type=int, default=1, help='Independent trials to run in sequence')
+    for hidden in ('--trial-group', '--trial-index', '--trial-count'):
+        parser.add_argument(hidden, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error('--repeat must be at least 1')
+    if len({args.trial_group is None, args.trial_index is None, args.trial_count is None}) != 1:
+        parser.error('--trial-group, --trial-index and --trial-count belong together')
+    if args.repeat > 1:
+        if args.mode != 'run':
+            parser.error('--repeat applies to measured runs')
+        argv = [a for a in sys.argv[1:]]
+        i = 0
+        while i < len(argv):
+            if argv[i] == '--repeat':
+                del argv[i:i + 2]
+            elif argv[i].startswith('--repeat='):
+                del argv[i]
+            else:
+                i += 1
+        raise SystemExit(repeat_trials(args, argv))
     if args.wall_clock_seconds <= 0:
         parser.error('--wall-clock-seconds must be positive')
     if args.profile and (args.product != 'codex' or args.model or args.reasoning or args.mode == 'rehearse'):
@@ -260,11 +331,14 @@ def main():
         connector = Codex(args.model or 'gpt-6.1-sol', args.reasoning or 'low', args.profile)
     run_id = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
     scenario = SCENARIOS / args.scenario
+    flags = scenario_flags(scenario)
+    if args.mode == 'rehearse' and flags['scorer']:
+        parser.error('The scripted rehearsal covers the default scenario only')
     raw = ROOT / '.local' / connector.provider / connector.product / run_id
     raw.mkdir(parents=True)
     result = {
         'schema_version': 'adl-benchmark-result/2.0.0', 'run_id': run_id,
-        'kind': args.mode, 'scenario': args.scenario, 'provider': connector.provider,
+        'kind': args.mode, 'scenario': args.scenario, 'trial': ({'group': args.trial_group, 'index': int(args.trial_index), 'count': int(args.trial_count)} if args.trial_group else None), 'provider': connector.provider,
         'product': connector.product, 'requested_settings': connector.settings,
         'model_id': None, 'reasoning': None, 'host_version': None,
         'started_at': utc(), 'wall_clock_cap_seconds': args.wall_clock_seconds, 'automatic_retries': PROTOCOL['automatic_retries'],
@@ -287,7 +361,7 @@ def main():
         if git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
             raise RuntimeError('The skill snapshot has local changes; pin a clean revision')
         run_dir = Path(tempfile.mkdtemp(prefix='adl-bench-')).resolve()
-        repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory)
+        repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory, flags['branches'])
         seed = git(repo, 'rev-parse', 'HEAD')
         # One routing text for every product. Hosts that do not auto-load an instruction file
         # still receive it because the prompt names BENCHMARK.md directly.
@@ -309,31 +383,37 @@ def main():
                                    time.monotonic() + 15, raw / 'permissions.txt')
         add_stage(result, 'permissions', permission)
         run_check(permission, 'Worktree/commit/integration permission probe failed')
-        baseline, rows = browser_checks(repo, raw / 'seed-browser', time.monotonic() + 35, rubric, 'seed')
-        add_stage(result, 'seed_browser', baseline)
-        run_check(baseline, 'Browser prerequisite failed')
-        if not all(row['labels_persist'] and not row['checks_persist'] and not row['clear_completed'] for row in rows):
-            raise RuntimeError('Browser control did not distinguish the known seed behavior')
         def render(checkout, destination, deadline):
             return browser_checks(checkout, destination, deadline, rubric, 'agent walkthrough')
 
-        deadline = time.monotonic() + 35
-        with BrowserEvidence(repo, raw / 'browser-probe', deadline, render):
-            client = [sys.executable, str(repo / 'scripts/walkthrough.py')]
-            access = bounded_stage(connector.permission_command(repo, run_dir, client),
-                                   run_dir, deadline, raw / 'browser-access.json')
-        # A functioning client exits 1 for the intentionally defective seed.
-        if access['exit_code'] == 1:
-            observed = json.loads((raw / 'browser-access.json').read_text())
-            if observed.get('stage') == 'passed' and len(observed['rows']) == len(rubric['viewports']):
-                access['status'] = 'passed'
-        add_stage(result, 'agent_browser_access', access)
-        run_check(access, 'Browser walkthrough is unavailable under the agent permissions')
+        if flags['browser']:
+            baseline, rows = browser_checks(repo, raw / 'seed-browser', time.monotonic() + 35, rubric, 'seed')
+            add_stage(result, 'seed_browser', baseline)
+            run_check(baseline, 'Browser prerequisite failed')
+            if not all(row['labels_persist'] and not row['checks_persist'] and not row['clear_completed'] for row in rows):
+                raise RuntimeError('Browser control did not distinguish the known seed behavior')
+            deadline = time.monotonic() + 35
+            with BrowserEvidence(repo, raw / 'browser-probe', deadline, render):
+                client = [sys.executable, str(repo / 'scripts/walkthrough.py')]
+                access = bounded_stage(connector.permission_command(repo, run_dir, client),
+                                       run_dir, deadline, raw / 'browser-access.json')
+            # A functioning client exits 1 for the intentionally defective seed.
+            if access['exit_code'] == 1:
+                observed = json.loads((raw / 'browser-access.json').read_text())
+                if observed.get('stage') == 'passed' and len(observed['rows']) == len(rubric['viewports']):
+                    access['status'] = 'passed'
+            add_stage(result, 'agent_browser_access', access)
+            run_check(access, 'Browser walkthrough is unavailable under the agent permissions')
         if hasattr(connector, 'account_command'):
             account_log = raw / 'account.json'
             access = bounded_stage(connector.account_command(), run_dir, time.monotonic() + 10, account_log)
             add_stage(result, 'subscription_login', access)
             run_check(access, 'Claude subscription sign-in unavailable; run claude auth login')
+        if hasattr(connector, 'context_command'):
+            # Prove the host loaded the skills and agents the routing names; the probe stops at the init event.
+            context = bounded_stage(connector.context_command(repo, run_dir), run_dir, time.monotonic() + 40, raw / 'context.json')
+            add_stage(result, 'context_probe', context)
+            run_check(context, 'The host did not load the project skills; see context.json and context.stderr')
         if args.mode == 'preflight':
             result['result'] = 'passed'
         else:
@@ -379,12 +459,20 @@ def main():
             elif stage['status'] != 'passed' or not observations['completed_agent_turn']:
                 result['blocker'] = 'Agent launch failed or returned without a completion event'
             else:
-                checks, rows = browser_checks(repo, raw / 'candidate-browser', deadline, rubric, 'candidate')
-                add_stage(result, 'candidate_browser', checks)
+                if flags['browser']:
+                    checks, rows = browser_checks(repo, raw / 'candidate-browser', deadline, rubric, 'candidate')
+                    add_stage(result, 'candidate_browser', checks)
+                else:
+                    checks, rows = {'status': 'passed'}, []
                 scoring_at, scoring_start = utc(), time.monotonic()
                 scoring_status = 'failed'
                 try:
-                    result['gates'] = score(repo, seed, rows, observations, rubric, raw, deadline)
+                    if flags['scorer']:
+                        values = load_scorer(scenario, flags['scorer']).score(
+                            repo, seed, observations, rubric, raw, lambda *a: git(repo, *a, deadline=deadline))
+                        result['gates'] = format_gates(rubric, values)
+                    else:
+                        result['gates'] = score(repo, seed, rows, observations, rubric, raw, deadline)
                     scoring_status = 'passed'
                 finally:
                     add_stage(result, 'scoring', {

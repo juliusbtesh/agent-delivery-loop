@@ -26,7 +26,8 @@ SESSION_AGENTS = {
                   'prompt': 'Follow delivery-audit and independently inspect the implementation evidence.',
                   'model': 'inherit'},
 }
-REQUIRED_SKILLS = {'delivery-loop', 'delivery-backlog', 'delivery-implement', 'delivery-audit'}
+REQUIRED_SKILLS = {'delivery-setup', 'delivery-loop', 'delivery-backlog', 'delivery-implement', 'delivery-audit', 'delivery-promote'}
+REQUIRED_AGENTS = {'adl-implement', 'adl-audit'}
 TOOLS = 'Agent,Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet,TaskOutput,TaskStop'
 COUNTS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
 
@@ -47,6 +48,11 @@ class Claude:
     def account_command(self):
         return [sys.executable, __file__, 'account', self.executable]
 
+    def context_command(self, repo, root):
+        """Start the real launch, read the init event that lists the skills and agents the host
+        loaded, and stop there."""
+        return [sys.executable, __file__, 'probe', *self.argv(root, 'Reply with OK.')]
+
     @staticmethod
     def role_instructions():
         # Routing is shared and product-neutral; the host's own delegation mechanism supplies the roles.
@@ -63,6 +69,9 @@ class Claude:
         return ['/usr/bin/sandbox-exec', '-p', rules, *command]
 
     def launch(self, repo, root, prompt):
+        return [sys.executable, __file__, 'stream', *self.argv(root, prompt)]
+
+    def argv(self, root, prompt):
         settings = {
             'sandbox': {
                 'enabled': True, 'failIfUnavailable': True, 'allowUnsandboxedCommands': False,
@@ -73,7 +82,7 @@ class Claude:
             'disableAllHooks': True,
             'autoMemoryEnabled': False,
         }
-        return [sys.executable, __file__, 'stream', self.executable,
+        return [self.executable,
                 '-p', '--verbose', '--output-format', 'stream-json', '--forward-subagent-text',
                 '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome',
                 '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
@@ -349,7 +358,33 @@ def stream(command):
         return child.wait()
 
 
+def probe(command):
+    """Report what the host loaded for this launch, then stop it at the init event.
+
+    The host stays in this process's group so the runner's deadline reaps it if this probe is killed.
+    The init event is emitted before the first reply, so no model work is waited on; the runner records
+    the stage like any other and does not claim the preflight is free of quota."""
+    init = None
+    with subprocess.Popen(command, env=auth_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace') as child:
+        try:
+            init = next((row for row in events(child.stdout) if row.get('subtype') == 'init'), None)
+        finally:
+            child.kill()
+            child.wait()
+    skills, agents = set((init or {}).get('skills') or []), set((init or {}).get('agents') or [])
+    missing = sorted((REQUIRED_SKILLS - skills) | (REQUIRED_AGENTS - agents))
+    print(json.dumps({'loaded': init is not None, 'missing': missing,
+                      'skills': sorted(s for s in skills if s.startswith('delivery-')), 'agents': sorted(agents)}), flush=True)
+    if missing or init is None:
+        print('The host did not load: ' + (', '.join(missing) or 'any session'), file=sys.stderr)
+        return 2
+    return 0
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == 'probe':
+        raise SystemExit(probe(sys.argv[2:]))
     if sys.argv[1] == 'account':
         raise SystemExit(account(sys.argv[2]))
     if sys.argv[1] == 'stream':
