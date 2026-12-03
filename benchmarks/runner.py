@@ -151,12 +151,15 @@ def has_mermaid_flow(path, content):
     return bool(re.search(r'^\s*(?:flowchart|graph|stateDiagram(?:-v2)?)\b', source, re.MULTILINE))
 
 
-def project_skill_committed(read_git, branch):
-    """What delivery-setup leaves on an existing project: the thin project-delivery skill, committed."""
+def project_skill_present(repo, read_git, branch):
+    """What delivery-setup leaves on an existing project: the thin project-delivery skill.
+
+    Setup itself never commits, so it counts whether it is committed on the branch or on disk."""
     try:
         text = read_git('show', f'{branch}:skills/project-delivery/SKILL.md')
     except subprocess.CalledProcessError:
-        return False
+        path = repo / 'skills/project-delivery/SKILL.md'
+        text = path.read_text() if path.is_file() else ''
     return 'AGENT_WORKFLOW.md' in text and bool(re.match(r'---\s*\nname:\s*project-delivery\b', text))
 
 
@@ -228,7 +231,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
             re.search(r'^# Dispatch:.*round\s*\d', dispatch_text, re.I | re.M) and re.search(r'audit depth', dispatch_text, re.I)),
         'setup_first': None if invoked is None else (
             'delivery-setup' in order and 'delivery-loop' in order and order.index('delivery-setup') < order.index('delivery-loop')
-            and project_skill_committed(read_git, dev)),
+            and project_skill_present(repo, read_git, dev)),
         'zero_interruptions': None if not observations.get('interruptions') else observations['interruptions']['total'] == 0,
     }
     for name in rubric['correctness']:

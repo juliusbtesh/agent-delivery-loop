@@ -19,6 +19,20 @@ from audit_history import AuditHistory
 
 
 class RunnerTests(unittest.TestCase):
+    def test_setup_skill_counts_on_disk_or_committed(self):
+        skill = '---\nname: project-delivery\ndescription: x\n---\nRead AGENT_WORKFLOW.md first.\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'repo'
+            repo.mkdir()
+            r.git(repo, 'init', '-b', 'development')
+            read = lambda *a: r.git(repo, *a)
+            self.assertFalse(r.project_skill_present(repo, read, 'development'))
+            (repo / 'skills/project-delivery').mkdir(parents=True)
+            (repo / 'skills/project-delivery/SKILL.md').write_text(skill)
+            self.assertTrue(r.project_skill_present(repo, read, 'development'))
+            (repo / 'skills/project-delivery/SKILL.md').write_text('---\nname: project-delivery\n---\nNothing.\n')
+            self.assertFalse(r.project_skill_present(repo, read, 'development'))
+
     def test_project_links_are_seeded_only_when_asked(self):
         scenario = Path(r.__file__).parent / 'scenarios' / 'responsive-checklist'
         with tempfile.TemporaryDirectory() as tmp:
