@@ -19,7 +19,7 @@ python3 benchmarks/runner.py run --product claude --scenario greenfield-setup
 
 ## Scenarios and repeat trials
 
-- **`responsive-checklist`** (default): an existing checklist app with a configured delivery workflow. Real browser behavior, successful skill use by the coordinator and two separate delegated sessions, the resulting handoffs and local promotion all count toward the score.
+- **`responsive-checklist`** (default): an existing checklist app with a configured delivery workflow. Real browser behavior, successful skill use by the coordinator and two separate delegated sessions, the resulting handoffs and a distinct local merge commit at each promotion step all count toward the score.
 - **`greenfield-setup`**: an empty project with an idea and scripted owner answers. The agent runs `delivery-setup` as a fresh project and is scored on what it leaves: `AGENT_WORKFLOW.md`, an ordered `BACKLOG.md`, the `project-delivery` skill (frontmatter read in any order) with relative links, or a recorded note for a link the host refused, ignore rules, the local `staging` and `production` branches, no scaffolded code and no commit. It has no browser stage and no scripted rehearsal.
 
 A scenario's `scenario.json` states whether it needs the browser, which promotion branches the fixture creates, whether it starts with the project's discovery links (`project_links`, for a project that is already configured; the checklist includes the canonical project skill the links point to) and which scorer module reads the result. Add a scenario by supplying that file, `prompt.md`, `benchmark.md`, `rubric.json`, a fixture and, if it is not the checklist, a scorer returning each gate's result.

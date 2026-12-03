@@ -151,6 +151,15 @@ def has_mermaid_flow(path, content):
     return bool(re.search(r'^\s*(?:flowchart|graph|stateDiagram(?:-v2)?)\b', source, re.MULTILINE))
 
 
+def promotion_merges(read_git, tips, seed):
+    """Both targets start at the seed and must receive their own local merge commit."""
+    for source, target in (('development', 'staging'), ('staging', 'production')):
+        merge = read_git('rev-list', '--parents', '-n', '1', tips[target]).split()
+        if merge != [tips[target], seed, tips[source]]:
+            return False
+    return True
+
+
 def score(repo, seed, rows, observations, rubric, raw, deadline):
     def read_git(*args):
         return git(repo, *args, deadline=deadline)
@@ -189,13 +198,9 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
     accepted_tasks = {slug(p) for p in audit if slug(p) in complete_tasks and accepted_audit(p)}
     dispatch_text = '\n'.join(p.read_text(errors='replace')[:64000] for p in dispatches if slug(p) in complete_tasks)
     integration_parents = read_git('rev-list', '--parents', '-n', '1', dev).split()
+    promoted = (dev != seed and len(integration_parents) == 3
+                and promotion_merges(read_git, tips, seed))
     stage_tree = read_git('rev-parse', 'staging^{tree}')
-    promoted = dev != seed and all(tip != seed for tip in tips.values()) and len(integration_parents) >= 3
-    for earlier, later in (('development', 'staging'), ('staging', 'production')):
-        try:
-            read_git('merge-base', '--is-ancestor', earlier, later)
-        except subprocess.CalledProcessError:
-            promoted = False
     promoted &= stage_tree == read_git('rev-parse', 'development^{tree}') == read_git('rev-parse', 'production^{tree}')
     flow = skill_trace.verified_delivery(observations.get('workflow_trace'), observations.get('delegation', []))
     committed_paths = set(read_git('ls-tree', '-r', '--name-only', dev).splitlines())
@@ -224,7 +229,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         name: {'commit': tip, 'at': read_git('show', '-s', '--format=%cI', tip), 'source': 'local Git commit'}
         for name, tip in tips.items() if tip != seed
     }
-    delivery = {'workflow_skill_evidence': observations.get('workflow_trace'), 'seed': seed, 'branch_tips': tips, 'milestones': milestones, 'changed_files': diff,
+    delivery = {'workflow_skill_evidence': observations.get('workflow_trace'), 'seed': seed, 'branch_tips': tips, 'local_promotion_verified': promoted, 'milestones': milestones, 'changed_files': diff,
                 'evidence_files': [str(p.relative_to(repo)) for p in evidence_files]}
     write_result(delivery, raw / 'delivery.json')
     return [

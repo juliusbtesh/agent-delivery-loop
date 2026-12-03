@@ -63,4 +63,6 @@ A task's worktree and feature branch outlive acceptance only until the work is m
 
 ### Hand off to promotion
 
-When the project's workflow records a promotion chain, end the report by saying what is now integrated but not yet promoted, using the report mode of `delivery-promote`, and that promotion is the next step and who carries it out according to the workflow. Each promotion step needs its own go-ahead, and finishing a set of tasks must not carry work toward production by momentum, so do not promote on your own initiative. Where the workflow records that an agent may carry out a step and the owner's go-ahead for that step is recorded or was given in this run, run `delivery-promote` for exactly that step after its required checks and stop at the first step without a go-ahead. Otherwise only report. When the project records no chain, say nothing about promotion.
+When the project records no promotion chain, omit promotion from the report. Otherwise, use `delivery-promote` for the handoff. The coordinator must invoke that skill before moving any promotion branch. A recorded go-ahead grants permission for its named step and still requires the promotion skill's comparisons, worktree and checks.
+
+For each consecutive step, confirm that the workflow allows the agent to carry it out and that the owner gave the go-ahead for that source, target and condition. Apply `delivery-promote` one step at a time while those conditions hold. At the first step without a go-ahead, use the skill's report mode and say what remains, what is needed and who carries it out.

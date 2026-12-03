@@ -33,6 +33,15 @@ class RunnerTests(unittest.TestCase):
                 self.assertTrue((link / "SKILL.md").is_file())
                 self.assertEqual(os.readlink(link), '../../skills/project-delivery')
 
+    def test_promotion_requires_a_merge_commit_at_each_hop(self):
+        tips = {'development': 'dev', 'staging': 'stage', 'production': 'prod'}
+        graph = {'dev': 'dev seed feature', 'stage': 'stage seed dev', 'prod': 'prod seed stage'}
+        read_git = lambda *args: graph[args[-1]]
+        self.assertTrue(r.promotion_merges(read_git, tips, 'seed'))
+        self.assertFalse(r.promotion_merges(read_git, dict(tips, staging='dev', production='dev'), 'seed'))
+        graph['prod'] = 'prod seed dev'
+        self.assertFalse(r.promotion_merges(read_git, tips, 'seed'))
+
     def test_shared_deadline_and_timeout_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
