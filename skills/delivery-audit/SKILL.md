@@ -39,7 +39,7 @@ Start from the `Audit depth` the dispatch records, then read the diff and adjust
 
 ## Lenses
 
-Run the lenses in your plan, each from its file, at the planned depth. They are independent of one another; when separate agents are available and a full-depth audit selects several, they may run as parallel read-only reviews that report to you, and you reconcile their findings against the same tree and remove duplicates.
+Run the lenses in your plan, each from its file, at the planned depth. They are independent of one another; when separate agents are available and a full-depth audit selects several, they may run as parallel read-only reviews that report to you, and you reconcile their findings against the same tree and remove duplicates. Each such reviewer takes exactly one lens, reads and runs checks but changes nothing, writes no audit record, and does not delegate again. Never hand the audit itself to another agent, and never start a second auditor for the same round: you are the auditor, you reconcile the findings, and you write the one record. Prefer doing the lenses yourself in sequence unless the change is large enough that parallel lens reviews clearly save time.
 
 A lens finding must be anchored the same way as any other: the file and line, the triggering scenario, the consequence, and the smallest reasonable direction for correction. Do not report a hypothetical that reading the code or running a deterministic check resolves, and do not list generic best practices.
 
