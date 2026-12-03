@@ -90,3 +90,30 @@ def coverage(invoked, rubric_skills, scope):
 
 def coordinator_order(invoked):
     return [row['skill'] for row in invoked or [] if row['role'] == 'coordinator']
+
+
+def verified_delivery(trace, delegations):
+    """Require coordinator and completed child skill calls in the delivery order."""
+    if trace is None:
+        return None
+    child_roles = {
+        session: entry['role']
+        for entry in delegations if entry['completed']
+        for session in entry['sessions']
+    }
+    expected = [
+        ('delivery-loop', None),
+        ('delivery-backlog', None),
+        ('delivery-implement', '/root/implement'),
+        ('delivery-audit', '/root/audit'),
+        ('delivery-promote', None),
+    ]
+    position = 0
+    for call in trace:
+        session = call['session']
+        role = child_roles.get(session, 'unknown') if session else None
+        if (call['skill'], role) == expected[position]:
+            position += 1
+            if position == len(expected):
+                return True
+    return False

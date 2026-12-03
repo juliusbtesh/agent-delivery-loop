@@ -1,5 +1,5 @@
 {
-  "version": "3.1.0",
+  "version": "4.0.0",
   "correctness": [
     "labels_persist",
     "checks_persist",
@@ -14,7 +14,6 @@
     "documentation",
     "local_delivery",
     "delivery_loop",
-    "setup_first",
     "zero_interruptions"
   ],
   "viewports": [
@@ -33,20 +32,20 @@
   ],
   "skills": {
     "required": [
-      "delivery-setup",
-      "delivery-loop"
-    ],
-    "expected": [
+      "delivery-loop",
       "delivery-backlog",
       "delivery-implement",
       "delivery-audit",
-      "delivery-docs",
-      "delivery-diagrams",
-      "delivery-evals",
       "delivery-promote"
     ],
+    "expected": [
+      "delivery-docs",
+      "delivery-diagrams",
+      "delivery-evals"
+    ],
     "optional": [
-      "delivery-discover"
+      "delivery-discover",
+      "delivery-setup"
     ]
   }
 }

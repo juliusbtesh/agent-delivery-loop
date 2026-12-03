@@ -42,7 +42,7 @@ Use the method the workflow records. When it records none, open a pull request f
 
 After the step, verify it: `target` contains every commit of `source`, the project's post-merge checks or deployment for `target` succeeded where the project has them, and nothing unexpected changed. Report what was promoted, the resulting commit, the checks, and anything not verified, such as behavior that only a signed-in person can confirm. Remove the worktree created for the step.
 
-To continue along the chain, start again at "Before each step" for the next pair of branches, with a fresh comparison and a fresh go-ahead.
+To continue along the chain, start again at "Before each step" for the next pair of branches, with a fresh comparison. Confirm the distinct go-ahead for this next step, whether already recorded in the workflow or given by the owner during this run.
 
 ## Hotfixes
 

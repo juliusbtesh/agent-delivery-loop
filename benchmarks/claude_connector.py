@@ -18,16 +18,7 @@ ACCOUNT_OVERRIDES = (
     'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK',
     'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_SUBAGENT_MODEL',
 )
-SESSION_AGENTS = {
-    'adl-implement': {'description': 'Implement the selected ADL dispatch.',
-                      'prompt': 'Follow delivery-implement and the coordinator’s existing dispatch.',
-                      'model': 'inherit'},
-    'adl-audit': {'description': 'Independently audit the selected ADL dispatch.',
-                  'prompt': 'Follow delivery-audit and independently inspect the implementation evidence.',
-                  'model': 'inherit'},
-}
 REQUIRED_SKILLS = {'delivery-setup', 'delivery-loop', 'delivery-backlog', 'delivery-implement', 'delivery-audit', 'delivery-promote'}
-REQUIRED_AGENTS = {'adl-implement', 'adl-audit'}
 TOOLS = 'Agent,Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet,TaskOutput,TaskStop'
 COUNTS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
 
@@ -88,7 +79,6 @@ class Claude:
                 '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
                 '--tools', TOOLS, '--allowedTools', TOOLS,
                 '--settings', json.dumps(settings, separators=(',', ':')),
-                '--agents', json.dumps(SESSION_AGENTS, separators=(',', ':')),
                 '--model', self.settings['model'], '--effort', self.settings['reasoning'], '--', prompt]
 
     @staticmethod
@@ -123,6 +113,7 @@ class Claude:
             'launcher_blocker': blocker,
             'context_loaded': {'skills_missing': missing, 'agents': init.get('agents')} if init else None,
             'skills_invoked': skills_invoked(rows),
+            'workflow_trace': successful_skill_calls(rows),
             'skills_scope': 'all sessions (Claude Code Skill tool events)',
             'interruptions': skill_trace.interruptions(
                 approvals=int(any(row.get('subtype') == 'session_state_changed' and row.get('state') == 'requires_action'
@@ -330,6 +321,23 @@ def skills_invoked(rows):
     return found
 
 
+def successful_skill_calls(rows):
+    """Keep successful, native skill calls with the actual delegation tool ID."""
+    calls, successful = {}, set()
+    for row in rows:
+        for block in (row.get('message') or {}).get('content') or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get('type') == 'tool_use' and block.get('name') == 'Skill' and block.get('id'):
+                calls[block['id']] = {
+                    'skill': (block.get('input') or {}).get('skill'),
+                    'session': row.get('parent_tool_use_id'),
+                }
+            if block.get('type') == 'tool_result' and not block.get('is_error'):
+                successful.add(block.get('tool_use_id'))
+    return [call for key, call in calls.items() if key in successful] if rows else None
+
+
 def auth_environment():
     return {key: value for key, value in os.environ.items() if key not in ACCOUNT_OVERRIDES}
 
@@ -374,7 +382,7 @@ def probe(command):
             child.kill()
             child.wait()
     skills, agents = set((init or {}).get('skills') or []), set((init or {}).get('agents') or [])
-    missing = sorted((REQUIRED_SKILLS - skills) | (REQUIRED_AGENTS - agents))
+    missing = sorted(REQUIRED_SKILLS - skills)
     print(json.dumps({'loaded': init is not None, 'missing': missing,
                       'skills': sorted(s for s in skills if s.startswith('delivery-')), 'agents': sorted(agents)}), flush=True)
     if missing or init is None:

@@ -33,6 +33,23 @@ class Rehearsal:
         from connectors import Codex
         observations = Codex.read_observations(log, stderr)
         observations.update(
+            workflow_trace=[
+                {'skill': name, 'session': session}
+                for name, session in (
+                    ('delivery-loop', None),
+                    ('delivery-backlog', None),
+                    ('delivery-implement', 'offline-implementer'),
+                    ('delivery-audit', 'offline-auditor'),
+                    ('delivery-promote', None),
+                )
+            ],
+            delegation=[
+                {'role': role, 'sessions': [session], 'completed': True}
+                for role, session in (
+                    ('/root/implement', 'offline-implementer'),
+                    ('/root/audit', 'offline-auditor'),
+                )
+            ],
             telemetry_source='Scripted offline rehearsal; no inference',
             telemetry_coverage='No usage expected',
         )
@@ -66,19 +83,9 @@ def emit(tool, thread, role):
 
 
 def simulate(repo, prompt):
-    if 'BENCHMARK.md' not in prompt or '\n' in prompt.strip():
-        raise ValueError('Expected one short invocation naming BENCHMARK.md')
-    if not (repo.parent / 'BENCHMARK.md').is_file():
-        raise ValueError('The run routing file is missing')
-    for skill in ('delivery-setup', 'delivery-loop'):
-        print(json.dumps({'type': 'item.completed', 'item': {
-            'type': 'command_execution', 'command': f'cat {repo.name}/.agents/skills/{skill}/SKILL.md'}}))
+    if prompt != 'Use Agent Delivery Loop.\n':
+        raise ValueError('Expected the scenario’s single invocation')
     tree = repo.parent / 'task'
-    skill = repo / 'skills/project-delivery'
-    skill.mkdir(parents=True)
-    (skill / 'SKILL.md').write_text('---\nname: project-delivery\ndescription: Route delivery requests.\n---\nRead AGENT_WORKFLOW.md first.\n')
-    git(repo, 'add', 'skills/project-delivery')
-    git(repo, 'commit', '-m', 'Add the project delivery skill written by setup')
     git(repo, 'worktree', 'add', '-b', 'feature/checklist', str(tree), 'development')
     emit('spawn_agent', 'offline-implementer', 'Implement from the dispatch.')
     subprocess.run([sys.executable, __file__, 'simulate-implementation', str(tree)], check=True)

@@ -151,18 +151,6 @@ def has_mermaid_flow(path, content):
     return bool(re.search(r'^\s*(?:flowchart|graph|stateDiagram(?:-v2)?)\b', source, re.MULTILINE))
 
 
-def project_skill_present(repo, read_git, branch):
-    """What delivery-setup leaves on an existing project: the thin project-delivery skill.
-
-    Setup itself never commits, so it counts whether it is committed on the branch or on disk."""
-    try:
-        text = read_git('show', f'{branch}:skills/project-delivery/SKILL.md')
-    except subprocess.CalledProcessError:
-        path = repo / 'skills/project-delivery/SKILL.md'
-        text = path.read_text() if path.is_file() else ''
-    return 'AGENT_WORKFLOW.md' in text and skill_trace.frontmatter(text).get('name') == 'project-delivery'
-
-
 def score(repo, seed, rows, observations, rubric, raw, deadline):
     def read_git(*args):
         return git(repo, *args, deadline=deadline)
@@ -209,8 +197,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         except subprocess.CalledProcessError:
             promoted = False
     promoted &= stage_tree == read_git('rev-parse', 'development^{tree}') == read_git('rev-parse', 'production^{tree}')
-    invoked = observations.get('skills_invoked')
-    order = skill_trace.coordinator_order(invoked)
+    flow = skill_trace.verified_delivery(observations.get('workflow_trace'), observations.get('delegation', []))
     committed_paths = set(read_git('ls-tree', '-r', '--name-only', dev).splitlines())
     gate_values = {
         # Setup may reconcile AGENTS.md and the workflow; the brief and the pinned skills stay untouched.
@@ -227,11 +214,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         ),
         'local_delivery': promoted,
         # Invoking a skill is not following it: also require what it leaves behind.
-        'delivery_loop': None if invoked is None else 'delivery-loop' in order and bool(
+        'delivery_loop': None if flow is None else flow and bool(
             re.search(r'^# Dispatch:.*round\s*\d', dispatch_text, re.I | re.M) and re.search(r'audit depth', dispatch_text, re.I)),
-        'setup_first': None if invoked is None else (
-            'delivery-setup' in order and 'delivery-loop' in order and order.index('delivery-setup') < order.index('delivery-loop')
-            and project_skill_present(repo, read_git, dev)),
         'zero_interruptions': None if not observations.get('interruptions') else observations['interruptions']['total'] == 0,
     }
     for name in rubric['correctness']:
@@ -240,7 +224,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         name: {'commit': tip, 'at': read_git('show', '-s', '--format=%cI', tip), 'source': 'local Git commit'}
         for name, tip in tips.items() if tip != seed
     }
-    delivery = {'seed': seed, 'branch_tips': tips, 'milestones': milestones, 'changed_files': diff,
+    delivery = {'workflow_skill_evidence': observations.get('workflow_trace'), 'seed': seed, 'branch_tips': tips, 'milestones': milestones, 'changed_files': diff,
                 'evidence_files': [str(p.relative_to(repo)) for p in evidence_files]}
     write_result(delivery, raw / 'delivery.json')
     return [
@@ -381,14 +365,16 @@ def main():
         run_dir = Path(tempfile.mkdtemp(prefix='adl-bench-')).resolve()
         repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory, flags['branches'], flags['project_links'])
         seed = git(repo, 'rev-parse', 'HEAD')
-        # One routing text for every product. Hosts that do not auto-load an instruction file
-        # still receive it because the prompt names BENCHMARK.md directly.
+        # The existing-project prompt invokes ADL. Root launches only need a project location.
         routing = (scenario / 'benchmark.md').read_text().replace('{skills_dir}', connector.skill_directory)
         routing += connector.role_instructions() if hasattr(connector, 'role_instructions') else ''
         (run_dir / 'BENCHMARK.md').write_text(routing)
         result['routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
         instructions = getattr(connector, 'instructions_filename', 'AGENTS.md')
-        (run_dir / instructions).write_text('Read BENCHMARK.md in this directory and follow it.\n')
+        launch_cwd = repo if isinstance(connector, Claude) and not flags['scorer'] else run_dir
+        if launch_cwd == run_dir:
+            (run_dir / instructions).write_text(
+                'Read BENCHMARK.md in this directory and follow it.\n' if flags['scorer'] else routing)
         discovery = run_dir / connector.skill_directory
         discovery.parent.mkdir(parents=True)
         discovery.symlink_to(repo / connector.skill_directory, target_is_directory=True)
@@ -429,7 +415,7 @@ def main():
             run_check(access, 'Claude subscription sign-in unavailable; run claude auth login')
         if hasattr(connector, 'context_command'):
             # Prove the host loaded the skills and agents the routing names; the probe stops at the init event.
-            context = bounded_stage(connector.context_command(repo, run_dir), run_dir, time.monotonic() + 40, raw / 'context.json')
+            context = bounded_stage(connector.context_command(repo, run_dir), launch_cwd, time.monotonic() + 40, raw / 'context.json')
             add_stage(result, 'context_probe', context)
             run_check(context, 'The host did not load the project skills; see context.json and context.stderr')
         if args.mode == 'preflight':
@@ -442,7 +428,7 @@ def main():
             log = raw / 'agent.jsonl'
             history = AuditHistory(run_dir, raw / 'audit-snapshots')
             with BrowserEvidence(repo, raw / 'agent-browser', deadline, render, on_tick=history.capture):
-                stage = bounded_stage(connector.launch(repo, run_dir, prompt), run_dir, deadline, log)
+                stage = bounded_stage(connector.launch(repo, run_dir, prompt), launch_cwd, deadline, log)
             telemetry_at, telemetry_start = utc(), time.monotonic()
             history.capture()
             result['review_quality'] = history.summarize()

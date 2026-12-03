@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from claude_connector import Claude, auth_environment, skills_invoked, token_counts
+from claude_connector import Claude, auth_environment, skills_invoked, successful_skill_calls, token_counts
+from skill_trace import verified_delivery
 
 
 class ClaudeConnectorTests(unittest.TestCase):
@@ -36,6 +37,40 @@ class ClaudeConnectorTests(unittest.TestCase):
         with patch.dict('os.environ', {'ANTHROPIC_API_KEY': 'example', 'CLAUDE_CODE_USE_BEDROCK': '1'}):
             self.assertNotIn('ANTHROPIC_API_KEY', auth_environment())
             self.assertNotIn('CLAUDE_CODE_USE_BEDROCK', auth_environment())
+
+    def test_only_successful_ordered_skills_in_separate_completed_roles_pass(self):
+        sequence = [
+            ('delivery-loop', None),
+            ('delivery-backlog', None),
+            ('delivery-implement', 'maker'),
+            ('delivery-audit', 'reviewer'),
+            ('delivery-promote', None),
+        ]
+        delegates = [
+            {'role': role, 'sessions': [session], 'completed': True}
+            for role, session in (('/root/implement', 'maker'), ('/root/audit', 'reviewer'))
+        ]
+
+        def trace(sequence, rejected=None):
+            rows = []
+            for skill, session in sequence:
+                rows.extend([
+                    {'parent_tool_use_id': session, 'message': {'content': [
+                        {'type': 'tool_use', 'name': 'Skill', 'id': skill, 'input': {'skill': skill}}
+                    ]}},
+                    {'message': {'content': [
+                        {'type': 'tool_result', 'tool_use_id': skill, 'is_error': skill == rejected}
+                    ]}},
+                ])
+            return successful_skill_calls(rows)
+
+        self.assertTrue(verified_delivery(trace(sequence), delegates))
+        self.assertFalse(verified_delivery(trace(sequence, 'delivery-implement'), delegates))
+        self.assertFalse(verified_delivery(trace(sequence[:3] + [('delivery-audit', 'maker')] + sequence[4:]), delegates))
+        self.assertFalse(verified_delivery(trace(sequence[:2] + sequence[3:]), delegates))
+        self.assertFalse(verified_delivery(trace(sequence[:2] + sequence[2:4][::-1] + sequence[4:]), delegates))
+        self.assertFalse(verified_delivery(trace(sequence), delegates[:1]))
+        self.assertIsNone(verified_delivery(None, delegates))
 
     def test_whole_run_counts_come_from_final_model_totals(self):
         def assistant(identity, parent, count, blocks=()):
@@ -135,11 +170,11 @@ class ClaudeConnectorTests(unittest.TestCase):
 
     def test_routing_is_product_neutral(self):
         self.assertEqual(Claude.role_instructions(), '')
-        text = (Path(__file__).resolve().parents[1] / 'scenarios/responsive-checklist/benchmark.md').read_text()
-        for skill in ('delivery-setup', 'delivery-loop'):
-            self.assertIn(skill, text)
-        for product in ('Claude', 'Codex', 'CLAUDE.md'):
-            self.assertNotIn(product, text)
+        scenario = Path(__file__).resolve().parents[1] / 'scenarios/responsive-checklist'
+        self.assertEqual((scenario / 'prompt.md').read_text(), 'Use Agent Delivery Loop.\n')
+        self.assertEqual((scenario / 'benchmark.md').read_text(), 'The project checkout is in `sample/`.\n')
+        self.assertEqual((scenario / 'fixture/CLAUDE.md').read_text(), '@AGENTS.md\n')
+
 
     def test_interruptions_count_denials_and_questions(self):
         with tempfile.TemporaryDirectory() as directory:
