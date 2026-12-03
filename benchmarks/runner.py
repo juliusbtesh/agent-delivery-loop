@@ -160,6 +160,22 @@ def promotion_merges(read_git, tips, seed):
     return True
 
 
+def audit_matches_promotion(text, audit_path, dispatches, proof, read_git):
+    """Tie the retained audit and dispatch to the candidate accepted by the observed auditor."""
+    worktree = proof['worktree']
+    dispatch_name = audit_path.name.removesuffix('.audit.md') + '.md'
+    same_task = any(path.name == dispatch_name and re.search(
+        rf'^Worktree:\s*`?{re.escape(worktree)}`?\s*$', path.read_text(errors='replace'), re.M)
+                    for path in dispatches)
+    commits = re.findall(r'^Commit:\s*[`*]*([0-9a-f]{7,64})\b', text, re.I | re.M)
+    if not same_task or len(commits) != 1:
+        return False
+    try:
+        return read_git('rev-parse', '--verify', commits[0] + '^{commit}') == proof['audited_commit']
+    except subprocess.CalledProcessError:
+        return False
+
+
 def score(repo, seed, rows, observations, rubric, raw, deadline):
     def read_git(*args):
         return git(repo, *args, deadline=deadline)
@@ -175,6 +191,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
                   and not p.name.endswith(('.summary.md', '.audit.md')) and p.stem != 'README']
     summaries = [p for p in evidence_files if p.name.endswith('.summary.md')]
     audit = [p for p in evidence_files if p.name.endswith('.audit.md')]
+    promotion_proof = next((event for event in observations.get('workflow_trace') or []
+                            if event.get('audited_commit')), None)
     def slug(path):
         return path.name.removesuffix('.summary.md').removesuffix('.audit.md').removesuffix('.md')
 
@@ -182,6 +200,9 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         # The verdict is read the way the audit history reads it, not by word search.
         verdict = parse_handoff(path, {'path': path.name})[3]
         text = path.read_text(errors='replace')[:64000]
+        if promotion_proof:
+            return verdict == 'accepted' and audit_matches_promotion(
+                text, path, dispatches, promotion_proof, read_git)
         shas = [sha for sha in dict.fromkeys(re.findall(r'\b[0-9a-f]{7,40}\b', text.lower()))][:20]
         real = False
         for sha in shas:
@@ -205,6 +226,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
     flow = skill_trace.verified_delivery(
         observations.get('workflow_trace'), observations.get('workflow_delegation', observations.get('delegation', [])))
     committed_paths = set(read_git('ls-tree', '-r', '--name-only', dev).splitlines())
+    if promotion_proof:
+        flow = flow and bool(accepted_tasks)
     gate_values = {
         # Setup may reconcile AGENTS.md and the workflow; the brief and the pinned skills stay untouched.
         'scope': ('app.js' in diff or 'index.html' in diff) and not any(
@@ -289,6 +312,34 @@ def repeat_trials(args, argv):
                'trials': trials}
     print(json.dumps(summary), flush=True)
     return 0 if len(passed) == len(trials) == args.repeat else 2
+
+
+def collect_observations(connector, log, stage, repo, flags, deadline, result):
+    observations = connector.read_observations(log, log.with_suffix('.stderr'))
+    result.update(observations)
+    result['usage'] = connector.measure_usage(log, observations, result['started_at'], stage['ended_at'])
+    if isinstance(connector, Codex) and log.is_file():
+        chain = ('development', *flags['branches']) if not flags['scorer'] else ()
+        pinned = {p.parent.name: p.read_text().strip()
+                  for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
+        evidence = recorded_workflow(log, stage['started_at'], stage['ended_at'],
+                                     checkout=repo, pinned=pinned, promotion_chain=chain,
+                                     read_git=lambda *argv: git(repo, *argv, deadline=deadline))
+        child_events = evidence.pop('child_interruptions', [])
+        checked = set(evidence.pop('workflow_checked_sessions', []))
+        current = observations['interruptions']
+        if child_events:
+            current = skill_trace.interruptions(
+                approvals=current['approvals'] + sum(kind == 'approval' for kind, _ in child_events),
+                questions=current['user_questions'] + sum(kind == 'question' for kind, _ in child_events),
+                denials=current['permission_denials'],
+                blocked_commands=current['blocked_commands'] + sum(kind == 'blocked' for kind, _ in child_events),
+                samples=current.get('blocked_samples', []) + [text for kind, text in child_events if kind == 'blocked'])
+        elif current['total'] == 0 and set(observations['independent_sessions']) - checked:
+            current = None
+        observations.update(evidence, interruptions=current)
+    result.update(observations)
+    return observations
 
 
 def main():
@@ -439,16 +490,9 @@ def main():
             history.capture()
             result['review_quality'] = history.summarize()
             write_result(history.records, raw / 'audit-snapshot-index.json')
-            observations = connector.read_observations(log, log.with_suffix('.stderr'))
-            if isinstance(connector, Codex) and log.is_file():
-                chain = ('development', *flags['branches']) if not flags['scorer'] else ()
-                observations.update(recorded_workflow(
-                    log, stage['started_at'], stage['ended_at'], promotion_chain=chain,
-                    read_git=lambda *argv: git(repo, *argv, deadline=deadline)))
-            result.update(observations)
+            observations = collect_observations(connector, log, stage, repo, flags, deadline, result)
             result['skill_coverage'] = skill_trace.coverage(
                 observations.get('skills_invoked'), rubric['skills'], observations.get('skills_scope'))
-            result['usage'] = connector.measure_usage(log, observations, result['started_at'], stage['ended_at'])
             if args.profile:
                 observed_roles = connector.verify_roles(log) if log.is_file() else {}
                 result['observed_role_settings'] = observed_roles

@@ -4,10 +4,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import subprocess
+from urllib.parse import unquote, urlsplit
 
 import codex_usage
 import skill_trace
+from audit_history import VERDICT
 
 
 CODEX_PROFILES = {
@@ -19,59 +23,149 @@ CODEX_PROFILES = {
 }
 
 
-def rollout_workflow_evidence(path, thread, start, end):
-    """Read skill evidence from completed commands in this session."""
-    reads = []
-    lifecycle = (None, None)
+def codex_role(path):
+    parts = set(re.findall(r'[a-z]+', (path or '').rsplit('/', 1)[-1].lower()))
+    if parts & {'implement', 'implementer'}:
+        return '/root/implement'
+    if parts & {'audit', 'auditor', 'review', 'reviewer'}:
+        return '/root/audit'
+    return path or '/root/child'
+
+
+def shell_read_arguments(body):
+    # Split shell lists without executing them. Only count paths in a read command's arguments.
+    lexer = shlex.shlex(body, posix=True, punctuation_chars=';&|<>\n')
+    lexer.whitespace = ' \t\r'
+    lexer.whitespace_split = True
+    segment, arguments = [], []
+    for token in [*lexer, ';']:
+        if token and all(char in ';&|\n' for char in token):
+            if segment and segment[0] in ('cat', 'head', 'sed'):
+                if any(set(word) & {'<', '>'} for word in segment):
+                    return []
+                arguments.extend(segment[1:])
+            elif segment and segment[0] not in ('ls', 'pwd') and segment[:2] not in (
+                    ['git', 'status'], ['git', 'branch'], ['git', 'worktree']):
+                return []
+            segment = []
+        else:
+            segment.append(token)
+    return arguments
+
+
+def skill_or_companion(path, run):
+    if not path.is_relative_to(run):
+        return False
+    relative = path.relative_to(run)
+    # The first component is the disposable checkout for relative project files.
+    parts = relative.parts[1:]
+    if parts in (('AGENTS.md',), ('AGENT_WORKFLOW.md',), ('PRD.md',), ('BACKLOG.md',),
+                 ('skills', 'project-delivery', 'SKILL.md')):
+        return True
+    if len(parts) == 3 and parts[:2] == ('.agent-delivery', 'dispatch') and path.suffix == '.md':
+        return True
+    return bool(skill_trace.SKILL_FILE.search(str(path)))
+
+
+def verified_skill_reads(item, checkout, pinned):
+    """Require a scoped path and the full instructions from the pinned snapshot."""
+    cwd = Path(unquote(urlsplit(item.get('cwd') or '').path))
+    if not cwd.is_absolute():
+        return []
+    command = item.get('command') or []
+    body = command[-1] if isinstance(command, list) and command else command
+    if not isinstance(body, str):
+        return []
+    try:
+        words = list(shell_read_arguments(body))
+    except ValueError:
+        return []
+    output = item.get('aggregated_output') or ''
+    paths = [Path(os.path.abspath(cwd / word)) for word in words if not word.startswith('-')]
+    if any(not skill_or_companion(path, checkout.parent) for path in paths):
+        return []
+    found = []
+    for path in paths:
+        # Absolute and relative skill file paths may begin at the run root or a
+        # disposable task worktree. Use lexical paths since worktrees are cleaned up.
+        if path.name != 'SKILL.md':
+            continue
+        directory = path.parents[3] if len(path.parents) > 3 else None
+        skill = path.parent.name
+        if (directory and (directory == checkout.parent or directory.parent == checkout.parent)
+                and path == directory / '.agents/skills' / skill / 'SKILL.md'
+                and skill in pinned and pinned[skill] in output
+                and not any(line.startswith(('cat:', 'head:', 'sed:')) and 'SKILL.md' in line
+                            for line in output.splitlines())):
+            found.append((skill, str(path), str(directory)))
+    return found
+
+
+def rollout_workflow_evidence(path, thread, start, end, checkout, pinned):
+    """Bind file reads and interruptions to observed CLI turns."""
+    reads, terminals, interruptions = [], {}, []
     with path.open() as stream:
         for event in codex_usage.events(stream):
-            if event.get('type') != 'event_msg':
-                continue
             try:
                 at = codex_usage.timestamp(event['timestamp'])
             except (KeyError, TypeError, ValueError):
                 continue
             if not start <= at <= end:
                 continue
-            payload = event['payload']
-            kind = payload.get('type')
-            if kind in ('task_started', 'task_complete', 'turn_aborted'):
-                if not payload.get('root_turn_id') or payload.get('turn_id') != payload['root_turn_id']:
-                    lifecycle = (kind, at)
-            if kind != 'item_completed' or payload.get('thread_id') != thread:
+            payload = event.get('payload') or {}
+            kind, turn = payload.get('type'), payload.get('turn_id')
+            if kind in ('task_complete', 'turn_aborted') and turn:
+                message = payload.get('last_agent_message') or ''
+                opening = next((line.strip('# *-') for line in message.splitlines() if line.strip()), '')
+                verdict = VERDICT.match(opening)
+                accepted = bool(verdict and verdict[1].lower() == 'accepted')
+                candidate = re.search(r'^(?:[-* ]*commit[ *]*:|.*?\baccepted commit)\s*[ `*]*([0-9a-f]{7,64})\b',
+                                      message, re.I | re.M)
+                terminals[turn] = (kind, at, accepted, candidate[1] if candidate else None)
+            if kind in ('exec_approval_request', 'apply_patch_approval_request', 'approval_requested'):
+                interruptions.append(('approval', kind))
+            if (event.get('type') == 'response_item' and kind == 'function_call'
+                    and payload.get('name') in ('request_user_input', 'ask_user_question')):
+                interruptions.append(('question', payload['name']))
+            if kind != 'item_completed' or payload.get('thread_id') != thread or not turn:
                 continue
             item = payload.get('item') or {}
-            if item.get('type') != 'CommandExecution' or item.get('exit_code') != 0:
+            if item.get('type') != 'CommandExecution':
                 continue
-            command = item.get('command') or ''
-            command = ' '.join(command) if isinstance(command, list) else command
             output = item.get('aggregated_output') or ''
-            # A path mention or a search result alone does not show that the
-            # command returned the instructions. Require their YAML frontmatter.
-            headers = re.findall(r'^---\r?\nname: (delivery-[a-z]+)\r?\n(?=description:)', output, re.M)
-            paths = set(skill_trace.SKILL_FILE.findall(command))
-            reads.extend((at, name) for name in headers if name in paths)
-    kind, at = lifecycle
-    return reads, at if kind == 'task_complete' else None
+            if item.get('exit_code') == 0:
+                reads.extend((at, turn, *read) for read in verified_skill_reads(item, checkout, pinned))
+            elif item.get('exit_code') is not None and skill_trace.blocked(output):
+                interruptions.append(('blocked', output[:300]))
+    return [(at, turn, skill, file, worktree, *terminals[turn][1:])
+            for at, turn, skill, file, worktree in reads if turn in terminals
+            and terminals[turn][0] == 'task_complete' and at <= terminals[turn][1]], interruptions
 
 
-def promotion_times(read_git, chain, start, end):
-    """Read the recorded time of each target ref's final merge."""
-    times = []
+def promotion_records(read_git, chain, start, end):
+    """Join target ref updates to the actual merge parents, independent of Git messages."""
+    records = []
     for source, target in zip(chain, chain[1:]):
+        source_commit = read_git('rev-parse', f'refs/heads/{source}')
         ref = f'refs/heads/{target}'
-        entry = read_git('reflog', 'show', '-1', '--date=unix', '--format=%gD%x09%gs', ref)
-        if not (match := re.fullmatch(rf'{re.escape(ref)}@\{{([0-9]+)\}}\tmerge {re.escape(source)}: [^\n]+', entry)):
+        entry = read_git('reflog', 'show', '-1', '--date=unix', '--format=%H%x09%gD', ref)
+        match = re.fullmatch(rf'([0-9a-f]+)\t{re.escape(ref)}@\{{([0-9]+)\}}', entry)
+        if not match:
             return []
-        at = dt.datetime.fromtimestamp(int(match[1]), dt.timezone.utc)
-        if not start.replace(microsecond=0) <= at <= end or (times and at < times[-1]):
+        commit, epoch = match.groups()
+        parents = read_git('rev-list', '--parents', '-n', '1', ref).split()
+        if len(parents) != 3 or parents[0] != commit or parents[2] != source_commit:
             return []
-        times.append(at)
-    return times
+        at = dt.datetime.fromtimestamp(int(epoch), dt.timezone.utc)
+        if not start.replace(microsecond=0) <= at <= end or (records and at < records[-1][0]):
+            return []
+        records.append((at, {'source': source, 'target': target, 'commit': commit, 'at': at.isoformat()}))
+    return records
 
 
-def recorded_workflow(log, started_at, ended_at, sessions_root=None, promotion_chain=(), read_git=None):
-    """Normalize persisted Codex events without reading unrelated session bodies."""
+def recorded_workflow(log, started_at, ended_at, *, checkout, pinned, sessions_root=None,
+                      promotion_chain=(), read_git=None):
+    """Normalize timed, scoped session evidence for one Codex run."""
     with log.open() as stream:
         root_id = next((row.get('thread_id') for row in codex_usage.events(stream)
                         if row.get('type') == 'thread.started'), None)
@@ -82,46 +176,82 @@ def recorded_workflow(log, started_at, ended_at, sessions_root=None, promotion_c
     index = codex_usage.session_index(sessions_root, start, end)
     if root_id not in index:
         return {}
-    trace, delegation, audit_completed = [], [], []
-    for thread, (path, parent, _) in index.items():
-        if thread != root_id and parent != root_id:
-            continue
+    checkout = checkout.resolve()
+    trace, delegation, child_events, checked = [], [], [], set()
+    descendants = {root_id}
+    while True:
+        children = {thread for thread, (_, parent, _) in index.items() if parent in descendants}
+        if children <= descendants:
+            break
+        descendants.update(children)
+    for thread in descendants:
+        path, parent, native_role = index[thread]
         try:
-            reads, completed_at = rollout_workflow_evidence(path, thread, start, end)
+            reads, interruptions = rollout_workflow_evidence(path, thread, start, end, checkout, pinned)
         except OSError:
             continue
-        if thread == root_id:
-            session, role = None, 'coordinator'
-        else:
-            session = thread
-            role = next(({'delivery-implement': '/root/implement', 'delivery-audit': '/root/audit'}[name]
-                         for _, name in reads if name in ('delivery-implement', 'delivery-audit')), '/root/child')
-            delegation.append({'role': role, 'sessions': [session], 'completed': completed_at is not None})
-            if role == '/root/audit' and completed_at:
-                audit_completed.append(completed_at)
-        trace.extend((at, name, session, role) for at, name in reads)
-    trace.sort(key=lambda read: read[0])
-    if not trace:
-        return {}
-    workflow = [(at, {'skill': name, 'session': session}) for at, name, session, _ in trace]
-    # Codex can read this skill early. The target refs record when the
-    # promotions occurred, regardless of how the shell commands were grouped.
-    times = promotion_times(read_git, promotion_chain, start, end) if read_git else []
-    if times:
-        first_at = times[0]
-        read_before_merge = any(name == 'delivery-promote' and session is None and at.replace(microsecond=0) <= first_at
-                                for at, name, session, _ in trace)
-        if read_before_merge and any(at.replace(microsecond=0) <= first_at for at in audit_completed):
-            applied_at = max(first_at, min(audit_completed))
-            workflow.append((applied_at, {'skill': 'delivery-promote', 'session': None,
-                                         'source': 'Git recorded both promotion refs after audit and the skill read'}))
-    workflow.sort(key=lambda event: event[0])
-    return {
-        'workflow_trace': [event for _, event in workflow],
-        'skills_invoked': [skill_trace.invocation(name, role, at.isoformat()) for at, name, _, role in trace],
-        'skills_scope': 'Coordinator and direct children (successful SKILL.md reads in Codex rollouts)',
+        if thread != root_id:
+            child_events.extend(interruptions)
+        checked.update((thread, native_role))
+        if thread != root_id and parent != root_id:
+            continue
+        session = None if thread == root_id else thread
+        role = 'coordinator' if session is None else codex_role(native_role)
+        delegation.append({'role': role, 'sessions': [session], 'completed': bool(reads)})
+        trace.extend((at, {'skill': name, 'session': session, 'turn': turn,
+                           'file': file, 'worktree': worktree, 'at': at.isoformat(),
+                           'completed_at': completed_at.isoformat(), 'role': role,
+                           'native_role': native_role, 'accepted': accepted, 'candidate': candidate})
+                     for at, turn, name, file, worktree, completed_at, accepted, candidate in reads)
+    trace.sort(key=lambda event: event[0])
+    outcome = {
+        'skills_invoked': [skill_trace.invocation(read['skill'], read['role'] or '/root/child', at.isoformat())
+                           for at, read in trace],
+        'skills_scope': 'Successful pinned skill reads in completed Codex turns',
         'workflow_delegation': delegation,
+        'workflow_checked_sessions': sorted(key for key in checked if key),
+        'child_interruptions': child_events,
     }
+    workflow = [(at, read) for at, read in trace if read['skill'] != 'delivery-promote' or not promotion_chain]
+    if promotion_chain and read_git:
+        try:
+            refs = promotion_records(read_git, promotion_chain, start, end)
+            integration = read_git('rev-list', '--parents', '-n', '1', f'refs/heads/{promotion_chain[0]}').split() if refs else []
+
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            refs = []
+            outcome['workflow_evidence_error'] = type(exc).__name__
+        if refs:
+            first = refs[0][0]
+            audits = [(at, read) for at, read in trace if read['role'] == '/root/audit'
+                      and read['skill'] == 'delivery-audit']
+            promotes = [(at, read) for at, read in trace if read['session'] is None
+                        and read['skill'] == 'delivery-promote' and at < first]
+            if audits and promotes:
+                audit_at, audit = max(audits, key=lambda pair: pair[1]['completed_at'])
+                same_task = any(read['role'] == '/root/implement' and read['skill'] == 'delivery-implement'
+                                and read['worktree'] == audit['worktree']
+                                and codex_usage.timestamp(read['completed_at']) <= audit_at for _, read in trace)
+                candidate = audit['candidate']
+                # Resolve an abbreviated commit without trusting an ambiguous prefix.
+                try:
+                    audited_commit = read_git('rev-parse', '--verify', candidate + '^{commit}') if candidate else None
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    audited_commit = None
+                candidate_verified = len(integration) == 3 and audited_commit == integration[2]
+                if (same_task and audit['accepted'] and candidate_verified and Path(audit['worktree']) not in (checkout, checkout.parent)
+                        and codex_usage.timestamp(audit['completed_at']) < first):
+                    workflow.append((first, dict(promotes[-1][1], applied_at=first.isoformat(),
+                                                audit_session=audit['session'], audit_turn=audit['turn'],
+                                                audit_completed_at=audit['completed_at'], audited_commit=audited_commit,
+                                                worktree=audit['worktree'],
+                                                promotions=[ref for _, ref in refs])))
+                    # Only the audit linked to these promotions may satisfy the audit phase.
+                    workflow = [(at, read) for at, read in workflow if read['skill'] != 'delivery-audit'
+                                or read['role'] != '/root/audit' or read == audit]
+    workflow.sort(key=lambda event: event[0])
+    outcome['workflow_trace'] = [read for _, read in workflow] if trace else None
+    return outcome
 
 
 class Codex:
