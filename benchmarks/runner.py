@@ -160,7 +160,7 @@ def project_skill_present(repo, read_git, branch):
     except subprocess.CalledProcessError:
         path = repo / 'skills/project-delivery/SKILL.md'
         text = path.read_text() if path.is_file() else ''
-    return 'AGENT_WORKFLOW.md' in text and bool(re.match(r'---\s*\nname:\s*project-delivery\b', text))
+    return 'AGENT_WORKFLOW.md' in text and skill_trace.frontmatter(text).get('name') == 'project-delivery'
 
 
 def score(repo, seed, rows, observations, rubric, raw, deadline):

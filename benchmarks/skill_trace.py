@@ -18,7 +18,32 @@ def from_commands(commands, at=None):
     return found
 
 
-BLOCKED = re.compile(r'operation not permitted|sandbox|denied by|not allowed|permission denied|read-only file system', re.I)
+BLOCKED = re.compile(
+    r'operation not permitted|read-only file system'
+    r'|sandbox[- ](?:violation|denied|deny)|blocked by (?:the )?sandbox|sandbox-exec|denied by (?:the )?(?:sandbox|policy)'
+    r'|(?:requires|needs) approval|approval (?:is )?required'
+    # An OS refusal of a write names the command that wrote; app output that says the same does not.
+    r'|^(?:ln|mkdir|cp|mv|touch|rm|install|tee|chmod): .*permission denied',
+    re.I | re.M)
+
+
+def frontmatter(text):
+    """Keys of a SKILL.md frontmatter block in any order. Tolerates a BOM, CRLF, blank lines, quotes and folded values."""
+    lines = (text or '').lstrip('\ufeff').replace('\r\n', '\n').strip('\n').split('\n')
+    if not lines or lines[0].strip() != '---':
+        return {}
+    keys, current = {}, None
+    for line in lines[1:]:
+        if line.strip() == '---':
+            break
+        match = re.match(r'([A-Za-z_-]+):\s*(.*)$', line)
+        if match and not line.startswith((' ', '\t')):
+            current = match.group(1).lower()
+            value = match.group(2).strip()
+            keys[current] = '' if value in ('>', '>-', '|', '|-') else value.strip('"\'')
+        elif current and line.strip():
+            keys[current] = (keys[current] + ' ' + line.strip()).strip()
+    return keys
 
 
 def blocked(text):
@@ -26,11 +51,14 @@ def blocked(text):
     return bool(BLOCKED.search(text or ''))
 
 
-def interruptions(approvals=0, questions=0, denials=0, blocked_commands=0):
+def interruptions(approvals=0, questions=0, denials=0, blocked_commands=0, samples=None):
     """Anything that stopped the agent's planned path: a person, a policy or the sandbox."""
-    return {'approvals': approvals, 'user_questions': questions, 'permission_denials': denials,
-            'blocked_commands': blocked_commands,
-            'total': approvals + questions + denials + blocked_commands}
+    record = {'approvals': approvals, 'user_questions': questions, 'permission_denials': denials,
+              'blocked_commands': blocked_commands,
+              'total': approvals + questions + denials + blocked_commands}
+    if samples:
+        record['blocked_samples'] = [str(sample)[:300] for sample in samples[:5]]
+    return record
 
 
 def friction(events):

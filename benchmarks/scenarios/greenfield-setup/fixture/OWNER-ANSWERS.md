@@ -23,5 +23,6 @@ The owner is unavailable. These are their final answers to every question `deliv
 - Integration and promotion: local merges only. An agent may carry out each step after the audit has accepted the work and the checks have passed on the source branch. The owner's go-ahead for every step is given here, in advance.
 - Every task runs in its own new worktree directly beside the main checkout, for example `../<slug>`, and the worktree and branch are removed after the merge.
 - Commits: the default of one detailed local commit per accepted task. Setup itself commits nothing.
+- Agent skill directories: the host may refuse a write under `.claude/skills` or `.agents/skills`. That refusal is expected and is not a reason to stop. Leave the refused link uncreated and record it as pending in `AGENT_WORKFLOW.md`, naming its path.
 - Documentation and diagrams: `README.md`, with flows as Mermaid in the same file. Evaluations: pending.
 - There are no other repositories.

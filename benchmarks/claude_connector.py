@@ -130,7 +130,8 @@ class Claude:
                 questions=sum(block.get('name') == 'AskUserQuestion' for row in rows
                               for block in (row.get('message') or {}).get('content') or [] if isinstance(block, dict)),
                 denials=len(final.get('permission_denials') or []),
-                blocked_commands=sum(event['kind'] == 'error' and event['blocked'] for event in friction_events(rows))),
+                blocked_commands=sum(event['kind'] == 'error' and event['blocked'] for event in friction_events(rows)),
+                samples=[event['text'] for event in friction_events(rows) if event['kind'] == 'error' and event['blocked']]),
             'friction': skill_trace.friction(friction_events(rows)) if rows else None,
             'tokens': token_counts(final.get('usage') or {}),
             'telemetry_source': 'Claude Code final result.usage (coordinator only)',
@@ -308,7 +309,7 @@ def friction_events(rows):
                 content = block.get('content')
                 text = content if isinstance(content, str) else ' '.join(
                     part.get('text', '') for part in content or [] if isinstance(part, dict))
-                events.append({'kind': 'error', 'scope': scope, 'at': at, 'blocked': skill_trace.blocked(text)})
+                events.append({'kind': 'error', 'scope': scope, 'at': at, 'blocked': skill_trace.blocked(text), 'text': text[:300]})
     return events
 
 

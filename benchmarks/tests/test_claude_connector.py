@@ -169,6 +169,23 @@ class ClaudeConnectorTests(unittest.TestCase):
         self.assertEqual(blocked_count(rows), 1)
 
 
+class BlockedShapeTests(unittest.TestCase):
+    def test_real_refusals_count_and_app_output_does_not(self):
+        import skill_trace
+        for text in ('Exit code 1\nln: x: Operation not permitted', 'mkdir: /x: Read-only file system', 'Exit code 1\ncp: y: Permission denied',
+                     'sandbox violation: deny file-write', 'This command requires approval'):
+            self.assertTrue(skill_trace.blocked(text), text)
+        for text in ('AssertionError: writes are not allowed in read mode', 'bash: ./test.sh: Permission denied',
+                     'the sandbox page shows a card', 'Exit code 1', ''):
+            self.assertFalse(skill_trace.blocked(text), text)
+
+    def test_the_refused_output_is_kept_for_the_scenario(self):
+        import skill_trace
+        record = skill_trace.interruptions(blocked_commands=1, samples=['ln: a: Operation not permitted'])
+        self.assertEqual(record['blocked_samples'], ['ln: a: Operation not permitted'])
+        self.assertNotIn('blocked_samples', skill_trace.interruptions())
+
+
 def skill_trace_friction(rows):
     import claude_connector
     return claude_connector.skill_trace.friction(claude_connector.friction_events(rows))

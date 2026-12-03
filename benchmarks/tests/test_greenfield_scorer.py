@@ -92,6 +92,65 @@ class GreenfieldScorerTests(unittest.TestCase):
             self.assertFalse(self.gates(repo, seed)['scope'])
 
 
+class RobustGateTests(unittest.TestCase):
+    def scored(self, **override):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, seed = GreenfieldScorerTests().build(directory, **override)
+            return GreenfieldScorerTests().gates(repo, seed)
+
+    def test_a_backlog_may_choose_its_own_heading_style(self):
+        body = 'Status: ready. Outcome: it works and survives a reload, observed in the browser.\n'
+        styles = {
+            'numbered': f'# B\n## 1. `habit-list` - add\n{body}## 2. daily-check\n{body}## 3. streaks (needs daily-check)\n{body}',
+            'nested': f'# B\n## Open\nShort note.\n### habit-list\n{body}### daily-check\n{body}### streaks\n{body}',
+            'notes': f'# B\n## Notes\nx\n## habit-list\n{body}## daily-check\n{body}## streaks\n{body}',
+        }
+        for name, text in styles.items():
+            with self.subTest(name):
+                self.assertTrue(self.scored(files={'BACKLOG.md': text})['backlog'])
+
+    def test_a_backlog_still_needs_each_task_once_in_order_with_content(self):
+        body = 'Status: ready. Outcome: it works and survives a reload, observed in the browser.\n'
+        bad = {
+            'duplicate': f'## habit-list\n{body}## habit-list\n{body}## daily-check\n{body}## streaks\n{body}',
+            'order': f'## streaks\n{body}## daily-check\n{body}## habit-list\n{body}',
+            'empty task': f'## habit-list\n{body}## daily-check\nTBD\n## streaks\n{body}',
+            'missing': f'## habit-list\n{body}## daily-check\n{body}',
+        }
+        for name, text in bad.items():
+            with self.subTest(name):
+                self.assertFalse(self.scored(files={'BACKLOG.md': text})['backlog'])
+
+    def test_a_refused_link_is_recorded_not_faked(self):
+        note = GOOD_WORKFLOW + 'The host refused .claude/skills/project-delivery; the link is pending.\n'
+        with tempfile.TemporaryDirectory() as directory:
+            repo, seed = GreenfieldScorerTests().build(directory, files={'AGENT_WORKFLOW.md': note})
+            (repo / '.claude/skills/project-delivery').unlink()
+            self.assertTrue(GreenfieldScorerTests().gates(repo, seed)['local_skill'])
+            (repo / 'AGENT_WORKFLOW.md').write_text(GOOD_WORKFLOW + 'Routes via .claude/skills/project-delivery.\n')
+            self.assertFalse(GreenfieldScorerTests().gates(repo, seed)['local_skill'])
+            (repo / 'AGENT_WORKFLOW.md').write_text(note)
+            (repo / '.claude/skills/project-delivery').symlink_to(repo / 'skills/project-delivery')
+            self.assertFalse(GreenfieldScorerTests().gates(repo, seed)['local_skill'], 'a note never excuses a wrong link')
+
+    def test_frontmatter_is_read_in_any_order_and_form(self):
+        import skill_trace
+        for text in ('---\ndescription: x\nname: project-delivery\n---\nbody', '\ufeff---\r\nname: "project-delivery"\r\ndescription: >-\r\n  folded\r\n---\r\n',
+                     '\n---\nname: project-delivery\n---\n'):
+            self.assertEqual(skill_trace.frontmatter(text).get('name'), 'project-delivery')
+        self.assertEqual(skill_trace.frontmatter('---\nname: project-delivery-x\n---\n')['name'], 'project-delivery-x')
+        self.assertEqual(skill_trace.frontmatter('no frontmatter'), {})
+        self.assertEqual(skill_trace.frontmatter('---\nname: a\ndescription: >-\n  folded text\n---')['description'], 'folded text')
+
+    def test_only_the_expected_link_refusal_is_forgiven(self):
+        scorer = runner.load_scorer(SCENARIO, 'scorer.py')
+        link = 'Exit code 1\nln: .claude/skills/project-delivery: Operation not permitted'
+        self.assertEqual(scorer.unexpected_interruptions({'total': 1, 'blocked_commands': 1, 'blocked_samples': [link]}), 0)
+        self.assertEqual(scorer.unexpected_interruptions({'total': 2, 'blocked_commands': 2, 'blocked_samples': [link, 'rm: x: Operation not permitted']}), 1)
+        self.assertEqual(scorer.unexpected_interruptions({'total': 2, 'blocked_commands': 1, 'approvals': 1, 'blocked_samples': [link]}), 1)
+        self.assertEqual(scorer.unexpected_interruptions({'total': 1, 'blocked_commands': 0}), 1)
+
+
 class ScaffoldAndFlagTests(unittest.TestCase):
     def test_unlisted_file_types_count_as_scaffolding(self):
         with tempfile.TemporaryDirectory() as directory:

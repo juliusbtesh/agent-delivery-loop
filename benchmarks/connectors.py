@@ -222,7 +222,10 @@ class Codex:
             'interruptions': skill_trace.interruptions(
                 approvals=int(approval),
                 blocked_commands=sum(skill_trace.blocked(item.get('aggregated_output')) for item in items
-                                     if item.get('type') == 'command_execution' and item.get('exit_code') not in (0, None))),
+                                     if item.get('type') == 'command_execution' and item.get('exit_code') not in (0, None)),
+                samples=[item.get('aggregated_output') for item in items
+                         if item.get('type') == 'command_execution' and item.get('exit_code') not in (0, None)
+                         and skill_trace.blocked(item.get('aggregated_output'))]),
             'friction': skill_trace.friction(Codex.friction_events(items)) if items else None,
         }
 

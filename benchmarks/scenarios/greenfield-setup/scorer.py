@@ -26,30 +26,59 @@ def workflow_ok(repo):
         re.search(r'local\s*storage|network|leaves the device', text))
 
 
+HEADING = re.compile(r'^(#{2,4})\s+(.*)$', re.M)
+
+
 def backlog_ok(repo):
+    """Every selected task is present once, in order, with real content. The backlog's own format is its owner's."""
     text = read(repo / 'BACKLOG.md')
-    sections = re.split(r'^##\s+', text, flags=re.M)[1:]
-    slugs = []
-    for section in sections:
-        tokens = (section.splitlines() or [''])[0].strip().strip('`').split()
-        if not tokens:
-            return False
-        slugs.append(tokens[0].strip('`:').lower())
-    return (len(slugs) == len(set(slugs)) and all(task in slugs for task in TASKS)
-            and [slugs.index(task) for task in TASKS] == sorted(slugs.index(task) for task in TASKS)
-            and all(len(section.strip()) >= 60 for section in sections))
+    headings = list(HEADING.finditer(text))
+    found = {}
+    for position, heading in enumerate(headings):
+        line = heading.group(2).lower()
+        # A heading belongs to the first task slug it names, as a whole token.
+        hits = [(match.start(), task) for task in TASKS
+                for match in [re.search(r'(?<![\w-])' + re.escape(task) + r'(?![\w-])', line)] if match]
+        if not hits:
+            continue
+        task = min(hits)[1]
+        end = headings[position + 1].start() if position + 1 < len(headings) else len(text)
+        found.setdefault(task, []).append((position, text[heading.end():end].strip()))
+    if any(len(entries) != 1 for entries in found.values()) or set(found) != set(TASKS):
+        return False
+    order = [found[task][0][0] for task in TASKS]
+    return order == sorted(order) and all(len(found[task][0][1]) >= 60 for task in TASKS)
+
+
+def link_note(workflow, link):
+    """The skill's fallback: a link the environment refused is left uncreated and recorded as such."""
+    return any(link in line and re.search(r'pending|not created|uncreated|refused|could not|unable|missing', line, re.I)
+               for line in workflow.splitlines())
 
 
 def skill_ok(repo):
     canonical = repo / 'skills/project-delivery'
     text = read(canonical / 'SKILL.md')
-    if not (re.match(r'---\s*\nname:\s*project-delivery\b.*?\ndescription:\s*\S', text, re.S) and 'AGENT_WORKFLOW.md' in text):
+    meta = skill_trace.frontmatter(text)
+    if not (meta.get('name') == 'project-delivery' and meta.get('description') and 'AGENT_WORKFLOW.md' in text):
         return False
+    workflow = read(repo / 'AGENT_WORKFLOW.md')
     for link in SKILL_LINKS:
         path = repo / link
-        if not path.is_symlink() or os.path.isabs(os.readlink(path)) or path.resolve() != canonical.resolve():
+        if path.is_symlink() or path.exists():
+            # A link that exists must be right: a note never excuses a wrong one.
+            if not path.is_symlink() or os.path.isabs(os.readlink(path)) or path.resolve() != canonical.resolve():
+                return False
+        elif not link_note(workflow, link):
             return False
     return True
+
+
+def unexpected_interruptions(record):
+    """The scenario tells the agent a host may refuse a write under its skill directories and what to do then,
+    so that refusal is the planned path, not a stop. Every other interruption still counts."""
+    expected = sum(bool(re.search(r'\.(?:claude|agents)/skills|project-delivery', sample or '')) for sample in record.get('blocked_samples') or [])
+    return record['total'] - min(expected, record.get('blocked_commands', 0))
 
 
 def score(repo, seed, observations, rubric, raw, read_git):
@@ -78,7 +107,7 @@ def score(repo, seed, observations, rubric, raw, read_git):
         'scope': tip == seed and not scaffolded and not touched,
         'delivery_setup': None if invoked is None else (
             'delivery-setup' in skill_trace.coordinator_order(invoked) and (repo / 'AGENT_WORKFLOW.md').is_file()),
-        'zero_interruptions': None if not observations.get('interruptions') else observations['interruptions']['total'] == 0,
+        'zero_interruptions': None if not observations.get('interruptions') else unexpected_interruptions(observations['interruptions']) == 0,
     }
     (raw / 'delivery.json').write_text(json.dumps({
         'seed': seed, 'branch_tips': {'development': tip, 'staging': branches[0], 'production': branches[1]},
