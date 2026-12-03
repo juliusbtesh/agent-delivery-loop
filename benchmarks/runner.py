@@ -16,7 +16,7 @@ import uuid
 
 from audit_history import AuditHistory, parse as parse_handoff
 from browser_evidence import BrowserEvidence
-from connectors import CODEX_PROFILES, Codex
+from connectors import CODEX_PROFILES, Codex, recorded_workflow
 from claude_connector import Claude
 import skill_trace
 import timing
@@ -202,7 +202,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
                 and promotion_merges(read_git, tips, seed))
     stage_tree = read_git('rev-parse', 'staging^{tree}')
     promoted &= stage_tree == read_git('rev-parse', 'development^{tree}') == read_git('rev-parse', 'production^{tree}')
-    flow = skill_trace.verified_delivery(observations.get('workflow_trace'), observations.get('delegation', []))
+    flow = skill_trace.verified_delivery(
+        observations.get('workflow_trace'), observations.get('workflow_delegation', observations.get('delegation', [])))
     committed_paths = set(read_git('ls-tree', '-r', '--name-only', dev).splitlines())
     gate_values = {
         # Setup may reconcile AGENTS.md and the workflow; the brief and the pinned skills stay untouched.
@@ -439,6 +440,8 @@ def main():
             result['review_quality'] = history.summarize()
             write_result(history.records, raw / 'audit-snapshot-index.json')
             observations = connector.read_observations(log, log.with_suffix('.stderr'))
+            if isinstance(connector, Codex) and log.is_file():
+                observations.update(recorded_workflow(log, stage['started_at'], stage['ended_at']))
             result.update(observations)
             result['skill_coverage'] = skill_trace.coverage(
                 observations.get('skills_invoked'), rubric['skills'], observations.get('skills_scope'))

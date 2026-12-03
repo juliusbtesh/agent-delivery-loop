@@ -19,6 +19,80 @@ CODEX_PROFILES = {
 }
 
 
+def rollout_skill_reads(path, thread, start, end):
+    """Read completed command evidence from the session that ran the command."""
+    reads = []
+    lifecycle = None
+    with path.open() as stream:
+        for event in codex_usage.events(stream):
+            if event.get('type') != 'event_msg':
+                continue
+            try:
+                at = codex_usage.timestamp(event['timestamp'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not start <= at <= end:
+                continue
+            payload = event['payload']
+            kind = payload.get('type')
+            if kind in ('task_started', 'task_complete', 'turn_aborted'):
+                if not payload.get('root_turn_id') or payload.get('turn_id') != payload['root_turn_id']:
+                    lifecycle = kind
+            if kind != 'item_completed' or payload.get('thread_id') != thread:
+                continue
+            item = payload.get('item') or {}
+            if item.get('type') != 'CommandExecution' or item.get('exit_code') != 0:
+                continue
+            command = item.get('command') or ''
+            command = ' '.join(command) if isinstance(command, list) else command
+            output = item.get('aggregated_output') or ''
+            # A path mention or a search result alone does not show that the
+            # command returned the instructions. Require their YAML frontmatter.
+            headers = re.findall(r'^---\r?\nname: (delivery-[a-z]+)\r?\n(?=description:)', output, re.M)
+            paths = set(skill_trace.SKILL_FILE.findall(command))
+            reads.extend((at, name) for name in headers if name in paths)
+    return reads, lifecycle == 'task_complete'
+
+
+def recorded_workflow(log, started_at, ended_at, sessions_root=None):
+    """Normalize persisted Codex events without reading unrelated session bodies."""
+    with log.open() as stream:
+        root_id = next((row.get('thread_id') for row in codex_usage.events(stream)
+                        if row.get('type') == 'thread.started'), None)
+    if not isinstance(root_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', root_id):
+        return {}
+    start, end = map(codex_usage.timestamp, (started_at, ended_at))
+    sessions_root = sessions_root or Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')) / 'sessions'
+    index = codex_usage.session_index(sessions_root, start, end)
+    if root_id not in index:
+        return {}
+    trace, delegation = [], []
+    for thread, (path, parent, _) in index.items():
+        if thread != root_id and parent != root_id:
+            continue
+        try:
+            reads, completed = rollout_skill_reads(path, thread, start, end)
+        except OSError:
+            continue
+        if thread == root_id:
+            session, role = None, 'coordinator'
+        else:
+            session = thread
+            role = next(({'delivery-implement': '/root/implement', 'delivery-audit': '/root/audit'}[name]
+                         for _, name in reads if name in ('delivery-implement', 'delivery-audit')), '/root/child')
+            delegation.append({'role': role, 'sessions': [session], 'completed': completed})
+        trace.extend((at, name, session, role) for at, name in reads)
+    trace.sort(key=lambda read: read[0])
+    if not trace:
+        return {}
+    return {
+        'workflow_trace': [{'skill': name, 'session': session} for _, name, session, _ in trace],
+        'skills_invoked': [skill_trace.invocation(name, role, at.isoformat()) for at, name, _, role in trace],
+        'skills_scope': 'Coordinator and direct children (successful SKILL.md reads in Codex rollouts)',
+        'workflow_delegation': delegation,
+    }
+
+
 class Codex:
     provider = 'openai'
     product = 'codex-cli'

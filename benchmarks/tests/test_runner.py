@@ -10,8 +10,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runner as r
-from connectors import Codex
+from connectors import Codex, recorded_workflow
 import codex_usage
+from skill_trace import verified_delivery
 import timing
 from browser_evidence import BrowserEvidence
 from audit_history import AuditHistory
@@ -41,6 +42,49 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(r.promotion_merges(read_git, dict(tips, staging='dev', production='dev'), 'seed'))
         graph['prod'] = 'prod seed dev'
         self.assertFalse(r.promotion_merges(read_git, tips, 'seed'))
+
+    def test_codex_workflow_requires_successful_reads_in_completed_direct_children(self):
+        root, maker, auditor, outsider = [f'{i:036d}' for i in range(4)]
+        base = dt.datetime.now(dt.timezone.utc).astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+
+        def at(second):
+            return (base + dt.timedelta(seconds=second)).isoformat()
+
+        def event(thread, second, name, exit_code=0):
+            return {'type': 'event_msg', 'timestamp': at(second), 'payload': {
+                'type': 'item_completed', 'thread_id': thread, 'item': {
+                    'type': 'CommandExecution', 'command': ['cat', f'.agents/skills/{name}/SKILL.md'],
+                    'exit_code': exit_code, 'aggregated_output': f'---\nname: {name}\ndescription: Skill\n---\n',
+                },
+            }}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions = Path(tmp)
+            day = sessions / base.strftime('%Y/%m/%d')
+            day.mkdir(parents=True)
+            log = sessions / 'stdout.jsonl'
+            log.write_text(json.dumps({'type': 'thread.started', 'thread_id': root}) + '\n')
+
+            def save(thread, parent, reads, terminal='task_complete'):
+                meta = {'id': thread, 'source': {'subagent': {'thread_spawn': {'parent_thread_id': parent}}}}
+                rows = [{'type': 'session_meta', 'timestamp': at(0), 'payload': meta}, *reads,
+                        {'type': 'event_msg', 'timestamp': at(9), 'payload': {'type': terminal}}]
+                (day / f'rollout-{thread}.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+            def gates():
+                result = recorded_workflow(log, at(0), at(10), sessions)
+                return verified_delivery(result.get('workflow_trace'), result.get('workflow_delegation', []))
+
+            save(root, None, [event(root, 1, 'delivery-loop'), event(root, 2, 'delivery-backlog'),
+                              event(root, 8, 'delivery-promote')])
+            save(maker, root, [event(maker, 3, 'delivery-implement')])
+            save(outsider, maker, [event(outsider, 5, 'delivery-audit')])
+            save(auditor, root, [event(auditor, 6, 'delivery-audit', exit_code=1)])
+            self.assertFalse(gates())
+            save(auditor, root, [event(auditor, 6, 'delivery-audit')], terminal='turn_aborted')
+            self.assertFalse(gates())
+            save(auditor, root, [event(auditor, 6, 'delivery-audit')])
+            self.assertTrue(gates())
 
     def test_shared_deadline_and_timeout_report(self):
         with tempfile.TemporaryDirectory() as tmp:
