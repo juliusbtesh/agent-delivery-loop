@@ -11,6 +11,8 @@ python3 benchmarks/runner.py preflight --product claude
 python3 benchmarks/runner.py run --product claude
 python3 benchmarks/runner.py run --product claude --repeat 3
 python3 benchmarks/runner.py run --product claude --scenario greenfield-setup
+python3 benchmarks/runner.py preflight --product antigravity
+python3 benchmarks/runner.py run --product antigravity
 ```
 
 - **Rehearse** uses separate scripted implementation and audit processes, actual Git worktrees and merges, and actual browser measurements. It tests the scorer against the known broken seed and the known good result. This is verification of the wrapper, not a result for an AI product.

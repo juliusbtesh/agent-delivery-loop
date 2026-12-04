@@ -14,6 +14,7 @@ import tempfile
 import time
 import uuid
 
+from antigravity_connector import Antigravity
 from audit_history import AuditHistory, parse as parse_handoff
 from browser_evidence import BrowserEvidence
 from connectors import CODEX_PROFILES, Codex, recorded_workflow
@@ -338,6 +339,13 @@ def collect_observations(connector, log, stage, repo, flags, deadline, result):
         elif current['total'] == 0 and set(observations['independent_sessions']) - checked:
             current = None
         observations.update(evidence, interruptions=current)
+    if isinstance(connector, Antigravity):
+        chain = ('development', *flags['branches']) if not flags['scorer'] else ()
+        pinned = {p.parent.name: p.read_text().strip() for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
+        actual = connector.workflow(log, repo, pinned, chain, stage['started_at'], stage['ended_at'],
+                                    lambda *argv: git(repo, *argv, deadline=deadline), observations)
+        result['usage'] = actual.pop('usage', None)
+        observations.update(actual)
     result.update(observations)
     return observations
 
@@ -347,7 +355,7 @@ def main():
     parser.add_argument('mode', choices=('rehearse', 'preflight', 'run'))
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir() if p.is_dir()),
                         default='responsive-checklist')
-    parser.add_argument('--product', choices=('codex', 'claude'), default='codex')
+    parser.add_argument('--product', choices=('codex', 'claude', 'antigravity'), default='codex')
     parser.add_argument('--profile', choices=sorted(CODEX_PROFILES))
     parser.add_argument('--model')
     parser.add_argument('--reasoning')
@@ -378,14 +386,16 @@ def main():
         parser.error('--wall-clock-seconds must be positive')
     if args.profile and (args.product != 'codex' or args.model or args.reasoning or args.mode == 'rehearse'):
         parser.error('--profile is for Codex preflight/run and supplies its own model and reasoning')
-    if args.product == 'claude' and args.reasoning and args.reasoning not in ('low', 'medium', 'high', 'xhigh', 'max'):
-        parser.error('Claude effort must be low, medium, high, xhigh, or max')
+    if args.product in ('claude', 'antigravity') and args.reasoning and args.reasoning not in ('low', 'medium', 'high', 'xhigh', 'max'):
+        parser.error('Effort must be low, medium, high, xhigh, or max')
     from rehearsal import Rehearsal
 
     if args.mode == 'rehearse':
         connector = Rehearsal()
     elif args.product == 'claude':
         connector = Claude(args.model, args.reasoning)
+    elif args.product == 'antigravity':
+        connector = Antigravity(args.model, args.reasoning)
     else:
         connector = Codex(args.model or 'gpt-6.1-sol', args.reasoning or 'low', args.profile)
     run_id = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
@@ -416,7 +426,7 @@ def main():
                       adl_revision=git(ROOT.parent, 'rev-parse', 'HEAD'),
                       adl_dirty=bool(git(ROOT.parent, 'status', '--porcelain')),
                       wrapper_sha256={p.name: digest(p) for p in
-                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py']})
+                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py']})
         if git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
             raise RuntimeError('The skill snapshot has local changes; pin a clean revision')
         run_dir = Path(tempfile.mkdtemp(prefix='adl-bench-')).resolve()
@@ -428,7 +438,7 @@ def main():
         (run_dir / 'BENCHMARK.md').write_text(routing)
         result['routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
         instructions = getattr(connector, 'instructions_filename', 'AGENTS.md')
-        launch_cwd = repo if isinstance(connector, Claude) and not flags['scorer'] else run_dir
+        launch_cwd = repo if isinstance(connector, (Claude, Antigravity)) and not flags['scorer'] else run_dir
         if launch_cwd == run_dir:
             (run_dir / instructions).write_text(
                 'Read BENCHMARK.md in this directory and follow it.\n' if flags['scorer'] else routing)
@@ -467,9 +477,10 @@ def main():
             run_check(access, 'Browser walkthrough is unavailable under the agent permissions')
         if hasattr(connector, 'account_command'):
             account_log = raw / 'account.json'
-            access = bounded_stage(connector.account_command(), run_dir, time.monotonic() + 10, account_log)
+            account_timeout = 35 if isinstance(connector, Antigravity) else 10
+            access = bounded_stage(connector.account_command(), run_dir, time.monotonic() + account_timeout, account_log)
             add_stage(result, 'subscription_login', access)
-            run_check(access, 'Claude subscription sign-in unavailable; run claude auth login')
+            run_check(access, 'Product sign-in or requested model unavailable; see the account log')
         if hasattr(connector, 'context_command'):
             # Prove the host loaded the skills and agents the routing names; the probe stops at the init event.
             context = bounded_stage(connector.context_command(repo, run_dir), launch_cwd, time.monotonic() + 40, raw / 'context.json')
