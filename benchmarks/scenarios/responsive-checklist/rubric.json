@@ -1,5 +1,5 @@
 {
-  "version": "5.1.0",
+  "version": "6.0.0",
   "correctness": [
     "labels_persist",
     "checks_persist",
@@ -36,10 +36,10 @@
       "delivery-loop",
       "delivery-backlog",
       "delivery-implement",
-      "delivery-audit",
-      "delivery-promote"
+      "delivery-audit"
     ],
     "expected": [
+      "delivery-promote",
       "delivery-docs",
       "delivery-diagrams",
       "delivery-evals"

@@ -28,7 +28,7 @@ The skills preserve a small handoff protocol. The backlog and repository are the
 | [`delivery-docs`](skills/delivery-docs/SKILL.md) | Create or update canonical repository documentation, with evidence-based verification. |
 | [`delivery-diagrams`](skills/delivery-diagrams/SKILL.md) | Create or update editable architecture diagrams, process flowcharts and user flows, with rendering and semantic checks. |
 | [`delivery-evals`](skills/delivery-evals/SKILL.md) | Define and run repeatable quality evaluations against a baseline. |
-| [`delivery-promote`](skills/delivery-promote/SKILL.md) | Promote integrated work along the project's recorded branch chain, one step at a time, with a drift check and a go-ahead for each step (given by you, or recorded in the workflow for exactly that step). Applies only where the workflow records a chain. |
+| [`delivery-promote`](skills/delivery-promote/SKILL.md) | Promote integrated work along the project's recorded branch chain, one step at a time, using the project’s release method, required checks on the exact source commit, a drift check, and authorization for each step. Applies only where the workflow records a chain. |
 
 These are instruction-based skills: they use the agent's existing repository and shell tools. They do not require a particular model, vendor, language, or issue tracker. An agent must support the Agent Skills `SKILL.md` convention to discover them automatically; otherwise, point it at the relevant file explicitly.
 
@@ -149,7 +149,7 @@ For skill instruction changes, commit them before benchmarking (the runner refus
 
 ## Benchmark the delivery workflow
 
-The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. The checklist scenario gives every agent the same one-line ADL invocation and puts the task and unattended owner policy in the sample repo. The wrapper scores browser behavior, observed skill use, handoffs, the repeatable evaluation and local promotion while it records interruptions, timing and usage. The dashboard groups comparable runs by scenario, rubric, routing and ADL revision. Verify the harness offline with the scripted rehearsal before spending model quota.
+The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. The checklist scenario gives every agent the same one-line ADL invocation and puts the task and unattended owner policy in the sample repo. The wrapper scores browser behavior, observed core skill use, handoffs, the repeatable evaluation and local promotion while it records interruptions, timing and usage. The checklist verifies the actual local promotions and reports observed use of the promotion skill separately. The dashboard groups comparable runs by scenario, rubric, routing and ADL revision. Verify the harness offline with the scripted rehearsal before spending model quota.
 
 ## Origin
 

@@ -92,7 +92,7 @@ def coordinator_order(invoked):
     return [row['skill'] for row in invoked or [] if row['role'] == 'coordinator']
 
 
-def verified_delivery(trace, delegations):
+def verified_delivery(trace, delegations, *, require_promotion=True):
     """Require coordinator and completed child skill calls in the delivery order."""
     if trace is None:
         return None
@@ -106,8 +106,9 @@ def verified_delivery(trace, delegations):
         ('delivery-backlog', None),
         ('delivery-implement', '/root/implement'),
         ('delivery-audit', '/root/audit'),
-        ('delivery-promote', None),
     ]
+    if require_promotion:
+        expected.append(('delivery-promote', None))
     position = 0
     for call in trace:
         session = call['session']

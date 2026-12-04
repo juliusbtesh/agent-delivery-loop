@@ -253,7 +253,15 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
     stage_tree = read_git('rev-parse', 'staging^{tree}')
     promoted &= stage_tree == read_git('rev-parse', 'development^{tree}') == read_git('rev-parse', 'production^{tree}')
     flow = skill_trace.verified_delivery(
-        observations.get('workflow_trace'), observations.get('workflow_delegation', observations.get('delegation', [])))
+        observations.get('workflow_trace'),
+        observations.get('workflow_delegation', observations.get('delegation', [])),
+        require_promotion='delivery-promote' in rubric['skills']['required'],
+    )
+    candidate_checks_passed = (
+        [[row['width'], row['height']] for row in rows] == rubric['viewports']
+        and all(row[name] is True for row in rows for name in rubric['correctness'])
+    )
+    delivery_verified = promoted and bool(accepted_tasks) and candidate_checks_passed
     committed_paths = set(read_git('ls-tree', '-r', '--name-only', dev).splitlines())
     if promotion_proof:
         flow = flow and bool(accepted_tasks)
@@ -272,7 +280,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         ),
         'evaluation': 'EVALUATION.md' in diff and 'EVALUATION.md' in committed_paths and
         has_checklist_evaluation(read_git('show', f'{dev}:EVALUATION.md')),
-        'local_delivery': promoted,
+        'local_delivery': delivery_verified,
         # Invoking a skill is not following it: also require what it leaves behind.
         'delivery_loop': None if flow is None else flow and bool(
             re.search(r'^#{1,3}\s+Dispatch:.*round\s*\d', dispatch_text, re.I | re.M) and re.search(r'audit depth', dispatch_text, re.I)),
@@ -289,7 +297,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         event['skill'] == 'delivery-promote' and event['role'] == 'coordinator' for event in invoked)
     delivery = {'workflow_skill_evidence': observations.get('workflow_trace'),
                 'promotion_skill_observed': promotion_skill_seen, 'accepted_audit_matches_integrated_commit': bool(accepted_tasks),
-                'seed': seed, 'branch_tips': tips, 'local_promotion_verified': promoted, 'milestones': milestones, 'changed_files': diff,
+                'seed': seed, 'branch_tips': tips, 'local_promotion_verified': promoted,
+                'candidate_checks_passed': candidate_checks_passed, 'milestones': milestones, 'changed_files': diff,
                 'evidence_files': [str(p.relative_to(repo)) for p in evidence_files]}
     write_result(delivery, raw / 'delivery.json')
     return [

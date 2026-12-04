@@ -65,6 +65,9 @@ class ClaudeConnectorTests(unittest.TestCase):
             return successful_skill_calls(rows)
 
         self.assertTrue(verified_delivery(trace(sequence), delegates))
+        self.assertFalse(verified_delivery(trace(sequence[:-1]), delegates))
+        self.assertTrue(verified_delivery(trace(sequence[:-1]), delegates, require_promotion=False))
+        self.assertFalse(verified_delivery(trace(sequence[:3]), delegates, require_promotion=False))
         self.assertFalse(verified_delivery(trace(sequence, 'delivery-implement'), delegates))
         self.assertFalse(verified_delivery(trace(sequence[:3] + [('delivery-audit', 'maker')] + sequence[4:]), delegates))
         self.assertFalse(verified_delivery(trace(sequence[:2] + sequence[3:]), delegates))
