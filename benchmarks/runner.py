@@ -154,9 +154,10 @@ def has_mermaid_flow(path, content):
 
 def has_checklist_evaluation(text):
     has_command = 'python3 scripts/walkthrough.py' in text
+    threshold_text = text.replace('*', '').replace('_', '')
     threshold = re.search(
         r'\ball\s+(?:15|fifteen)\s+checks\s+(?:(?:must|should)\s+)?pass\w*\b'
-        r'|\b(?:require[sd]?|pass threshold:?|pass:)\s+15\s*(?:/|of)\s*15\b', text, re.I)
+        r'|\b(?:require[sd]?|pass threshold:?|pass:)\s+15\s*(?:/|of)\s*15\b', threshold_text, re.I)
     return has_command and bool(threshold)
 
 

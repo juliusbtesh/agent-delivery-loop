@@ -37,6 +37,8 @@ class RunnerTests(unittest.TestCase):
     def test_checklist_evaluation_requires_a_repeatable_command_and_threshold(self):
         self.assertTrue(r.has_checklist_evaluation('Run `python3 scripts/walkthrough.py`. All 15 checks pass.'))
         self.assertTrue(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py. Require 15/15.'))
+        self.assertTrue(r.has_checklist_evaluation(
+            'Run `python3 scripts/walkthrough.py`. All **15 checks** must pass across all viewports.'))
         self.assertFalse(r.has_checklist_evaluation('All 15 checks pass.'))
         self.assertFalse(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py. Looks good.'))
         self.assertFalse(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py. All 15 checks fail.'))
