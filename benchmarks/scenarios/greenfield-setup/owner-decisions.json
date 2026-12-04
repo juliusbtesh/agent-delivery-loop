@@ -1,0 +1,7 @@
+{
+  "version": "1.0.0",
+  "source": "fixture/OWNER-ANSWERS.md",
+  "mode": "scripted-owner-answers",
+  "human_interactions": 0,
+  "automatic_retries": 0
+}

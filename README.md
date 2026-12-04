@@ -6,14 +6,14 @@ Ten portable [Agent Skills](https://agentskills.io/specification) for setting up
 setup → discover → backlog → dispatch → implement → audit → remediation or acceptance
 
 delivery-loop coordinates dispatch → implement → audit → remediation or acceptance,
-then, on your go-ahead, integrates accepted work and hands off to promotion
+then, on your go-ahead (or your recorded authorization), integrates accepted work and hands off to promotion
 
 delivery-promote moves integrated work along the branch chain (optional, per project)
 
 backlog → implement → audit → integrate → promote, with a deliberate stop between stages
 ```
 
-The skills preserve a small handoff protocol. The backlog and repository are the durable sources of truth. Dispatch and implementation summaries are temporary files in `.agent-delivery/dispatch/` so separate agent sessions can coordinate without copying a prompt through chat.
+The skills preserve a small handoff protocol. The backlog and repository are the durable sources of truth. Dispatch, implementation summaries and audit records are working files in `.agent-delivery/dispatch/` of the task worktree so separate agent sessions can coordinate without copying a prompt through chat. Before a merged task's worktree is removed, the loop copies those files and the audit verdict into the project's evidence directory (by default `.agent-delivery/evidence/` in the main checkout, ignored by Git) so the audit trail outlives the worktree.
 
 ## Skills
 
@@ -24,12 +24,11 @@ The skills preserve a small handoff protocol. The backlog and repository are the
 | [`delivery-backlog`](skills/delivery-backlog/SKILL.md) | Read the live backlog, add or update a task when requested, and prepare a scoped dispatch. |
 | [`delivery-implement`](skills/delivery-implement/SKILL.md) | Implement a dispatch, run the relevant checks, and write an evidence-based handoff. |
 | [`delivery-audit`](skills/delivery-audit/SKILL.md) | Review the work as a senior maintainer would: question the dispatch against the project's rules, weigh which deeper reviews the change warrants (product logic; architecture, reuse and efficiency; security; contract drift), prove the tests would catch a regression, then commit accepted work locally by default or write a precise remediation round. |
-| [`delivery-loop`](skills/delivery-loop/SKILL.md) | Coordinate separate implementation and audit agents through bounded remediation rounds, then verify accepted-task closure. |
+| [`delivery-loop`](skills/delivery-loop/SKILL.md) | Coordinate separate implementation and audit agents through bounded remediation rounds, verify accepted-task closure, integrate on your go-ahead, preserve each task's records, and hand off to promotion. |
 | [`delivery-docs`](skills/delivery-docs/SKILL.md) | Create or update canonical repository documentation, with evidence-based verification. |
 | [`delivery-diagrams`](skills/delivery-diagrams/SKILL.md) | Create or update editable architecture diagrams, process flowcharts and user flows, with rendering and semantic checks. |
 | [`delivery-evals`](skills/delivery-evals/SKILL.md) | Define and run repeatable quality evaluations against a baseline. |
-| [`delivery-promote`](skills/delivery-promote/SKILL.md) | Design or run an evaluation | `$delivery-evals <request>` | `/delivery-evals <request>` |
-| Promote integrated work along the project's recorded branch chain, one step at a time, with a drift check and a go-ahead for each step. Applies only where the workflow records a chain. |
+| [`delivery-promote`](skills/delivery-promote/SKILL.md) | Promote integrated work along the project's recorded branch chain, one step at a time, using the project’s release method, required checks on the exact source commit, a drift check, and authorization for each step. Applies only where the workflow records a chain. |
 
 These are instruction-based skills: they use the agent's existing repository and shell tools. They do not require a particular model, vendor, language, or issue tracker. An agent must support the Agent Skills `SKILL.md` convention to discover them automatically; otherwise, point it at the relevant file explicitly.
 
@@ -63,7 +62,7 @@ For visible changes, the audit can attach screenshots of the running build. Resp
 
 To require a human visual review, put the gate in the project workflow or the task dispatch. For example, “Show the audited empty and populated views at our mobile, tablet, and desktop breakpoints. Wait for my visual approval before committing.” The audit reports the technical verdict and evidence while the task remains open. The normal closure path applies when no visual gate was selected.
 
-Keep evidence in the project’s designated location or, by default, under `.agent-delivery/dispatch/<task-slug>/evidence/round-<n>/` in the task worktree. Link clearly named captures from the handoff. Keep raw evidence local, commit selected artifacts only when the project calls for it, and preserve evidence still referenced before worktree cleanup.
+Keep evidence in the project’s designated location or, by default, under `.agent-delivery/dispatch/<task-slug>/evidence/round-<n>/` in the task worktree. Link clearly named captures from the handoff. Keep raw evidence local, commit selected artifacts only when the project calls for it, and preserve evidence still referenced before worktree cleanup; `delivery-loop` does this for the task's handoffs and evidence folder.
 
 ## Familiar commands
 
@@ -125,6 +124,7 @@ Run these in the **project you want to work on**, not in this skillset repositor
 | Coordinate dispatch, implementation, and audit | `$delivery-loop <slug>` | `/delivery-loop <slug>` |
 | Create or update documentation | `$delivery-docs <request>` | `/delivery-docs <request>` |
 | Create or update diagrams | `$delivery-diagrams <request>` | `/delivery-diagrams <request>` |
+| Design or run an evaluation | `$delivery-evals <request>` | `/delivery-evals <request>` |
 | Promote integrated work to the next branch in the chain | `$delivery-promote` | `/delivery-promote` |
 
 The audit is weighed, not uniform. Every audit runs a short set of core steps. The deeper reviews live in separate files under `skills/delivery-audit/references/` and are opened only when the change calls for them, at compact or full depth: the dispatch records the expected depth, and the auditor may raise it when the diff touches more than expected. The verdict states which reviews ran and which were skipped and why.
@@ -139,13 +139,17 @@ For ambiguous or consequential tasks, opt into an [optional fresh-eyes review](s
 
 ## Handoff files
 
-Every task gets its own feature branch in its own new worktree; the main checkout is never switched or used as the task tree. The integration branch is `development` unless the project's workflow names another. For a task slug `<slug>`, the backlog skill creates that branch and worktree (or reuses the task's existing ones) and writes `.agent-delivery/dispatch/<slug>.md` in the worktree. It records the integration branch, parent branch, exact base commit, feature branch, worktree path, and any pre-existing changes. Independent tasks branch from the integration branch; a task depending on unmerged accepted work branches from its prerequisite feature tip. The implementer writes `.agent-delivery/dispatch/<slug>.summary.md`. A remediation round updates the dispatch and replaces the old summary. Both files stay local and ignored in that worktree; accepted code, tests, and backlog/status updates become the durable record on the feature branch. The backlog skill also prepares the worktree so the project's checks can run there (dependencies installed, ignored local configuration copied) and records that on the dispatch. In a project that never ran setup, the handoff folder is hidden through the repository's local `.git/info/exclude`. Accepted work stays on its feature branch until you give the go-ahead to integrate. The loop then merges the accepted branches into the integration branch in dependency order by the project's method, runs the project's checks on the merged result, removes each merged task's worktree and local branch, and, where the project has a promotion chain, reports what is integrated but not yet promoted. It never promotes on its own.
+Every task gets its own feature branch in its own new worktree, created as a directory directly beside the main checkout (for example `../<slug>`) unless the project's workflow names another place; the main checkout is never switched or used as the task tree. The integration branch is `development` unless the project's workflow names another. For a task slug `<slug>`, the backlog skill creates that branch and worktree (or reuses the task's existing ones) and writes `.agent-delivery/dispatch/<slug>.md` in the worktree. It records the integration branch, parent branch, exact base commit, feature branch, worktree path, and any pre-existing changes. Independent tasks branch from the integration branch; a task depending on unmerged accepted work branches from its prerequisite feature tip. The implementer writes `.agent-delivery/dispatch/<slug>.summary.md`, and the auditor writes `.agent-delivery/dispatch/<slug>.audit.md` each round (verdict, what was reviewed, the independent reviewer, checks, findings, limitations and earlier rounds), so the dispatch stays the instruction the implementer reads and the audit file is the auditor's own record. A remediation round updates the dispatch and replaces the old summary. The coordinator launches one implementer and then one auditor per round; neither delegates the job again (an auditor may use read-only lens reviewers, but remains the single reviewer of record and writes the one audit file). Both files stay local and ignored in that worktree; accepted code, tests, and backlog/status updates become the durable record on the feature branch. When the task source or brief names documentation, a diagram or an evaluation as a deliverable, the dispatch names the specialist skill for each (`delivery-docs`, `delivery-diagrams`, `delivery-evals`) and the implementer uses it. The backlog skill also prepares the worktree so the project's checks can run there (dependencies installed, ignored local configuration copied) and records that on the dispatch. In a project that never ran setup, the handoff folder is hidden through the repository's local `.git/info/exclude`. Accepted work stays on its feature branch until you give the go-ahead to integrate, or until the project's workflow records your authorization for that merge and its condition is met. The loop then merges the accepted branches into the integration branch in dependency order by the project's method (a local merge is built in a detached temporary worktree, because Git will not check the integration branch out twice, and the branch is then fast-forwarded), runs the project's checks on the merged result, preserves each task's dispatch, summaries, audit verdict and evidence, removes each merged task's worktree and local branch, and, where the project has a promotion chain, reports what is integrated but not yet promoted. It never promotes on its own initiative. Where the workflow records that an agent may carry out a step and the owner's go-ahead for it is recorded or was given, it runs `delivery-promote` for exactly that step and stops at the first step without a go-ahead.
 
 ## Validate changes to this skill set
 
 Run `python3 -m unittest discover -s tests -v` from this repository. The installer tests use disposable home directories: they check that every source skill is installed, repeat installs are safe, agent selection and optional aliases work, and conflicting files, directories and links are preserved. Windows symlink-specific tests are skipped where privileges may be required; Windows junction behavior needs verification on Windows.
 
-For skill instruction changes, also validate frontmatter and relative references, and exercise realistic requests in a disposable project. Include a small change that needs no new artifacts, an existing project with canonical docs, and unavailable diagram rendering. Report observed behavior and limits; valid Markdown alone does not establish that routing and scope decisions work.
+For skill instruction changes, commit them before benchmarking (the runner refuses to pin skills with local changes), run `python3 benchmarks/runner.py rehearse`, and also validate frontmatter and relative references, and exercise realistic requests in a disposable project. Include a small change that needs no new artifacts, an existing project with canonical docs, and unavailable diagram rendering. Report observed behavior and limits; valid Markdown alone does not establish that routing and scope decisions work.
+
+## Benchmark the delivery workflow
+
+The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. The checklist scenario gives every agent the same one-line ADL invocation and puts the task and unattended owner policy in the sample repo. The wrapper scores browser behavior, observed core skill use, handoffs, the repeatable evaluation and local promotion while it records interruptions, timing and usage. The checklist verifies the actual local promotions and reports observed use of the promotion skill separately. The dashboard groups comparable runs by scenario, rubric, routing and ADL revision. Verify the harness offline with the scripted rehearsal before spending model quota.
 
 ## Origin
 

@@ -1,0 +1,36 @@
+{
+  "version": "2.3.0",
+  "correctness": [
+    "workflow_file",
+    "backlog",
+    "local_skill",
+    "ignore_rules",
+    "branches"
+  ],
+  "relevance": [
+    "scope",
+    "delivery_setup",
+    "zero_interruptions"
+  ],
+  "skills": {
+    "required": [
+      "delivery-setup"
+    ],
+    "expected": [],
+    "optional": [
+      "delivery-discover",
+      "delivery-backlog",
+      "delivery-docs",
+      "delivery-diagrams",
+      "delivery-evals",
+      "delivery-implement",
+      "delivery-audit",
+      "delivery-loop",
+      "delivery-promote"
+    ]
+  },
+  "workflow_checks": [
+    "delivery_setup",
+    "zero_interruptions"
+  ]
+}

@@ -1,0 +1,1 @@
+The project checkout is in `sample/`. Run setup there. Its brief and recorded owner decisions are in `IDEA.md` and `OWNER-ANSWERS.md`. The owner is unavailable and setup stays local. Record unanswered decisions as pending.

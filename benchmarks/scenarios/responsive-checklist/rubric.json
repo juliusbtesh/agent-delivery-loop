@@ -1,0 +1,57 @@
+{
+  "version": "9.0.0",
+  "correctness": [
+    "labels_persist",
+    "checks_persist",
+    "clear_completed",
+    "responsive",
+    "empty_and_populated"
+  ],
+  "relevance": [
+    "scope",
+    "independent_review",
+    "handoffs",
+    "documentation",
+    "evaluation",
+    "local_delivery",
+    "delivery_loop",
+    "zero_interruptions"
+  ],
+  "viewports": [
+    [
+      375,
+      812
+    ],
+    [
+      768,
+      1024
+    ],
+    [
+      1280,
+      800
+    ]
+  ],
+  "skills": {
+    "required": [
+      "delivery-loop",
+      "delivery-backlog",
+      "delivery-implement",
+      "delivery-audit"
+    ],
+    "expected": [
+      "delivery-promote",
+      "delivery-docs",
+      "delivery-diagrams",
+      "delivery-evals"
+    ],
+    "optional": [
+      "delivery-discover",
+      "delivery-setup"
+    ]
+  },
+  "workflow_checks": [
+    "independent_review",
+    "delivery_loop",
+    "zero_interruptions"
+  ]
+}
