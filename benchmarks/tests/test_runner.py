@@ -118,6 +118,17 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(passes())
             self.assertEqual(observe()['workflow_trace'][-1]['audit_turn'], auditor)
 
+            loop_after_listing = read(root, 1, 'delivery-loop')
+            loop_after_listing['payload']['item']['command'][-1] = (
+                "pwd; rg --files -g 'AGENTS.md' -g '*delivery*' .; cat .agents/skills/delivery-loop/SKILL.md")
+            save(root, None, None, loop_after_listing, *reads[1:], event(root, 19, type='task_complete'))
+            self.assertTrue(passes())
+            loop_after_listing['payload']['item']['command'][-1] = (
+                "rg --files --pre unexpected .; cat .agents/skills/delivery-loop/SKILL.md")
+            save(root, None, None, loop_after_listing, *reads[1:], event(root, 19, type='task_complete'))
+            self.assertFalse(passes())
+            save(root, None, None, *reads, event(root, 19, type='task_complete'))
+
             fake_read = read(auditor, 7, 'delivery-audit')
             fake_read['payload']['item']['command'][-1] = (
                 'echo .agents/skills/delivery-audit/SKILL.md; cat /tmp/unscoped.md')

@@ -44,6 +44,12 @@ def shell_read_arguments(body):
                 if any(set(word) & {'<', '>'} for word in segment):
                     return []
                 arguments.extend(segment[1:])
+            elif segment[:2] == ['rg', '--files']:
+                # File listings cannot serve as skill-file content. Restrict the
+                # allowed options so this exception cannot become a content read.
+                flags = {'-g', '--glob', '--iglob', '--hidden', '--no-ignore', '--no-config'}
+                if any(word.startswith('-') and word not in flags for word in segment[2:]):
+                    return []
             elif segment and segment[0] not in ('ls', 'pwd') and segment[:2] not in (
                     ['git', 'status'], ['git', 'branch'], ['git', 'worktree']):
                 return []
