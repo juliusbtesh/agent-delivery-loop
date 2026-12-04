@@ -52,9 +52,10 @@ def transcript_usage(rows):
     if not invocations or not all(type(row.get(k)) is int and row[k] >= 0 for row in invocations for k in COUNTS.values()):
         return None
     totals = {k: sum(row[field] for row in invocations) for k, field in COUNTS.items()}
-    if totals['cached'] > totals['input']:
-        return None
-    return dict(totals, uncached_input=totals['input'] - totals['cached'], reasoning=None, cache_write=None)
+    # Native Hydrogen transcript input excludes the separately reported cache reads.
+    uncached = totals['input']
+    totals['input'] += totals['cached']
+    return dict(totals, uncached_input=uncached, reasoning=None, cache_write=None)
 
 
 def tool_results(rows):
@@ -65,33 +66,84 @@ def tool_results(rows):
             yield from zip(calls, outputs)
 
 
-def observed_skills(rows, checkout, pinned):
+def file_call_path(call, checkout):
+    if call['name'] not in ('read_file', 'view_file'):
+        return None
+    args = call.get('args') or {}
+    value = args.get('Path') or args.get('AbsolutePath')
+    if not isinstance(value, str):
+        return None
+    if value.startswith('"'):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    path = Path(unquote(urlsplit(value).path))
+    path = checkout / path if not path.is_absolute() else path
+    return path if path.is_relative_to(checkout.parent) and '..' not in path.parts else None
+
+
+def observed_skills(rows, checkout, pinned, contains_full_result=None):
     for call, result in tool_results(rows):
-        if call['name'] not in ('read_file', 'view_file') or result.get('status') != 'DONE':
-            continue
-        args = call.get('args') or {}
-        value = args.get('Path') or args.get('AbsolutePath')
-        if not isinstance(value, str):
-            continue
-        if value.startswith('"'):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                continue
-        split = urlsplit(value)
-        path = Path(unquote(split.path))
-        path = checkout / path if not path.is_absolute() else path
-        if not path.is_relative_to(checkout.parent) or '..' in path.parts:
+        path = file_call_path(call, checkout)
+        if path is None or result.get('status') != 'DONE' or not result.get('created_at'):
             continue
         name = path.parent.name
         directory = path.parents[3] if len(path.parents) > 3 else None
         if name not in pinned or directory is None or path != directory / '.agents/skills' / name / 'SKILL.md':
             continue
-        body = '\n'.join(match[1] for line in (result.get('content') or '').splitlines()
+        text = result.get('content') or ''
+        body = '\n'.join(match[1] for line in text.splitlines()
                          if (match := re.fullmatch(r'\d+: ?(.*)', line)))
-        if body.strip() != pinned[name] or not result.get('created_at'):
-            continue
+        if body.strip() != pinned[name]:
+            lines = pinned[name].splitlines()
+            if (not contains_full_result or 'content' not in (result.get('truncated_fields') or [])
+                    or f'Showing lines 1-{len(lines)} of {len(lines)}' not in text):
+                continue
+            numbered = '\n'.join(f'{number}: {line}' for number, line in enumerate(lines, 1))
+            if not contains_full_result(result['step_index'], numbered.encode()):
+                continue
         yield {'skill': name, 'at': result['created_at'], 'file': str(path), 'worktree': str(directory)}
+
+
+def observed_task_worktree(rows, checkout):
+    worktrees = set()
+    for call, result in tool_results(rows):
+        path = file_call_path(call, checkout)
+        if (path is not None and result.get('status') == 'DONE' and path.suffix == '.md'
+                and path.parent.name == 'dispatch' and path.parent.parent.name == '.agent-delivery'):
+            tree = path.parents[2]
+            if tree != checkout and tree.parent == checkout.parent:
+                worktrees.add(tree)
+    return str(worktrees.pop()) if len(worktrees) == 1 else None
+
+
+def read_skill_records(state, ident, rows, checkout, pinned):
+    native = state / 'conversations' / f'{ident}.db'
+    if native.is_file():
+        for query in ('?mode=ro', '?mode=ro&immutable=1'):
+            try:
+                with sqlite3.connect(native.as_uri()+query, uri=True) as db:
+                    def contains(step, value):
+                        return bool(db.execute('SELECT 1 FROM steps WHERE idx = ? AND instr(step_payload, ?) > 0',
+                                               (step, value)).fetchone())
+                    reads = list(observed_skills(rows, checkout, pinned, contains))
+                    if reads:
+                        return reads
+            except sqlite3.Error:
+                continue
+    return list(observed_skills(rows, checkout, pinned))
+
+
+def audit_candidate(message):
+    opening = next((line.strip('# *-').replace('**', '') for line in message.splitlines() if line.strip()), '')
+    accepted = VERDICT.match(opening)
+    round_acceptance = re.match(
+        r'^audit round \d+ complete:\s*accepted\s*\([`*]*([0-9a-f]{7,64})[`*]*\)', opening, re.I)
+    if round_acceptance:
+        return round_acceptance[1]
+    match = re.search(r'^(?:[-* ]*commit[ *]*:|.*?\baccepted commit)\s*[` *]*([0-9a-f]{7,64})\b', message, re.I | re.M)
+    return match[1] if accepted and accepted[1].lower() == 'accepted' and match else None
 
 
 def read_sessions(root, parent, known):
@@ -201,13 +253,13 @@ class Antigravity:
                 for tool in row.get('tool_calls', []):
                     name = tool.get('name')
                     interruptions['approval'] += name == 'ask_permission'
-                    interruptions['question'] += name in ('ask_user', 'notify_user') and bool(
-                        (tool.get('args') or {}).get('BlockedOnUser'))
+                    interruptions['question'] += name in ('ask_user', 'notify_user') and (tool.get('args') or {}).get('BlockedOnUser') in (True, 'true')
                 if row.get('error') and skill_trace.blocked(str(row['error'])):
                     interruptions['blocked'] += 1
             if not completed or (not root and owner != parent):
                 continue
-            reads = list(observed_skills(rows, checkout, pinned))
+            reads = read_skill_records(self.state, ident, rows, checkout, pinned)
+            worktree = observed_task_worktree(rows, checkout) if not root else None
             if not root and role not in ('/root/implement', '/root/audit'):
                 roles = {'delivery-implement': '/root/implement', 'delivery-audit': '/root/audit'}
                 found = {roles[read['skill']] for read in reads if read['skill'] in roles}
@@ -218,7 +270,7 @@ class Antigravity:
             for read in reads:
                 at = timestamp(read['at'])
                 if start <= at <= end:
-                    trace.append((at, dict(read, session=session, role=role,
+                    trace.append((at, dict(read, session=session, role=role, task_worktree=worktree,
                                            completed_at=terminal.get('created_at')), terminal))
         trace.sort(key=lambda item: item[0])
         workflow = [(at, read) for at, read, _ in trace if read['skill'] != 'delivery-promote']
@@ -234,28 +286,29 @@ class Antigravity:
                         read['session'] is None and read['skill'] == 'delivery-promote']
             if audits and promotes:
                 audit_at, audit, terminal = audits[-1]
-                message = terminal.get('content') or ''
-                opening = next((line.strip('# *-') for line in message.splitlines() if line.strip()), '')
-                accepted = VERDICT.match(opening)
-                candidate = re.search(r'^(?:[-* ]*commit[ *]*:|.*?\baccepted commit)\s*[` *]*([0-9a-f]{7,64})\b',
-                                      message, re.I | re.M)
-                same_worktree = any(read['role'] == '/root/implement' and read['skill'] == 'delivery-implement'
-                                    and read['worktree'] == audit['worktree'] and read['completed_at']
-                                    and timestamp(read['completed_at']) <= audit_at for _, read, _ in trace)
-                if (accepted and accepted[1].lower() == 'accepted' and candidate and same_worktree
-                        and audit['worktree'] != str(checkout) and audit['completed_at']
+                candidate = audit_candidate(terminal.get('content') or '')
+                task = audit['task_worktree']
+                same_worktree = task and any(read['role'] == '/root/implement' and read['skill'] == 'delivery-implement'
+                                             and read['task_worktree'] == task and read['completed_at']
+                                             and timestamp(read['completed_at']) <= audit_at for _, read, _ in trace)
+                if (candidate and same_worktree and audit['completed_at']
                         and timestamp(audit['completed_at']) < refs[0][0]):
                     try:
-                        reviewed = read_git('rev-parse', '--verify', candidate[1] + '^{commit}')
+                        reviewed = read_git('rev-parse', '--verify', candidate + '^{commit}')
                     except (OSError, RuntimeError, subprocess.SubprocessError):
                         reviewed = None
                     if reviewed == integration[2]:
                         workflow = [(at, read) for at, read in workflow if
                                     read['role'] != '/root/audit' or read['skill'] != 'delivery-audit' or read == audit]
                         workflow.append((refs[0][0], dict(promotes[-1], audited_commit=reviewed,
-                                         worktree=audit['worktree'], audit_session=audit['session'],
+                                         worktree=task, audit_session=audit['session'],
                                          audit_completed_at=audit['completed_at'], promotions=[ref for _, ref in refs])))
-        fully_observed = bool(usage) and set(known) <= set(sessions) and all(
+        coordinator = next((item['tokens'] for item in usage if item['thread_id'] == parent), {})
+        terminal_tokens = original['tokens']
+        root_agrees = coordinator and all(
+            terminal_tokens.get(key) is not None and terminal_tokens[key] == coordinator[total_key]
+            for key, total_key in (('input', 'uncached_input'), ('cached', 'cached'), ('output', 'output')))
+        fully_observed = bool(root_agrees) and set(known) <= set(sessions) and all(
             item['completed'] and item['tokens']['input'] is not None for item in usage)
         keys = (*COUNTS, 'uncached_input', 'reasoning', 'cache_write')
         totals = {key: sum(item['tokens'][key] for item in usage) if fully_observed

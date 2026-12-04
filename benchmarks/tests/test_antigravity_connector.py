@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from antigravity_connector import Antigravity, observed_skills, provider_children, read_sessions, transcript_usage
+from antigravity_connector import Antigravity, audit_candidate, observed_skills, provider_children, read_sessions, transcript_usage
 
 
 PARENT = '10000000-0000-0000-0000-000000000000'
@@ -44,7 +44,7 @@ class AntigravityTests(unittest.TestCase):
             self.assertTrue(records[PARENT][1])
             self.assertFalse(records[CHILD][1])
             self.assertEqual(records[CHILD][2:], ('/root/audit', PARENT))
-            self.assertEqual(transcript_usage(records[CHILD][0])['uncached_input'], 8)
+            self.assertEqual(transcript_usage(records[CHILD][0])['uncached_input'], 20)
             self.assertIsNone(transcript_usage([{'type': 'PLANNER_RESPONSE', 'input_tokens': 20}]))
 
     def test_successful_exact_pinned_read_must_come_from_scoped_result(self):
@@ -67,6 +67,25 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual([row['skill'] for row in observed_skills(rows, checkout, pinned)], [name])
         rows[1]['status'] = 'ERROR'
         self.assertEqual(list(observed_skills(rows, checkout, pinned)), [])
+
+    def test_truncated_native_result_requires_the_full_output_for_the_same_step(self):
+        checkout = Path('/run/sample')
+        file = checkout/'.agents/skills/delivery-loop/SKILL.md'
+        raw = '---\nname: delivery-loop\n---\nInstruction.'
+        rows = [
+            {'tool_calls': [{'name': 'read_file', 'args': {'Path': str(file)}}]},
+            {'type': 'GENERIC', 'status': 'DONE', 'step_index': 5,
+             'created_at': '2026-12-03T21:00:00Z', 'truncated_fields': ['content'],
+             'content': 'Showing lines 1-4 of 4\n1: ---\n2: name: delivery-loop'},
+        ]
+        pinned = {'delivery-loop': raw}
+        self.assertFalse(list(observed_skills(rows, checkout, pinned, lambda step, text: step == 6)))
+        self.assertTrue(list(observed_skills(
+            rows, checkout, pinned, lambda step, text: step == 5 and b'4: Instruction.' in text)))
+
+    def test_native_audit_terminal_can_name_the_accepted_commit_inline(self):
+        self.assertEqual(audit_candidate('Audit Round 1 complete: **Accepted** (`cfaeb67`).'), 'cfaeb67')
+        self.assertIsNone(audit_candidate('Audit Round 1 complete: **Rejected** (`cfaeb67`).'))
 
 
 if __name__ == '__main__':

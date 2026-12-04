@@ -86,6 +86,12 @@ The measured session loads only project and local settings (`--setting-sources p
 
 Whole-run token totals come from Claude Code's final per-model usage, which includes subagents. Cache reads and writes are counted once in total input. Forwarded subagent messages support per-role observations; child output is unavailable unless the product provides a reliable final counter. Model and effort requests are recorded separately from what the runtime exposes. Rate-limit events are retained without assuming an account-window percentage or spending.
 
+## Antigravity CLI on macOS
+
+The Antigravity connector defaults to Gemini 4 Hydrogen Low and uses the CLI with its Terminal sandbox. The stream identifies the benchmark conversation. Read-only queries of its local records verify skill reads, delegated completion, and token counts across sessions. The runner checks the coordinator's token breakdown against the terminal result. Native uncached input and cache reads are combined for the shared input total. A token field stays unknown when any session lacks it. The provider's local records are needed for offline replay.
+
+## Local reports and usage
+
 When Codex emits quota snapshots, reports include the first and last observed account percentages for each usage window. Quota deltas are reported in percentage points only when both snapshots are in the same window. They can include concurrent account activity. Keep setup-chat and smoke-probe usage separate when comparing trials.
 
 Results are organized under ignored `.local/<provider>/<product>/<run-id>/` within this directory. Optional comparison summaries under `results/` are also ignored. Logs, screenshots and reports stay in that run directory. The isolated Git fixture is in a fresh temporary folder and its path is recorded in the result. Each trial gets a fresh repo and can preserve its artifacts regardless of outcome. Process group cleanup covers managed descendants. Detached jobs are prohibited.
