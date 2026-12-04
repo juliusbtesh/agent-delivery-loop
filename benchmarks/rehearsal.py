@@ -61,6 +61,7 @@ def git(repo, *args):
                                stderr=subprocess.STDOUT, text=True, timeout=5)
     print(completed.stdout, file=sys.stderr, end='')
     completed.check_returncode()
+    return completed.stdout.strip()
 
 
 def probe(repo):
@@ -93,6 +94,9 @@ def simulate(repo, prompt):
     subprocess.run([sys.executable, __file__, 'simulate-audit', str(tree)], check=True)
     git(tree, 'add', '.')
     git(tree, 'commit', '-m', 'Complete the scripted checklist rehearsal')
+    closure = tree / '.agent-delivery/evidence/checklist-reliability.audit.md'
+    with closure.open('a') as record:
+        record.write(f"Commit: {git(tree, 'rev-parse', 'HEAD')}\n")
     git(repo, 'merge', '--no-ff', 'feature/checklist', '-m', 'Integrate scripted checklist')
     shutil.copytree(tree / '.agent-delivery/evidence', repo / '.agent-delivery/evidence', dirs_exist_ok=True)
     git(repo, 'worktree', 'remove', str(tree))

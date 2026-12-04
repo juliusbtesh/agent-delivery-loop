@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from audit_history import VERDICT
+from audit_history import VERDICT, metadata_values, named_audit_commit
 from claude_connector import Claude
 from codex_usage import events
 from connectors import promotion_records, codex_role
@@ -136,14 +136,27 @@ def read_skill_records(state, ident, rows, checkout, pinned):
 
 
 def audit_candidate(message):
-    opening = next((line.strip('# *-').replace('**', '') for line in message.splitlines() if line.strip()), '')
-    accepted = VERDICT.match(opening)
-    round_acceptance = re.match(
-        r'^audit round \d+ complete:\s*accepted\s*\([`*]*([0-9a-f]{7,64})[`*]*\)', opening, re.I)
-    if round_acceptance:
-        return round_acceptance[1]
-    match = re.search(r'^(?:[-* ]*commit[ *]*:|.*?\baccepted commit)\s*[` *]*([0-9a-f]{7,64})\b', message, re.I | re.M)
-    return match[1] if accepted and accepted[1].lower() == 'accepted' and match else None
+    """Read closure metadata from the completed audit turn, including inline verdicts."""
+    clean = re.sub(r'`|\*\*|__', '', message).strip()
+    opening = clean.splitlines()[0].lstrip('# *-') if clean else ''
+    reported = re.findall(r'\b(?:verdict|outcome|result):\s*'
+                          r'(accepted|rejected|remediation needed|cannot verify)\b', clean, re.I)
+    if reported and any(verdict.lower() != 'accepted' for verdict in reported):
+        return None
+    leading = VERDICT.match(opening)
+    round_acceptance = re.match(r'^audit round \d+ complete:\s*accepted\b', opening, re.I)
+    if not reported and not round_acceptance and not (leading and leading[1].lower() == 'accepted'):
+        return None
+    explicit = named_audit_commit(message)
+    if explicit is None and metadata_values(message, 'commit', 'accepted commit', 'feature commit'):
+        return None
+    inline = re.search(r'\baccepted\s*(?:\(\s*|,\s*committed as\s+|commit\s+)'
+                       r'([0-9a-f]{7,64})\b', clean, re.I)
+    inline_commit = inline[1].lower() if inline else None
+    if explicit and inline_commit:
+        longer, shorter = sorted((explicit, inline_commit), key=len, reverse=True)
+        return longer if longer.startswith(shorter) else None
+    return explicit or inline_commit
 
 
 def read_sessions(root, parent, known):

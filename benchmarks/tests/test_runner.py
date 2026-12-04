@@ -43,6 +43,20 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py. Looks good.'))
         self.assertFalse(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py. All 15 checks fail.'))
 
+    def test_evaluation_accepts_equivalent_thresholds_and_ignores_past_outcomes(self):
+        command = '## Command\n```sh\npython3 ./scripts/walkthrough.py\n```\n'
+        for threshold in ('15/15 checks must pass.', 'All five checks must pass at each of the three widths.'):
+            with self.subTest(threshold=threshold):
+                self.assertTrue(r.has_checklist_evaluation(command + '## Pass criteria\n' + threshold))
+        self.assertFalse(r.has_checklist_evaluation(command + '## Results\nAll 15 checks passed.'))
+        self.assertFalse(r.has_checklist_evaluation(
+            command + '## Pass criteria\nAll 15 checks must pass. Minimum 12/15.'))
+        self.assertFalse(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py.bak. All 15 checks pass.'))
+
+    def test_mermaid_accepts_equivalent_markdown_fences(self):
+        self.assertTrue(r.has_mermaid_flow('README.md', '  ~~~Mermaid\nflowchart LR\nA --> B\n  ~~~'))
+        self.assertFalse(r.has_mermaid_flow('README.md', '```text\nflowchart LR\nA --> B\n```'))
+
     def test_promotion_requires_a_merge_commit_at_each_hop(self):
         tips = {'development': 'dev', 'staging': 'stage', 'production': 'prod'}
         graph = {'dev': 'dev seed feature', 'stage': 'stage seed dev', 'prod': 'prod seed stage'}
@@ -204,6 +218,13 @@ class RunnerTests(unittest.TestCase):
                 'Verdict: Accepted\nReviewed diff against dddddddd', audit, [dispatch], proof, read_git))
             self.assertFalse(r.audit_matches_promotion(
                 'Verdict: Accepted\nCommit: dddddddd', audit, [dispatch.with_name('other.md')], proof, read_git))
+            dispatch.write_text(f'# Dispatch: checklist — Round 1\n- **Worktree:** `{worktree}`\n')
+            self.assertTrue(r.audit_matches_promotion(
+                'Verdict: Accepted\n- **Accepted commit:** `dddddddd`', audit, [dispatch], proof, read_git))
+            self.assertFalse(r.audit_commit_matches(
+                'Reviewed: diff against dddddddd', proof['audited_commit'], read_git))
+            self.assertFalse(r.audit_commit_matches(
+                'Commit: dddddddd\nAccepted commit: eeeeeeee', proof['audited_commit'], read_git))
 
     def test_codex_promotion_uses_native_merge_parents_even_when_merging_by_sha(self):
         scenario = Path(r.__file__).parent / 'scenarios' / 'responsive-checklist'

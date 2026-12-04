@@ -86,6 +86,13 @@ class AntigravityTests(unittest.TestCase):
     def test_native_audit_terminal_can_name_the_accepted_commit_inline(self):
         self.assertEqual(audit_candidate('Audit Round 1 complete: **Accepted** (`cfaeb67`).'), 'cfaeb67')
         self.assertIsNone(audit_candidate('Audit Round 1 complete: **Rejected** (`cfaeb67`).'))
+        self.assertEqual(audit_candidate('Audit Round 1 complete: **Accepted**, committed as `e66e4a9`.'), 'e66e4a9')
+        self.assertEqual(audit_candidate(
+            'Audit complete and reported. Verdict: **Accepted** (`4fa3659` on `feature/task`).'), '4fa3659')
+        self.assertIsNone(audit_candidate('Audit complete. Verdict: Accepted. Reviewed diff against 4fa3659.'))
+        self.assertIsNone(audit_candidate('Verdict: Rejected\nCommit: 4fa3659'))
+        self.assertIsNone(audit_candidate('Verdict: Accepted (`4fa3659`)\nCommit: e66e4a9'))
+        self.assertIsNone(audit_candidate('Verdict: Accepted (`4fa3659`)\nCommit: pending'))
 
 
 if __name__ == '__main__':

@@ -13,6 +13,29 @@ STATUSES = {'accepted': 'accepted', 'remediation needed': 'remediation_needed',
             'rejected': 'rejected'}
 
 
+def metadata_values(text, *names):
+    """Read Markdown metadata headings or list items without changing their values."""
+    names = {name.casefold() for name in names}
+    values = []
+    for line in text.splitlines():
+        line = re.sub(r'^\s*(?:#{1,6}[ \t]+|[-+*][ \t]+)', '', line.strip())
+        label, separator, value = line.partition(':')
+        if separator and label.strip(' *_`').casefold() in names:
+            values.append(value.strip().removeprefix('**').removeprefix('__').strip())
+    return values
+
+
+def named_audit_commit(text):
+    commits = set()
+    for value in metadata_values(text, 'commit', 'accepted commit', 'feature commit'):
+        match = re.match(r'^[`*_]*([0-9a-f]{7,64})\b', value, re.I)
+        if not match:
+            return None
+        commits.add(match[1].lower())
+    longest = max(commits, key=len, default=None)
+    return longest if longest and all(longest.startswith(commit) for commit in commits) else None
+
+
 def read_handoff(path):
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
@@ -83,7 +106,7 @@ class AuditHistory:
 
 
 def parse(path, record):
-    lines = path.read_text(errors='replace').replace('**', '').splitlines()
+    lines = path.read_text(errors='replace').replace('**', '').replace('__', '').splitlines()
     name = Path(record['path']).name
     kind = 'audit' if name.endswith('.audit.md') else 'summary' if name.endswith('.summary.md') else 'dispatch'
     task = name.removesuffix('.md' if kind == 'dispatch' else f'.{kind}.md')

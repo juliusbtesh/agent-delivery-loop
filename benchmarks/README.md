@@ -42,6 +42,8 @@ The dashboard server binds to loopback. Real measurements and evidence stay on t
 
 The wrapper adds no workflow of its own. A gate may only require an artifact that an ADL skill defines (the dispatch, the implementation summary, the audit record, the project-delivery skill and workflow file that setup writes) or that the scenario's brief and recorded owner policy ask of the project (the README, the Mermaid flow, the walkthrough and its documented evaluation). If a gate needs something the skills do not define, the skills have a gap, and the fix belongs in the skills.
 
+The checklist accepts equivalent Markdown formatting for the workflow evidence. The retained audit must identify the feature commit that was integrated. The evaluation must name the existing walkthrough and its passing threshold. Actual promotion merges and observed use of the promotion skill are independently verified.
+
 ## What each run records
 
 Beyond timing, tokens and gates, every run records, product-neutrally:

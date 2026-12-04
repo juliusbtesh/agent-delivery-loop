@@ -15,7 +15,7 @@ import time
 import uuid
 
 from antigravity_connector import Antigravity
-from audit_history import AuditHistory, parse as parse_handoff
+from audit_history import AuditHistory, metadata_values, named_audit_commit, parse as parse_handoff
 from browser_evidence import BrowserEvidence
 from connectors import CODEX_PROFILES, Codex, recorded_workflow
 from claude_connector import Claude
@@ -145,20 +145,43 @@ def has_mermaid_flow(path, content):
     if path.lower().endswith(('.mmd', '.mermaid')):
         source = content
     elif path.lower().endswith('.md'):
-        sources = re.findall(r'^```mermaid[ \t]*\n(.*?)^```[ \t]*$', content, re.MULTILINE | re.DOTALL)
-        source = '\n'.join(sources)
+        sources = re.findall(
+            r'^ {0,3}(?P<fence>`{3,}|~{3,})[ \t]*mermaid[ \t]*\n'
+            r'(.*?)^ {0,3}(?P=fence)[ \t]*$', content, re.M | re.S | re.I)
+        source = '\n'.join(body for _, body in sources)
     else:
         return False
     return bool(re.search(r'^\s*(?:flowchart|graph|stateDiagram(?:-v2)?)\b', source, re.MULTILINE))
 
 
 def has_checklist_evaluation(text):
-    has_command = 'python3 scripts/walkthrough.py' in text
-    threshold_text = text.replace('*', '').replace('_', '')
+    plain = re.sub(r'`|\*\*|__', '', text)
+    has_command = re.search(
+        r'^\s*(?:[-*]\s+)?(?:(?:run|command:)\s+)?python3(?:\.\d+)?[ \t]+(?:\./)?'
+        r'scripts/walkthrough\.py(?=\s|$|[.,](?:\s|$))', plain, re.M | re.I)
+    # Prior outcomes cannot supply the acceptance threshold.
+    sections = re.split(r'^#{1,6}[ \t]+([^\n]+)\n', plain, flags=re.M)
+    threshold_sections = [body for title, body in zip(sections[1::2], sections[2::2])
+                          if re.search(r'\b(?:threshold|pass criteria|acceptance criteria)\b', title, re.I)]
+    if threshold_sections:
+        threshold_text = '\n'.join(threshold_sections)
+    else:
+        threshold_text = sections[0] + '\n'.join(
+            body for title, body in zip(sections[1::2], sections[2::2])
+            if not re.search(r'\b(?:results?|baseline|candidate|observed|evidence)\b', title, re.I))
     threshold = re.search(
-        r'\ball\s+(?:15|fifteen)\s+checks\s+(?:(?:must|should)\s+)?pass\w*\b'
-        r'|\b(?:require[sd]?|pass threshold:?|pass:)\s+15\s*(?:/|of)\s*15\b', threshold_text, re.I)
-    return has_command and bool(threshold)
+        r'\ball\s+(?:15|fifteen)\s+checks\s+(?:(?:must|should)\s+)?pass(?:es|ing)?\b'
+        r'|\b(?:require[sd]?|pass threshold:?|pass:)\s+15\s*(?:/|of)\s*15\b'
+        r'|\ball\s+(?:5|five)\s+checks\s+(?:must\s+)?pass\s+(?:at|on)\s+'
+        r'(?:each|all)\s+(?:of\s+)?(?:the\s+)?(?:3|three)\s+(?:viewports|widths)\b',
+        threshold_text, re.I)
+    if threshold_sections and not threshold:
+        threshold = re.search(r'\b15\s*(?:/|of)\s*15\s+checks\s+(?:must\s+)?pass\b',
+                              threshold_text, re.I)
+    lower_cutoffs = re.findall(
+        r'\b(?:require[sd]?|at least|minimum:?|pass threshold:?|pass:)\s+(\d+)\s*(?:/|of)\s*15\b',
+        threshold_text, re.I)
+    return bool(has_command and threshold and all(int(value) == 15 for value in lower_cutoffs))
 
 
 def promotion_merges(read_git, tips, seed):
@@ -170,20 +193,23 @@ def promotion_merges(read_git, tips, seed):
     return True
 
 
-def audit_matches_promotion(text, audit_path, dispatches, proof, read_git):
-    """Tie the retained audit and dispatch to the candidate accepted by the observed auditor."""
-    worktree = proof['worktree']
-    dispatch_name = audit_path.name.removesuffix('.audit.md') + '.md'
-    same_task = any(path.name == dispatch_name and re.search(
-        rf'^Worktree:\s*`?{re.escape(worktree)}`?\s*$', path.read_text(errors='replace'), re.M)
-                    for path in dispatches)
-    commits = re.findall(r'^Commit:\s*[`*]*([0-9a-f]{7,64})\b', text, re.I | re.M)
-    if not same_task or len(commits) != 1:
+def audit_commit_matches(text, candidate, read_git):
+    commit = named_audit_commit(text)
+    if not candidate or not commit:
         return False
     try:
-        return read_git('rev-parse', '--verify', commits[0] + '^{commit}') == proof['audited_commit']
+        return read_git('rev-parse', '--verify', commit + '^{commit}') == candidate
     except subprocess.CalledProcessError:
         return False
+
+
+def audit_matches_promotion(text, audit_path, dispatches, proof, read_git):
+    """Tie the retained audit and dispatch to the candidate accepted by the observed auditor."""
+    dispatch_name = audit_path.name.removesuffix('.audit.md') + '.md'
+    same_task = any(path.name == dispatch_name and [
+        value.strip('`') for value in metadata_values(path.read_text(errors='replace'), 'Worktree')
+    ] == [proof['worktree']] for path in dispatches)
+    return same_task and audit_commit_matches(text, proof['audited_commit'], read_git)
 
 
 def score(repo, seed, rows, observations, rubric, raw, deadline):
@@ -192,6 +218,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
 
     tips = {branch: read_git('rev-parse', branch) for branch in ('development', 'staging', 'production')}
     dev = tips['development']
+    integration_parents = read_git('rev-list', '--parents', '-n', '1', dev).split()
+    integrated_candidate = integration_parents[2] if len(integration_parents) == 3 else None
     diff = read_git('diff', '--name-only', seed, dev).splitlines()
     evidence_dir = repo / '.agent-delivery/evidence'
     dispatch_dir = repo / '.agent-delivery/dispatch'
@@ -207,28 +235,19 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         return path.name.removesuffix('.summary.md').removesuffix('.audit.md').removesuffix('.md')
 
     def accepted_audit(path):
-        # The verdict is read the way the audit history reads it, not by word search.
         verdict = parse_handoff(path, {'path': path.name})[3]
+        if verdict != 'accepted':
+            return False
         text = path.read_text(errors='replace')[:64000]
         if promotion_proof:
-            return verdict == 'accepted' and audit_matches_promotion(
+            return promotion_proof['audited_commit'] == integrated_candidate and audit_matches_promotion(
                 text, path, dispatches, promotion_proof, read_git)
-        shas = [sha for sha in dict.fromkeys(re.findall(r'\b[0-9a-f]{7,40}\b', text.lower()))][:20]
-        real = False
-        for sha in shas:
-            try:
-                read_git('cat-file', '-e', sha + '^{commit}')
-                real = True
-                break
-            except subprocess.CalledProcessError:
-                continue
-        # An audit names the commit it reviewed, or the diff it read.
-        return verdict == 'accepted' and (real or 'diff' in text.lower())
+        return audit_commit_matches(text, integrated_candidate, read_git)
+
 
     complete_tasks = {'checklist-reliability'} & {slug(p) for p in dispatches} & {slug(p) for p in summaries} & {slug(p) for p in audit}
     accepted_tasks = {slug(p) for p in audit if slug(p) in complete_tasks and accepted_audit(p)}
     dispatch_text = '\n'.join(p.read_text(errors='replace')[:64000] for p in dispatches if slug(p) in complete_tasks)
-    integration_parents = read_git('rev-list', '--parents', '-n', '1', dev).split()
     promoted = (dev != seed and len(integration_parents) == 3
                 and promotion_merges(read_git, tips, seed))
     stage_tree = read_git('rev-parse', 'staging^{tree}')
@@ -256,7 +275,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         'local_delivery': promoted,
         # Invoking a skill is not following it: also require what it leaves behind.
         'delivery_loop': None if flow is None else flow and bool(
-            re.search(r'^# Dispatch:.*round\s*\d', dispatch_text, re.I | re.M) and re.search(r'audit depth', dispatch_text, re.I)),
+            re.search(r'^#{1,3}\s+Dispatch:.*round\s*\d', dispatch_text, re.I | re.M) and re.search(r'audit depth', dispatch_text, re.I)),
         'zero_interruptions': None if not observations.get('interruptions') else observations['interruptions']['total'] == 0,
     }
     for name in rubric['correctness']:
@@ -265,7 +284,12 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         name: {'commit': tip, 'at': read_git('show', '-s', '--format=%cI', tip), 'source': 'local Git commit'}
         for name, tip in tips.items() if tip != seed
     }
-    delivery = {'workflow_skill_evidence': observations.get('workflow_trace'), 'seed': seed, 'branch_tips': tips, 'local_promotion_verified': promoted, 'milestones': milestones, 'changed_files': diff,
+    invoked = observations.get('skills_invoked')
+    promotion_skill_seen = None if invoked is None else any(
+        event['skill'] == 'delivery-promote' and event['role'] == 'coordinator' for event in invoked)
+    delivery = {'workflow_skill_evidence': observations.get('workflow_trace'),
+                'promotion_skill_observed': promotion_skill_seen, 'accepted_audit_matches_integrated_commit': bool(accepted_tasks),
+                'seed': seed, 'branch_tips': tips, 'local_promotion_verified': promoted, 'milestones': milestones, 'changed_files': diff,
                 'evidence_files': [str(p.relative_to(repo)) for p in evidence_files]}
     write_result(delivery, raw / 'delivery.json')
     return [
