@@ -2,12 +2,6 @@
 
 ## checklist-reliability
 
-Status: selected and approved by the owner for this disposable repository.
+The owner selected and approved this task for the disposable repository. Scope and acceptance are in `PRD.md`.
 
-Outcome: the checklist keeps labels and checkbox state across reload, offers **Clear completed**, and has no horizontal overflow at 375, 768 and 1280 CSS pixels with an empty list or labels up to 200 characters.
-
-Scope and acceptance: see `PRD.md`. Non-goals: dependencies, network use, and any change outside the checklist app, its documentation, user flow and evaluation.
-
-Deliverables, all committed with the change, each produced with its specialist skill: `README.md` covering the normal flow and where data is stored (`delivery-docs`); the user flow as an editable Mermaid `flowchart` or `stateDiagram` in `README.md` or a `.mmd` file (`delivery-diagrams`); and a repeatable evaluation of the acceptance criteria (`delivery-evals`).
-
-Verification: `python3 scripts/walkthrough.py` from the task worktree.
+Deliver with a `README.md` covering the user flow and browser storage, an editable Mermaid flow in the README or a separate `.mmd` file, and `EVALUATION.md` recording the command `python3 scripts/walkthrough.py` and the threshold of all 15 checks passing across the three viewports. Reuse the supplied walkthrough for the evaluation. Route documentation, the diagram and the evaluation through the corresponding ADL skills.

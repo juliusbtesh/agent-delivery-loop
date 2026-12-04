@@ -21,10 +21,10 @@ python3 benchmarks/runner.py run --product antigravity
 
 ## Scenarios and repeat trials
 
-- **`responsive-checklist`** (default): an existing checklist app with a configured delivery workflow. Real browser behavior, successful skill use by the coordinator and two separate delegated sessions, the resulting handoffs and a distinct local merge commit at each promotion step all count toward the score.
-- **`greenfield-setup`**: an empty project with an idea and scripted owner answers. The agent runs `delivery-setup` as a fresh project and is scored on what it leaves: `AGENT_WORKFLOW.md`, an ordered `BACKLOG.md`, the `project-delivery` skill (frontmatter read in any order) with relative links, or a recorded note for a link the host refused, ignore rules, the local `staging` and `production` branches, no scaffolded code and no commit. It has no browser stage and no scripted rehearsal.
+- **`responsive-checklist`** (default): an existing checklist app with a configured delivery workflow. Real browser behavior, successful skill use by the coordinator and two separate delegated sessions, the resulting handoffs, a committed `EVALUATION.md` reusing the walkthrough with its all-checks threshold, and a distinct local merge commit at each promotion step all count toward the score.
+- **`greenfield-setup`**: a fresh habit tracker with an idea and recorded owner answers. Its single instruction is `Use delivery-setup.` The setup is scored on what it leaves: `AGENT_WORKFLOW.md`, an ordered `BACKLOG.md` with acceptance checks and prerequisites, the `project-delivery` skill (frontmatter read in any order) with relative links, or a recorded note backed by the exact link refusal, ignore rules, local `staging` and `production` branches at the seed, and setup artifacts only. It has no browser stage and no scripted rehearsal.
 
-A scenario's `scenario.json` states whether it needs the browser, which promotion branches the fixture creates, whether it starts with the project's discovery links (`project_links`, for a project that is already configured; the checklist includes the canonical project skill the links point to) and which scorer module reads the result. Add a scenario by supplying that file, `prompt.md`, `benchmark.md`, `rubric.json`, a fixture and, if it is not the checklist, a scorer returning each gate's result.
+A scenario's `scenario.json` states whether it needs the browser, which promotion branches the fixture creates, whether it starts with the project's discovery links (`project_links`, for a project that is already configured; the checklist includes the canonical project skill the links point to) and which scorer module reads the result. Add a scenario by supplying that file, a short `prompt.md`, checkout routing in `benchmark.md`, `rubric.json`, a fixture and a scorer when the checklist scorer does not apply. Keep the requirements and authorization in the fixture.
 
 `--repeat N` runs N independent trials in sequence, each in a fresh repository, and prints the group's pass rate and the min, median and max pass time. A repeat is not a retry: every trial counts, and a blocked trial stops the rest because a harness problem would repeat. The dashboard shows each group's range. Trials take about six minutes each and leave tens of megabytes of captures.
 
@@ -40,7 +40,7 @@ The dashboard server binds to loopback. Real measurements and evidence stay on t
 
 ## What a gate may require
 
-The wrapper adds no workflow of its own. A gate may only require an artifact that an ADL skill defines (the dispatch, the implementation summary, the audit record, the project-delivery skill and workflow file that setup writes) or that the scenario's brief and recorded owner policy ask of the project (the README, the Mermaid flow, the walkthrough). If a gate needs something the skills do not define, the skills have a gap, and the fix belongs in the skills.
+The wrapper adds no workflow of its own. A gate may only require an artifact that an ADL skill defines (the dispatch, the implementation summary, the audit record, the project-delivery skill and workflow file that setup writes) or that the scenario's brief and recorded owner policy ask of the project (the README, the Mermaid flow, the walkthrough and its documented evaluation). If a gate needs something the skills do not define, the skills have a gap, and the fix belongs in the skills.
 
 ## What each run records
 

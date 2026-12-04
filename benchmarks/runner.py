@@ -94,11 +94,11 @@ def reset_fixture(destination, scenario, skill_directory, branches=('staging', '
     git(destination, 'config', 'user.email', 'benchmark@example.invalid')
     git(destination, 'config', 'core.hooksPath', '/dev/null')
     shutil.copytree(ROOT.parent / 'skills', destination / skill_directory)
-    if project_links:
-        # A project that is already configured has its discovery links in place; the agent's sandbox
-        # protects the agent skill directories, so setup reconciles them instead of creating them.
-        for directory in ('.agents/skills', '.claude/skills'):
-            (destination / directory).mkdir(parents=True, exist_ok=True)
+    for directory in ('.agents/skills', '.claude/skills'):
+        # Pre-create the container directories. Fresh setup owns the links,
+        # and its expected refusal is limited to creating those links.
+        (destination / directory).mkdir(parents=True, exist_ok=True)
+        if project_links:
             (destination / directory / 'project-delivery').symlink_to('../../skills/project-delivery')
     git(destination, 'add', '.')
     git(destination, 'commit', '-m', 'Seed benchmark fixture and pinned skills')
@@ -150,6 +150,14 @@ def has_mermaid_flow(path, content):
     else:
         return False
     return bool(re.search(r'^\s*(?:flowchart|graph|stateDiagram(?:-v2)?)\b', source, re.MULTILINE))
+
+
+def has_checklist_evaluation(text):
+    has_command = 'python3 scripts/walkthrough.py' in text
+    threshold = re.search(
+        r'\ball\s+(?:15|fifteen)\s+checks\s+(?:(?:must|should)\s+)?pass\w*\b'
+        r'|\b(?:require[sd]?|pass threshold:?|pass:)\s+15\s*(?:/|of)\s*15\b', text, re.I)
+    return has_command and bool(threshold)
 
 
 def promotion_merges(read_git, tips, seed):
@@ -216,7 +224,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
         # An audit names the commit it reviewed, or the diff it read.
         return verdict == 'accepted' and (real or 'diff' in text.lower())
 
-    complete_tasks = {slug(p) for p in dispatches} & {slug(p) for p in summaries} & {slug(p) for p in audit}
+    complete_tasks = {'checklist-reliability'} & {slug(p) for p in dispatches} & {slug(p) for p in summaries} & {slug(p) for p in audit}
     accepted_tasks = {slug(p) for p in audit if slug(p) in complete_tasks and accepted_audit(p)}
     dispatch_text = '\n'.join(p.read_text(errors='replace')[:64000] for p in dispatches if slug(p) in complete_tasks)
     integration_parents = read_git('rev-list', '--parents', '-n', '1', dev).split()
@@ -242,6 +250,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline):
             for p in diff if p.lower().endswith(('.md', '.mermaid', '.mmd')) and
             p in committed_paths
         ),
+        'evaluation': 'EVALUATION.md' in diff and 'EVALUATION.md' in committed_paths and
+        has_checklist_evaluation(read_git('show', f'{dev}:EVALUATION.md')),
         'local_delivery': promoted,
         # Invoking a skill is not following it: also require what it leaves behind.
         'delivery_loop': None if flow is None else flow and bool(

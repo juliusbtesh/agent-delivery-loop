@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "correctness": [
     "workflow_file",
     "backlog",
@@ -13,8 +13,20 @@
     "zero_interruptions"
   ],
   "skills": {
-    "required": ["delivery-setup"],
+    "required": [
+      "delivery-setup"
+    ],
     "expected": [],
-    "optional": ["delivery-discover", "delivery-backlog", "delivery-docs", "delivery-diagrams", "delivery-evals", "delivery-implement", "delivery-audit", "delivery-loop", "delivery-promote"]
+    "optional": [
+      "delivery-discover",
+      "delivery-backlog",
+      "delivery-docs",
+      "delivery-diagrams",
+      "delivery-evals",
+      "delivery-implement",
+      "delivery-audit",
+      "delivery-loop",
+      "delivery-promote"
+    ]
   }
 }

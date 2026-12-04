@@ -149,7 +149,7 @@ For skill instruction changes, commit them before benchmarking (the runner refus
 
 ## Benchmark the delivery workflow
 
-The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. The checklist scenario gives every agent the same one-line ADL invocation and puts the task and unattended owner policy in the sample repo. The wrapper scores browser behavior, observed skill use, handoffs and local promotion while it records interruptions, timing and usage. The dashboard groups comparable runs by scenario, rubric, routing and ADL revision. Verify the harness offline with the scripted rehearsal before spending model quota.
+The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. The checklist scenario gives every agent the same one-line ADL invocation and puts the task and unattended owner policy in the sample repo. The wrapper scores browser behavior, observed skill use, handoffs, the repeatable evaluation and local promotion while it records interruptions, timing and usage. The dashboard groups comparable runs by scenario, rubric, routing and ADL revision. Verify the harness offline with the scripted rehearsal before spending model quota.
 
 ## Origin
 

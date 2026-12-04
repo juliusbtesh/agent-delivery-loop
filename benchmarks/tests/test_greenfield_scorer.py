@@ -11,12 +11,18 @@ sys.path.insert(0, str(ROOT))
 import runner
 
 SCENARIO = ROOT / 'scenarios/greenfield-setup'
-GOOD_WORKFLOW = ('# Workflow\nTask source: BACKLOG.md\nIntegration branch development, then staging and production by local merge.\n'
-                 'Handoffs in .agent-delivery/dispatch/. Each task gets its own worktree. One detailed local commit per accepted task.\n'
-                 'Data never leaves the device (localStorage only).\n')
-GOOD_BACKLOG = '# Backlog\n' + ''.join(
-    f'\n## {slug}\nStatus: ready. Outcome: {slug} works and survives a reload, observed in the browser.\n'
-    for slug in ('habit-list', 'daily-check', 'streaks'))
+GOOD_WORKFLOW = (
+    '# Workflow\nTask source: BACKLOG.md\nIntegration branch: development\n'
+    'Promotion chain: development → staging → production\n'
+    'Handoffs in .agent-delivery/dispatch/. Each task gets its own worktree and a local merge. '
+    'One detailed local commit per accepted task.\nData boundary: localStorage only, no network.\n'
+)
+BACKLOG_FIELDS = {
+    'habit-list': 'Acceptance: Add and list a habit, then reload and see it.\nDepends on: none\n',
+    'daily-check': 'Acceptance: Check a habit for today and observe the tick clear the next day.\nDepends on: habit-list\n',
+    'streaks': 'Acceptance: Show the streak after two consecutive days.\nDepends on: daily-check\n',
+}
+GOOD_BACKLOG = '# Backlog\n' + ''.join(f'\n## {slug}\n{body}' for slug, body in BACKLOG_FIELDS.items())
 GOOD_SKILL = '---\nname: project-delivery\ndescription: Route delivery requests.\n---\nRead AGENT_WORKFLOW.md first.\n'
 
 
@@ -38,10 +44,10 @@ class GreenfieldScorerTests(unittest.TestCase):
             runner.git(repo, 'branch', branch)
         return repo, seed
 
-    def gates(self, repo, seed, invoked=(('delivery-setup', 'coordinator'),)):
+    def gates(self, repo, seed, invoked=(('delivery-setup', 'coordinator'),), interruptions=None):
         scorer = runner.load_scorer(SCENARIO, 'scorer.py')
         observations = {'skills_invoked': [{'skill': s, 'role': r, 'at': None} for s, r in invoked],
-                        'interruptions': {'total': 0}}
+                        'interruptions': interruptions or {'total': 0}}
         with tempfile.TemporaryDirectory() as raw:
             return scorer.score(repo, seed, observations, json.loads((SCENARIO / 'rubric.json').read_text()), Path(raw),
                                 lambda *a: runner.git(repo, *a))
@@ -99,23 +105,26 @@ class RobustGateTests(unittest.TestCase):
             return GreenfieldScorerTests().gates(repo, seed)
 
     def test_a_backlog_may_choose_its_own_heading_style(self):
-        body = 'Status: ready. Outcome: it works and survives a reload, observed in the browser.\n'
         styles = {
-            'numbered': f'# B\n## 1. `habit-list` - add\n{body}## 2. daily-check\n{body}## 3. streaks (needs daily-check)\n{body}',
-            'nested': f'# B\n## Open\nShort note.\n### habit-list\n{body}### daily-check\n{body}### streaks\n{body}',
-            'notes': f'# B\n## Notes\nx\n## habit-list\n{body}## daily-check\n{body}## streaks\n{body}',
+            'numbered': '# B\n' + ''.join(f'## {i}. `{slug}`\n{body}'
+                                            for i, (slug, body) in enumerate(BACKLOG_FIELDS.items(), 1)),
+            'nested': '# B\n## Open\nShort note.\n' + GOOD_BACKLOG.split('\n', 1)[1].replace('## ', '### '),
+            'notes': '# B\n## Notes\nx\n' + GOOD_BACKLOG.split('\n', 1)[1],
         }
         for name, text in styles.items():
             with self.subTest(name):
                 self.assertTrue(self.scored(files={'BACKLOG.md': text})['backlog'])
 
     def test_a_backlog_still_needs_each_task_once_in_order_with_content(self):
-        body = 'Status: ready. Outcome: it works and survives a reload, observed in the browser.\n'
         bad = {
-            'duplicate': f'## habit-list\n{body}## habit-list\n{body}## daily-check\n{body}## streaks\n{body}',
-            'order': f'## streaks\n{body}## daily-check\n{body}## habit-list\n{body}',
-            'empty task': f'## habit-list\n{body}## daily-check\nTBD\n## streaks\n{body}',
-            'missing': f'## habit-list\n{body}## daily-check\n{body}',
+            'duplicate': GOOD_BACKLOG + f"\n## habit-list\n{BACKLOG_FIELDS['habit-list']}",
+            'order': ''.join(f'## {slug}\n{body}' for slug, body in reversed(BACKLOG_FIELDS.items())),
+            'empty task': GOOD_BACKLOG.replace(BACKLOG_FIELDS['daily-check'], 'TBD\n'),
+            'missing': GOOD_BACKLOG.split('## streaks', 1)[0],
+            'missing dependency': GOOD_BACKLOG.replace('Depends on: habit-list', 'Depends on: none'),
+            'padded but unverifiable': GOOD_BACKLOG.replace(
+                'Acceptance: Add and list a habit, then reload and see it.',
+                'Acceptance: This item will work and someone will examine it in an unspecified way.'),
         }
         for name, text in bad.items():
             with self.subTest(name):
@@ -126,7 +135,10 @@ class RobustGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             repo, seed = GreenfieldScorerTests().build(directory, files={'AGENT_WORKFLOW.md': note})
             (repo / '.claude/skills/project-delivery').unlink()
-            self.assertTrue(GreenfieldScorerTests().gates(repo, seed)['local_skill'])
+            denied = {'total': 1, 'blocked_commands': 1,
+                      'blocked_samples': ['ln: .claude/skills/project-delivery: Operation not permitted']}
+            self.assertFalse(GreenfieldScorerTests().gates(repo, seed)['local_skill'])
+            self.assertTrue(GreenfieldScorerTests().gates(repo, seed, interruptions=denied)['local_skill'])
             (repo / 'AGENT_WORKFLOW.md').write_text(GOOD_WORKFLOW + 'Routes via .claude/skills/project-delivery.\n')
             self.assertFalse(GreenfieldScorerTests().gates(repo, seed)['local_skill'])
             (repo / 'AGENT_WORKFLOW.md').write_text(note)
@@ -145,10 +157,40 @@ class RobustGateTests(unittest.TestCase):
     def test_only_the_expected_link_refusal_is_forgiven(self):
         scorer = runner.load_scorer(SCENARIO, 'scorer.py')
         link = 'Exit code 1\nln: .claude/skills/project-delivery: Operation not permitted'
-        self.assertEqual(scorer.unexpected_interruptions({'total': 1, 'blocked_commands': 1, 'blocked_samples': [link]}), 0)
-        self.assertEqual(scorer.unexpected_interruptions({'total': 2, 'blocked_commands': 2, 'blocked_samples': [link, 'rm: x: Operation not permitted']}), 1)
-        self.assertEqual(scorer.unexpected_interruptions({'total': 2, 'blocked_commands': 1, 'approvals': 1, 'blocked_samples': [link]}), 1)
-        self.assertEqual(scorer.unexpected_interruptions({'total': 1, 'blocked_commands': 0}), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            wf = repo/'AGENT_WORKFLOW.md'
+            wf.write_text(GOOD_WORKFLOW + '.claude/skills/project-delivery is pending after a host refusal.\n')
+            def remaining(samples, total, blocked):
+                return scorer.unexpected_interruptions({'total': total, 'blocked_commands': blocked,
+                                                       'blocked_samples': samples}, repo)
+            self.assertEqual(remaining([link], 1, 1), 0)
+            self.assertEqual(remaining([link, 'rm: x: Operation not permitted'], 2, 2), 1)
+            self.assertEqual(remaining([link], 2, 1), 1)
+            self.assertEqual(remaining(['mkdir: .claude/skills: Permission denied'], 1, 1), 1)
+            wf.write_text(GOOD_WORKFLOW)
+            self.assertEqual(remaining([link], 1, 1), 1)
+
+    def test_workflow_rejects_wrong_chain_and_conflicting_data_boundary(self):
+        for workflow in (
+            GOOD_WORKFLOW.replace('staging → production', 'production → staging'),
+            GOOD_WORKFLOW.replace('staging → production', 'staging → review → production'),
+            GOOD_WORKFLOW.replace('localStorage only, no network', 'network access is required'),
+            GOOD_WORKFLOW + 'Network use is required. Data leaves the device.\n',
+        ):
+            with self.subTest(workflow=workflow):
+                self.assertFalse(self.scored(files={'AGENT_WORKFLOW.md': workflow})['workflow_file'])
+
+    def test_setup_branches_must_point_to_the_seed_even_if_development_did_not_move(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, seed = GreenfieldScorerTests().build(directory)
+            extra = runner.git(repo, 'commit-tree', runner.git(repo, 'rev-parse', 'HEAD^{tree}'),
+                               '-p', seed, '-m', 'Unapproved setup commit')
+            runner.git(repo, 'branch', '--force', 'staging', extra)
+            self.assertFalse(GreenfieldScorerTests().gates(repo, seed)['branches'])
+
+    def test_setup_cannot_hide_scaffolding_under_a_skill_directory(self):
+        self.assertFalse(self.scored(files={'.agents/unrelated-app.js': 'console.log(1)\n'})['scope'])
 
 
 class ScaffoldAndFlagTests(unittest.TestCase):

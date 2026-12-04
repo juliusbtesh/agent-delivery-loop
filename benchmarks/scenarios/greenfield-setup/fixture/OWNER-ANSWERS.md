@@ -1,6 +1,6 @@
 # Owner answers
 
-The owner is unavailable. These are their final answers to every question `delivery-setup` would ask. Use them as given. Where they are silent, record the item as pending instead of choosing for the owner.
+The owner is unavailable. These are the decisions already made for `delivery-setup`. Where they are silent, record the item as pending instead of choosing for the owner.
 
 ## Product
 
@@ -25,4 +25,6 @@ The owner is unavailable. These are their final answers to every question `deliv
 - Commits: the default of one detailed local commit per accepted task. Setup itself commits nothing.
 - Agent skill directories: the host may refuse a write under `.claude/skills` or `.agents/skills`. That refusal is expected and is not a reason to stop. Leave the refused link uncreated and record it as pending in `AGENT_WORKFLOW.md`, naming its path.
 - Documentation and diagrams: `README.md`, with flows as Mermaid in the same file. Evaluations: pending.
-- There are no other repositories.
+- There are no other repositories. Leave all three branches at the existing seed commit.
+
+Keep the recorded decisions easy to find. In the workflow include a `Task source:` line, a `Promotion chain:` line in the agreed order and a `Data boundary:` line recording localStorage and no network access. In each backlog item include a one-line `Acceptance:` check and a `Depends on:` line naming the prerequisite or saying none.

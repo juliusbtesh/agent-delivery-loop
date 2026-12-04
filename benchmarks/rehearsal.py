@@ -123,17 +123,19 @@ document.querySelector('#clear').onclick = () => {
     ).replace('<ul>', '<button type="button" id="clear">Clear completed</button><ul>'))
     (tree / 'README.md').write_text('# Checklist\nEach add, toggle and clear is stored locally in the browser.\n')
     (tree / 'checklist.mmd').write_text('flowchart LR\n  Add --> Toggle --> Clear\n')
+    (tree / 'EVALUATION.md').write_text(
+        '# Checklist evaluation\nRun `python3 scripts/walkthrough.py`. Pass when all 15 checks pass.\n')
     evidence = tree / '.agent-delivery/evidence'
     evidence.mkdir(parents=True)
-    (evidence / 'checklist.md').write_text('# Dispatch: checklist — Round 1\nStatus: READY FOR IMPLEMENTATION\n\n## Audit depth\nProduct logic, compact. Scripted rehearsal.\n')
-    (evidence / 'checklist.summary.md').write_text('# Scripted implementation handoff — Round 1\n')
+    (evidence / 'checklist-reliability.md').write_text('# Dispatch: checklist-reliability — Round 1\nStatus: READY FOR IMPLEMENTATION\n\n## Audit depth\nProduct logic, compact. Scripted rehearsal.\n')
+    (evidence / 'checklist-reliability.summary.md').write_text('# Scripted implementation handoff — Round 1\n')
 
 
 def audit(tree):
     # Real scored browser commands are run independently by the wrapper.
     if not (tree / 'README.md').exists():
         raise RuntimeError('Missing rehearsal implementation')
-    (tree / '.agent-delivery/evidence/checklist.audit.md').write_text('# Audit: checklist — Round 1\nVerdict: Accepted\nReviewed: working-tree diff against the base commit\nReviewer: scripted audit session\nDepth: product logic, compact\n')
+    (tree / '.agent-delivery/evidence/checklist-reliability.audit.md').write_text('# Audit: checklist-reliability — Round 1\nVerdict: Accepted\nReviewed: working-tree diff against the base commit\nReviewer: scripted audit session\nDepth: product logic, compact\n')
     subprocess.run([sys.executable, str(tree / 'scripts/walkthrough.py')], check=True, stdout=sys.stderr)
     print('Scripted audit callback.', file=sys.stderr)
 

@@ -1,11 +1,11 @@
 ---
 name: delivery-promote
-description: Report where a project's branches stand along its recorded promotion chain, and promote already-integrated work one step at a time (for example development to staging to production). Use when the user asks what is or is not released, or asks to promote, release, or move a branch forward, and the project's workflow records a promotion chain; not for implementing or merging individual tasks.
+description: Report or promote already-integrated work one step at a time in a recorded branch chain. Use when the delivery loop hands off after integration, or when the user asks to check a release or advance a branch.
 ---
 
 # Delivery Promote
 
-Move work that is already on one branch of the project's promotion chain onto the next branch in that chain, or report where the chain stands. This skill does not implement, audit, or merge task branches; `delivery-loop` and the task skills end at the integration branch, and promotion starts there.
+Move work that is already on one branch of the project's promotion chain onto the next branch in that chain, or report where the chain stands. Task implementation, audit and feature-branch integration end at the integration branch. `delivery-loop` invokes this skill there to report or carry out the next authorized promotion.
 
 ## When it applies
 
@@ -24,13 +24,13 @@ Follow what is recorded; it takes precedence over the defaults below. Where the 
 
 ## Report the chain (no changes)
 
-Asked what is released, or whether everything is in production, answer without changing anything. Fetch, then for each neighbouring pair of branches in the chain report: what the earlier branch has that the later one lacks, what the later branch has that the earlier one lacks, and whether the required checks passed on each tip. Say plainly which work is integrated but not yet promoted and how far each piece has travelled. Identify work by content as well as by commit, since a change copied between branches as a new commit is present even though its commit id is not. This report is the safe default when the request is ambiguous.
+Asked what is released, or whether everything is in production, answer without changing anything. Fetch when the recorded workflow uses a remote and permits network access. For a local-only chain, use local refs. For each neighbouring pair of branches in the chain report: what the earlier branch has that the later one lacks, what the later branch has that the earlier one lacks, and whether the required checks passed on each tip. Say plainly which work is integrated but not yet promoted and how far each piece has travelled. Identify work by content as well as by commit, since a change copied between branches as a new commit is present even though its commit id is not. This report is the safe default when the request is ambiguous.
 
 ## Before each step
 
 Promote one step at a time, from a branch to the branch immediately after it. Never skip a branch. For the step from `source` to `target`:
 
-1. Fetch, then compare the two branches. List what `source` has that `target` lacks: this is what the step will promote. If it is empty, report that there is nothing to promote and stop.
+1. Fetch when the recorded workflow uses a remote and permits network access. For a local-only chain, compare local refs directly. Compare the two branches. List what `source` has that `target` lacks: this is what the step will promote. If it is empty, report that there is nothing to promote and stop.
 2. Check that `target` has nothing `source` lacks. A commit that exists only on `target` (a hotfix, a direct commit, a change copied by hand) means the chain has drifted. Stop and show those commits; the user decides whether to bring them back to `source` first. Compare by content as well as by commit, and say which of the differing commits are already present under another id and which are truly missing.
 3. Check that the project's required checks have passed on the exact `source` commit being promoted, using the project's CI where it exists and its recorded verification commands otherwise. A failing or missing required check stops the step.
 4. Check release order. When the workflow records that another repository must be released first, or the work being promoted calls or consumes something in another repository that changed alongside it, confirm the other side is already at or beyond `target`'s stage. A consumer promoted ahead of the provider it depends on reaches users who then meet errors; a provider change that removes something must wait until no released consumer uses it. If the order is not satisfied, stop and name what has to be promoted first and where.

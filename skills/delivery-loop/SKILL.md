@@ -5,7 +5,7 @@ description: Coordinate a bounded implementation and independent audit loop for 
 
 # Delivery Loop
 
-Coordinate the existing `delivery-backlog`, `delivery-implement`, and `delivery-audit` skills. The coordinator owns task selection, handoffs, stopping conditions, and final status; it does not substitute its own verdict for the audit.
+Coordinate the existing `delivery-backlog`, `delivery-implement`, and `delivery-audit` skills. The coordinator owns task selection, handoffs, stopping conditions, and final status; it does not substitute its own verdict for the audit. When the project records a promotion chain, plan the handoff to `delivery-promote` after integration.
 
 ## Configure
 
@@ -39,7 +39,7 @@ When a run includes tasks in more than one repository that depend on each other,
 
 ## After the run
 
-A run is not finished when its tasks are accepted. Accepted work sits on feature branches until it is integrated, and integrated work sits on the integration branch until it is promoted. Carry the run through the steps below in order, stopping for the user where stated, so that the tail of the process is not left to be worked out by hand.
+Accepted work stays on its feature branch until the separately authorized integration. After integration, use the recorded promotion chain, if any, and hand it off as described below.
 
 ### Integrate
 
@@ -63,6 +63,6 @@ A task's worktree and feature branch outlive acceptance only until the work is m
 
 ### Hand off to promotion
 
-When the project records no promotion chain, omit promotion from the report. Otherwise, use `delivery-promote` for the handoff. The coordinator must invoke that skill before moving any promotion branch. A recorded go-ahead grants permission for its named step and still requires the promotion skill's comparisons, worktree and checks.
+When the project records a promotion chain, invoke `delivery-promote` after integration and before issuing any command that moves a promotion branch. That skill owns promotion, including the decision to report only or stop. A recorded go-ahead grants permission for its named step and still requires the comparisons, worktree and checks. When the project has no promotion chain, omit promotion from the report.
 
 For each consecutive step, confirm that the workflow allows the agent to carry it out and that the owner gave the go-ahead for that source, target and condition. Apply `delivery-promote` one step at a time while those conditions hold. At the first step without a go-ahead, use the skill's report mode and say what remains, what is needed and who carries it out.

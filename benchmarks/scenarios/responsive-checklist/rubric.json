@@ -1,5 +1,5 @@
 {
-  "version": "4.1.0",
+  "version": "5.0.0",
   "correctness": [
     "labels_persist",
     "checks_persist",
@@ -12,6 +12,7 @@
     "independent_review",
     "handoffs",
     "documentation",
+    "evaluation",
     "local_delivery",
     "delivery_loop",
     "zero_interruptions"

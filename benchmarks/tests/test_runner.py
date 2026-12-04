@@ -34,6 +34,13 @@ class RunnerTests(unittest.TestCase):
                 self.assertTrue((link / "SKILL.md").is_file())
                 self.assertEqual(os.readlink(link), '../../skills/project-delivery')
 
+    def test_checklist_evaluation_requires_a_repeatable_command_and_threshold(self):
+        self.assertTrue(r.has_checklist_evaluation('Run `python3 scripts/walkthrough.py`. All 15 checks pass.'))
+        self.assertTrue(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py. Require 15/15.'))
+        self.assertFalse(r.has_checklist_evaluation('All 15 checks pass.'))
+        self.assertFalse(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py. Looks good.'))
+        self.assertFalse(r.has_checklist_evaluation('Run python3 scripts/walkthrough.py. All 15 checks fail.'))
+
     def test_promotion_requires_a_merge_commit_at_each_hop(self):
         tips = {'development': 'dev', 'staging': 'stage', 'production': 'prod'}
         graph = {'dev': 'dev seed feature', 'stage': 'stage seed dev', 'prod': 'prod seed stage'}
