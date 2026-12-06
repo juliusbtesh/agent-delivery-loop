@@ -230,6 +230,7 @@
     "scenario": "sample-notes",
     "result": "passed",
     "started_at": "2025-02-05T15:40:00Z",
+    "routing_sha256": "175e61a05a00example",
     "wall_clock_cap_seconds": 900,
     "elapsed_seconds": 321,
     "setup_seconds": 5.2,

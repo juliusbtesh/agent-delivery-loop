@@ -44,6 +44,44 @@ h1 { font-size: clamp(2.45rem, 5vw, 3.5rem); line-height: .97; font-weight: 760;
   border-bottom: 2px solid transparent; padding: 9px 2px 11px; margin-bottom: -1px; }
 .view-nav button[aria-pressed="true"] { color: var(--accent-dark); border-bottom-color: var(--accent); }
 .panel { min-width: 0; }
+.shared-filters, .pair-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.shared-filters { margin-bottom: 16px; }
+.shared-filters label, .pair-controls label {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: .81rem;
+  font-weight: 650;
+  min-width: 0;
+}
+.shared-filters select, .pair-controls select {
+  border: 1px solid #d9dbe7;
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  min-height: 40px;
+  min-width: 0;
+  width: 100%;
+  padding: 6px 9px;
+  font-size: .875rem;
+  font-weight: 550;
+}
+.compare-panel { margin-bottom: 16px; }
+.compare-panel .empty { padding-top: 0; line-height: 1.45; }
+.pair-controls { padding: 0 21px 14px; }
+.pair-grid { table-layout: fixed; }
+.pair-grid th, .pair-grid td { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.pair-grid thead td { width: 24%; background: #f9f9fc; }
+.pair-heading { vertical-align: top; }
+.pair-heading strong { display: block; margin-bottom: 6px; color: var(--ink); font-size: .95rem; }
+.pair-heading .quiet-button { padding: 5px 8px; }
+.pair-grid tbody tr:nth-child(even) td { background: #fcfbff; }
+.pair-grid tbody tr:last-child th { border-radius: 0 0 0 14px; }
+.pair-grid tbody tr:last-child td:last-child { border-radius: 0 0 14px 0; }
 .panel-heading { padding: 20px 21px 12px; display: flex; align-items: start; justify-content: space-between; gap: 12px; }
 h2 { font-size: 1.22rem; letter-spacing: -.035em; }
 h3 { font-size: 1.03rem; letter-spacing: -.025em; }
@@ -112,19 +150,34 @@ dialog { width: min(850px,calc(100% - 26px)); max-height: 88dvh; border: 1px sol
 dialog[open] { display: grid; grid-template-rows: auto minmax(0,1fr); }
 body:has(dialog[open]) { overflow: hidden; }
 dialog::backdrop { background: #1a142d95; }
-.dialog-header { display: flex; justify-content: space-between; align-items: start; gap: 20px; padding: 21px; border-bottom: 1px solid var(--line); background: var(--surface); }
-#detail-content { display: grid; gap: 19px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px 21px 23px; }
+.dialog-header { min-width: 0; display: flex; justify-content: space-between; align-items: start; gap: 20px; padding: 21px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.dialog-header > div { min-width: 0; overflow-wrap: anywhere; }
+#close-detail { flex: none; }
+#detail-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 19px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px 21px 23px; }
+.detail-section { min-width: 0; }
+.detail-section dd, .detail-section li { overflow-wrap: anywhere; }
 .detail-section h3 { margin-bottom: 7px; }
 .detail-section p { color: var(--muted); line-height: 1.45; margin-top: 5px; font-size: .875rem; overflow-wrap: anywhere; }
 .detail-section ul { padding-left: 18px; margin: 7px 0 0; line-height: 1.48; font-size: .875rem; }
 .detail-section dt, .detail-section dd { margin: 0; }.detail-section dl { display: grid; grid-template-columns: minmax(100px,auto) 1fr; gap: 5px 16px; font-size: .875rem; }
 .detail-section table th:first-child, .detail-section table td:first-child { padding-left: 8px; }
 .detail-section table td, .detail-section table th { padding: 7px 8px; }
+.detail-section > table { table-layout: fixed; }
+.detail-section > table :is(th,td) { white-space: normal; overflow-wrap: anywhere; }
 .detail-section pre { white-space: pre-wrap; word-break: break-word; color: var(--muted); background: #f5f4f9; padding: 9px; border-radius: 7px; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; clip: rect(0,0,0,0); overflow: hidden; }
 @media (max-width: 870px) { .topbar-inner,.shell { padding-left: 20px; padding-right: 20px; } }
 @media (max-width: 580px) {
   .shell { padding: 27px 13px; }.topbar-inner { padding: 0 13px; }.intro { align-items: start; flex-direction: column; }.intro p { font-size: .9rem; }
+  .shared-filters { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .pair-controls { gap: 8px; padding: 0 14px 12px; }
+  .pair-grid th, .pair-grid td { padding: 8px 7px; }
+  .pair-grid :is(th,td):first-child { padding-left: 14px; }
+  .pair-grid :is(th,td):last-child { padding-right: 10px; }
+  .pair-grid thead td { width: 29%; }
+  .pair-heading .quiet-button { padding-inline: 6px; }
+  .dialog-header { padding: 14px; gap: 10px; }
+  #detail-content { padding: 14px; }
   .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }.metric { padding: 12px; }
   .panel-heading { padding: 14px; flex-wrap: wrap; }.chart-layout { margin-left: 12px; margin-right: 12px; column-gap: 7px; }.bars { gap: 2px; }
   .bar-value { font-size: .64rem; }.bar-label { font-size: .66rem; }.bar-date { display: none; }

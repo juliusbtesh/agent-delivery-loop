@@ -27,17 +27,32 @@
       <button type="button" data-view="overview" aria-pressed="true" aria-controls="overview-view">Overview</button>
       <button type="button" data-view="history" aria-pressed="false" aria-controls="history-view">Run history</button>
     </nav>
+    <div class="shared-filters" aria-label="Run filters">
+      <label for="scenario">Scenario<select id="scenario"></select></label>
+      <label for="cohort">Comparison group<select id="cohort"></select></label>
+    </div>
     <section id="overview-view" aria-label="Overview">
+      <section class="panel compare-panel" aria-labelledby="compare-title">
+        <div class="panel-heading">
+          <h2 id="compare-title">Compare two runs</h2>
+        </div>
+        <p id="pair-message" class="empty" role="status" hidden></p>
+        <div id="pair-controls" class="pair-controls" hidden>
+          <label for="pair-first">Run A<select id="pair-first"></select></label>
+          <label for="pair-second">Run B<select id="pair-second"></select></label>
+        </div>
+        <div id="pair-summary"></div>
+      </section>
       <section class="metrics" id="metrics" aria-label="Run summary"></section>
       <article class="panel chart-panel">
         <div class="panel-heading">
-          <div><h2>Run comparison</h2><p id="chart-caption">Latest measured runs</p></div>
+          <div><h2>Recent runs</h2><p id="chart-caption">Latest measured runs</p></div>
           <div class="segmented chart-toggle" id="metric-control" aria-label="Chart metric">
             <button type="button" data-metric="runtime" aria-pressed="true">Runtime</button>
             <button type="button" data-metric="uncached" aria-pressed="false">Uncached input</button>
           </div>
         </div>
-        <div id="chart" aria-label="Interactive run comparison chart"></div>
+        <div id="chart" aria-label="Recent runs chart"></div>
         <div id="selection" class="run-strip" aria-label="Selected run"></div>
       </article>
     </section>
@@ -46,7 +61,6 @@
         <div><h2 id="runs-title">Run history</h2><p id="run-count"></p></div>
         <div class="filters">
           <label><span class="sr-only">Search runs</span><input id="query" type="search" placeholder="Search runs"></label>
-          <label><span class="sr-only">Comparison group</span><select id="cohort"></select></label>
           <label><span class="sr-only">Product</span><select id="product"><option value="">All products</option></select></label>
           <label><span class="sr-only">Outcome</span><select id="outcome"><option value="">All outcomes</option></select></label>
         </div>

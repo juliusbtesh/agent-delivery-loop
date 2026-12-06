@@ -17,6 +17,8 @@ let activeView = 'overview';
 let page = 1;
 const pageSize = 6;
 let selected = null;
+let pair = [null, null];
+let detailOrigin = null;
 let refreshing = false;
 let cohortChosen = false;
 
@@ -70,13 +72,22 @@ function pick(key, group) {
   control?.focus();
 }
 function resetFilters() {
-  for (const id of ['product', 'outcome', 'query']) byId(id).value = '';
+  for (const id of ['product', 'outcome', 'query', 'scenario', 'cohort']) byId(id).value = '';
   cohortChosen = false;
+  pair = [null, null];
+}
+function scenarioRuns() {
+  const scenario = byId('scenario').value;
+  return (records[source] ?? []).filter(run => !scenario || run.scenario === scenario);
 }
 // Runs are only comparable inside one scenario, rubric, routing text and ADL revision.
 function scoped() {
-  const value = byId('cohort').value;
-  return (records[source] ?? []).filter(run => !value || run.cohort === value);
+  const group = byId('cohort').value;
+  return scenarioRuns().filter(run => !group || run.cohort === group);
+}
+function eligibleForPair(run) {
+  // Examples are treated as inspectable by the catalog, including synthetic failures.
+  return run.comparable && run.result === 'passed';
 }
 function options(id, values, empty, format) {
   const select = byId(id);
@@ -90,10 +101,25 @@ function updateFilters() {
   options('product', [...products.keys()].filter(Boolean).sort(), 'All products', value => products.get(value));
   options('outcome', [...new Set(runs.map(run => run.result).filter(Boolean))].sort(),
     'All outcomes', value => names[value] ?? pretty(value));
-  const groups = [...new Set(runs.map(run => run.cohort))];
-  options('cohort', groups, 'All comparison groups', value => value);
-  // Open on the newest group so the chart never mixes incompatible runs.
-  if (!cohortChosen && groups.length) byId('cohort').value = runs[0].cohort;
+  options('scenario', [...new Set(runs.map(run => run.scenario).filter(Boolean))], 'All scenarios', pretty);
+  updateGroups();
+}
+function updateGroups() {
+  const groups = new Map();
+  for (const run of scenarioRuns()) {
+    groups.set(run.cohort, (groups.get(run.cohort) ?? 0) + Number(eligibleForPair(run)));
+  }
+  const select = byId('cohort');
+  const previous = select.value;
+  options('cohort', [...groups.keys()], 'All comparison groups', value => {
+    const [scenario, ...scope] = value.split(' · ');
+    return [pretty(scenario), ...scope, groups.get(value) + ' eligible'].join(' · ');
+  });
+  if ((previous && !groups.has(previous)) || (!previous && !cohortChosen)) {
+    const [first] = groups.keys();
+    const latestPair = [...groups].find(([, count]) => count >= 2);
+    select.value = latestPair?.[0] ?? first ?? '';
+  }
 }
 function filtered() {
   const query = byId('query').value.trim().toLowerCase();
@@ -127,6 +153,11 @@ function metrics(runs) {
 }
 function comparison(runs) {
   const plot = byId('chart');
+  if (!byId('cohort').value && runs.length) {
+    byId('chart-caption').textContent = 'Runs within one comparison group';
+    plot.replaceChildren(node('p', 'Choose a comparison group to chart its runs.', 'empty'));
+    return;
+  }
   const limit = matchMedia('(max-width: 580px)').matches ? 5 : 8;
   const get = run => metric === 'runtime' ? run.elapsed_seconds :
     run.usage.coverage === 'complete' ? run.usage.tokens.uncached_input : null;
@@ -205,7 +236,8 @@ function selection(run) {
   }
   const more = node('button', 'Run details', 'detail-button');
   more.type = 'button';
-  more.addEventListener('click', () => details(run));
+  more.id = 'selected-run-detail';
+  more.addEventListener('click', () => details(run, '#selected-run-detail'));
   panel.replaceChildren(identity, summary, more);
   if (run.blocker) panel.append(node('p', run.blocker, 'selected-note'));
   if (!run.comparable) panel.append(node('p', 'Not comparable: ' + run.not_comparable_reason, 'selected-note'));
@@ -234,6 +266,83 @@ function table(headers, rows) {
   element.append(head, body);
   return element;
 }
+function gateScore(score) {
+  return Number.isFinite(score?.passed_gates) && Number.isFinite(score?.total_gates)
+    ? score.passed_gates + '/' + score.total_gates + ' gates passed' : '—';
+}
+function qualityScore(quality) {
+  if (!quality) return '—';
+  const score = quality.score ? quality.score.passed + '/' + quality.score.total : 'Unverified';
+  return score + (quality.source === 'retrospective' ? ' · replay' : ' · measured');
+}
+function pairComparison(runs) {
+  const eligible = byId('cohort').value ? runs.filter(eligibleForPair) : [];
+  const message = byId('pair-message');
+  const ready = eligible.length >= 2;
+  message.hidden = ready;
+  byId('pair-controls').hidden = !ready;
+  const summary = byId('pair-summary');
+  if (!ready) {
+    pair = [null, null];
+    message.textContent = !runs.length ? 'No runs match these filters.' : !byId('cohort').value
+      ? 'Choose one comparison group to compare its runs.'
+      : eligible.length ? 'Only one run is eligible. A comparison needs two eligible runs in this group.'
+      : 'This group has no eligible runs. You can still inspect its history and evidence.';
+    summary.replaceChildren();
+    return;
+  }
+  const chosen = pair.map(key => eligible.find(run => run.key === key));
+  chosen[0] ??= eligible.find(run => run !== chosen[1]);
+  chosen[1] = chosen[1] && chosen[1] !== chosen[0] ? chosen[1] : eligible.find(run => run !== chosen[0]);
+  pair = chosen.map(run => run.key);
+  ['pair-first', 'pair-second'].forEach((id, index) => {
+    const select = byId(id);
+    select.replaceChildren(...eligible.filter(run => run.key !== pair[1 - index]).map(run =>
+      new Option([label(run), run.case && 'Case ' + run.case.toUpperCase(),
+        run.trial?.index && 'Trial ' + run.trial.index, when(run.started_at)].filter(Boolean).join(' · '), run.key)));
+    select.value = pair[index];
+  });
+  const table = node('table', null, 'pair-grid');
+  table.setAttribute('aria-labelledby', 'compare-title');
+  const head = node('thead');
+  const headings = node('tr');
+  headings.append(node('td'));
+  [0, 1].forEach(index => {
+    const heading = node('th', null, 'pair-heading');
+    heading.scope = 'col';
+    const run = chosen[index];
+    const button = node('button', 'Run details', 'quiet-button');
+    button.type = 'button';
+    button.id = index === 0 ? 'pair-first-detail' : 'pair-second-detail';
+    button.setAttribute('aria-label', 'Run details for run ' + (index === 0 ? 'A' : 'B') + ': ' + label(run));
+    button.addEventListener('click', () => details(run, '#' + button.id));
+    heading.append(node('strong', label(run)), button);
+    headings.append(heading);
+  });
+  head.append(headings);
+  const body = node('tbody');
+  const rows = [
+    ['Original delivery', run => badge(run.result)],
+    ['Replay verdict', run => node('span', gateScore(run.scoring_replay))],
+    ['Execution quality', run => node('span', qualityScore(run.execution_quality))],
+    ['Runtime', run => node('span', duration(run.elapsed_seconds))],
+    ['Uncached input', run => node('span', numeric(run.usage.tokens.uncached_input))],
+  ];
+  for (const [title, format] of rows) {
+    const row = node('tr');
+    const heading = node('th', title);
+    heading.scope = 'row';
+    row.append(heading);
+    for (const run of chosen) {
+      const cell = node('td');
+      cell.append(format(run));
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(head, body);
+  summary.replaceChildren(table);
+}
 function history(runs) {
   byId('run-count').textContent = runs.length + (runs.length === 1 ? ' run' : ' runs');
   const pageTotal = Math.max(1, Math.ceil(runs.length / pageSize));
@@ -255,18 +364,15 @@ function history(runs) {
     button.dataset.runKey = run.key;
     button.addEventListener('click', () => {
       pick(run.key, '#run-table');
-      details(run);
+      details(run, '#run-table [data-run-key="' + CSS.escape(run.key) + '"]');
     });
     model.append(button, node('small', product(run)), node('small', when(run.started_at, true), 'mobile-date'));
     const tokens = node('div', numeric(run.usage.tokens.uncached_input, true));
     tokens.append(node('small', coverageNames[run.usage.coverage] ?? 'Unknown'));
-    const quality = run.execution_quality?.score;
     const outcome = node('div');
     outcome.append(badge(run.result));
-    if (quality) {
-      const source = run.execution_quality.source === 'retrospective' ? ' · replay' : '';
-      outcome.append(node('small', 'Quality ' + quality.passed + '/' + quality.total + source));
-    }
+    if (run.scoring_replay) outcome.append(node('small', 'Replay ' + gateScore(run.scoring_replay)));
+    if (run.execution_quality) outcome.append(node('small', 'Quality ' + qualityScore(run.execution_quality)));
     return {selected: run.key === selected, cells: [when(run.started_at), model, pretty(run.scenario) + (run.case ? ' · ' + run.case.toUpperCase() : ''), outcome,
       duration(run.elapsed_seconds), tokens]};
   });
@@ -287,17 +393,18 @@ function roleLabel(role) {
   if (!role || role === '/root') return 'Coordinator';
   return pretty(role.replace(/^\/root\//, ''));
 }
-function details(run) {
+function details(run, origin) {
+  detailOrigin = origin;
   byId('detail-title').textContent = label(run);
   byId('detail-subtitle').textContent = product(run) + ' · ' + when(run.started_at);
   const outer = byId('detail-content');
   outer.replaceChildren();
-  const general = section(outer, 'Delivery');
+  const general = section(outer, 'Original delivery');
   general.append(badge(run.result));
   if (run.scoring_replay) {
-    const replay = run.scoring_replay;
-    general.append(node('p', 'Offline replay: ' + replay.passed_gates + '/' + replay.total_gates
-      + ' gates passed · scorer ' + replay.scorer_revision?.slice(0, 12)));
+    const replay = section(outer, 'Replay verdict');
+    const scorer = run.scoring_replay.scorer_revision?.slice(0, 12);
+    replay.append(node('p', gateScore(run.scoring_replay) + (scorer ? ' · scorer ' + scorer : '')));
   }
   definitions(general, [['Scenario', pretty(run.scenario)], ['Run ID', run.run_id],
     ['ADL revision', run.adl_revision?.slice(0, 12) ?? '—'], ['Protocol / rubric', (run.protocol ?? '—') + ' / ' + (run.rubric_version ?? '—')],
@@ -474,6 +581,7 @@ function details(run) {
     evidence.append(list);
   }
   byId('details').showModal();
+  byId('close-detail').focus();
   outer.scrollTop = 0;
 }
 function paint() {
@@ -494,6 +602,7 @@ function paint() {
     button.setAttribute('aria-pressed', String(button.dataset.metric === metric));
   });
   if (activeView === 'overview') {
+    pairComparison(runs);
     metrics(runs);
     comparison(runs);
     selection(runs.find(run => run.key === selected));
@@ -543,10 +652,32 @@ byId('view-control').addEventListener('click', event => {
 });
 byId('page-previous').addEventListener('click', () => { page--; paint(); });
 byId('page-next').addEventListener('click', () => { page++; paint(); });
-for (const id of ['query', 'product', 'outcome', 'cohort']) byId(id).addEventListener('input', () => {
-  if (id === 'cohort') cohortChosen = true;
+for (const id of ['query', 'product', 'outcome']) byId(id).addEventListener('input', () => {
   page = 1;
   if (source) paint();
+});
+byId('scenario').addEventListener('change', () => {
+  cohortChosen = false;
+  page = 1;
+  updateGroups();
+  paint();
+});
+byId('cohort').addEventListener('change', () => {
+  cohortChosen = true;
+  page = 1;
+  paint();
+});
+['pair-first', 'pair-second'].forEach((id, index) => byId(id).addEventListener('change', event => {
+  pair[index] = event.currentTarget.value;
+  pairComparison(scoped());
+}));
+byId('details').addEventListener('close', () => {
+  if (detailOrigin) {
+    const origin = document.querySelector(detailOrigin);
+    if (origin) origin.focus();
+    else byId('cohort').focus();
+  }
+  detailOrigin = null;
 });
 byId('close-detail').addEventListener('click', () => byId('details').close());
 byId('refresh').addEventListener('click', load);

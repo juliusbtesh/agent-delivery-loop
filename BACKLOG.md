@@ -22,3 +22,11 @@ Record the product and host version, exact model ID or displayed label, observab
 Use small, offline fixtures, preflight the tools and declare local Git permissions in the disposable project before starting. The wrapper never waits for an owner decision. Use a 15-minute per-run safety ceiling during calibration, including review, remediation and external scoring. Establish the comparison budget from baseline evidence. Preserve historical runs under their original budgets. Count every trial within its stated run budget. Allow one planned remediation round and no automatic retries or deadline extensions.
 
 Enforce deadlines outside the agent. At timeout, stop the run and its managed subprocesses, record the last completed stage and available usage, and score the scenario as timed out. Record an unmet prerequisite as blocked. Both outcomes must produce a report, even when no task artifacts are available. If the reference scenario routinely approaches the cap, simplify the scenario before using it as a baseline.
+
+## Make benchmark runs easier to compare
+
+Status: done on the dashboard task branch. Independent audit passed and the owner approved the rendered comparison. Bring scenario and comparison-group selection into the shared dashboard controls, with the same selection available in Overview and Run history. Make it easy to find and compare two runs in the same group. Give the original delivery verdict, replay verdict, and execution quality distinct labels. Keep runtime and usage visible in the comparison, with detailed evidence reachable from each run.
+
+Acceptance: starting on Overview, select a scenario and a group, compare two eligible runs, open the evidence for one, then return with the selection intact. A group with one run explains why no comparison is available. Verify original scores, replay scores, and quality results with existing local and example reports. Review keyboard navigation, the run detail header, and the comparison walkthrough at 375, 768, and 1280 px. Save rendered evidence locally in the delivery handoff for owner review before committing the UI.
+
+Scope: the read-only dashboard and its documentation or tests as needed. The current runner, scorers, measured reports, and local evidence format remain the data source.
