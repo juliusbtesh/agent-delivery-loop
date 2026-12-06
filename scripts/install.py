@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check or install local Codex and Claude Code skill links."""
+"""Check or install local Codex and Claude Code skills and optional commands."""
 
 import argparse
 import os
@@ -54,9 +54,32 @@ def make_link(link: Path, source: Path) -> str:
     return "INSTALLED (junction)"
 
 
+def claude_alias_body(skill: str) -> str:
+    return (
+        f"---\ndescription: Shortcut for /{skill}\n"
+        "disable-model-invocation: true\n---\n\n"
+        f"Invoke the `{skill}` skill with the arguments below and follow its instructions.\n\n"
+        "$ARGUMENTS\n"
+    )
+
+
+def claude_alias_state(path: Path, skill: str, install: bool) -> str:
+    expected = claude_alias_body(skill)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return "CONFLICT"
+    if path.is_file():
+        return "OK" if path.read_text(encoding="utf-8") == expected else "CONFLICT"
+    if not install:
+        return "MISSING"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as file:
+        file.write(expected)
+    return "INSTALLED"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--install", action="store_true", help="create missing links; never replace existing entries")
+    parser.add_argument("--install", action="store_true", help="create missing links and requested commands; preserve existing entries")
     parser.add_argument(
         "--claude-aliases", action="store_true",
         help="also check or install the optional /backlog, /implement, and /audit shortcuts",
@@ -74,11 +97,8 @@ def main() -> int:
 
     for agent in agents:
         destination = home / DESTINATIONS[agent]
-        links = [(name, name) for name in SKILLS]
-        if agent == "claude" and args.claude_aliases:
-            links.extend(CLAUDE_ALIASES.items())
-        for name, source_name in links:
-            source = SOURCE_ROOT / source_name
+        for name in SKILLS:
+            source = SOURCE_ROOT / name
             if not (source / "SKILL.md").is_file():
                 parser.error(f"source skill is missing: {source}")
             link = destination / name
@@ -94,6 +114,19 @@ def main() -> int:
                 state = "MISSING"
                 incomplete = True
             print(f"{agent:6} {state:20} {link}")
+
+    if "claude" in agents:
+        for alias, skill in CLAUDE_ALIASES.items():
+            legacy = home / DESTINATIONS["claude"] / alias
+            command = home / ".claude/commands" / f"{alias}.md"
+            if is_link(legacy) and legacy.resolve() == (SOURCE_ROOT / skill).resolve():
+                print(f"claude LEGACY ALIAS         {legacy} shadows the full command. Move the link out of skills.")
+                incomplete = True
+            elif args.claude_aliases:
+                state = ("CONFLICT" if is_link(legacy) or legacy.exists()
+                         else claude_alias_state(command, skill, args.install))
+                print(f"claude {state:20} {command}")
+                incomplete |= state != "OK" and state != "INSTALLED"
 
     return 1 if incomplete else 0
 

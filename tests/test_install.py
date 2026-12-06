@@ -47,7 +47,30 @@ class InstallerTests(unittest.TestCase):
         self.run_installer("--agent", "claude", "--claude-aliases", "--install")
         self.assertFalse((self.home / ".agents").exists())
         for alias, target in {"backlog": "delivery-backlog", "implement": "delivery-implement", "audit": "delivery-audit"}.items():
-            self.assertEqual((self.home / ".claude/skills" / alias).resolve(), SOURCES[target].resolve())
+            command = self.home / ".claude/commands" / f"{alias}.md"
+            self.assertIn(f"`{target}`", command.read_text())
+            self.assertIn("$ARGUMENTS", command.read_text())
+            self.assertFalse((self.home / ".claude/skills" / alias).exists())
+        self.assert_targets(".claude")
+        self.run_installer("--agent", "claude", "--claude-aliases")
+        self.run_installer("--agent", "claude", "--claude-aliases", "--install")
+
+    @unittest.skipIf(sys.platform == "win32", "Creating test symlinks may require Windows privileges")
+    def test_legacy_alias_is_reported_and_preserved(self):
+        self.run_installer("--agent", "claude", "--install")
+        old = self.home / ".claude/skills" / "audit"
+        old.symlink_to(SOURCES["delivery-audit"], target_is_directory=True)
+        self.assertIn("LEGACY ALIAS", self.run_installer("--agent", "claude", expected=1))
+        self.run_installer("--agent", "claude", "--claude-aliases", "--install", expected=1)
+        self.assertTrue(old.is_symlink())
+        self.assertFalse((self.home / ".claude/commands/audit.md").exists())
+
+    def test_existing_alias_command_is_preserved(self):
+        command = self.home / ".claude/commands/backlog.md"
+        command.parent.mkdir(parents=True)
+        command.write_text("Personal command")
+        self.run_installer("--agent", "claude", "--claude-aliases", "--install", expected=1)
+        self.assertEqual(command.read_text(), "Personal command")
 
     def test_existing_directory_and_file_are_preserved(self):
         folder = self.home / ".agents/skills"
