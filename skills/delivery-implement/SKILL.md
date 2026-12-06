@@ -20,6 +20,7 @@ The invocation argument is the dispatch slug. Work in the feature branch and wor
 - Update affected canonical docs and diagrams alongside the behavior, using `delivery-docs` or `delivery-diagrams` for substantive work when applicable. When the dispatch names a specialist skill for an artifact, use that skill and link the result in the handoff. If a newly affected artifact was missed in dispatch, address it within scope or report the scope conflict. Do not create a document or diagram merely to fill a checklist.
 - Make the smallest coherent change that satisfies the outcome. Put safeguards where the rule is enforced and reuse existing project patterns. Before handoff, exercise the applicable failure and recovery checks and verify any agreed efficiency budget. Report the results with the existing test evidence.
 - Run the planned evals and live walkthroughs that apply. Link baseline comparisons and walkthrough evidence in the handoff, with any unverified checks. For requested visual evidence, link running-build screenshots at the applicable dispatch viewports and states, plus short GIFs, recordings, or frame sequences when useful for transitions. Use the dispatch evidence destination or the audit walkthrough guide’s task-scoped default. Use `delivery-evals` for measured quality and the audit walkthrough reference for live journeys. After a fix, replay the affected journey.
+- Reuse existing tests that already catch the relevant failures. Add or extend a test when it covers a material behavior or failure mode the existing suite would miss, or when the project requires it. Use the fastest test level that reliably exercises the behavior.
 - Run the affected tests, lint/build checks, and observable checks in the dispatch or `AGENT_WORKFLOW.md`. Do not claim a check passed unless it ran and produced that result.
 - Update the project's backlog or status files when the task requires it. Keep the task in progress until an independent audit accepts it; record outstanding deployment or device checks honestly.
 - Do not commit, push, publish, or deploy as part of this handoff unless the user explicitly asks for that action. Leave unrelated changes untouched.
@@ -41,7 +42,7 @@ Worktree: <checkout path used>
 <Files and behavior, with reasons>
 
 ## Verification
-<Exact commands, results, and meaningful counts; note anything not run>
+<Exact commands and results. Describe what new or changed tests protect and report their counts separately from full-suite totals when citing counts. Note anything not run.>
 
 ## Structure and artifacts
 <Placement and dependency decisions; canonical documentation/diagram updates or why none were needed; checks and rendering limits>

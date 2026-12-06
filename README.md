@@ -44,7 +44,7 @@ For existing adopting projects, rerun setup to reconcile these conventions with 
 
 ## Regression, evals and live walkthroughs
 
-Regression tests protect known behavior. Use `delivery-evals` for quality, balance, performance or outcomes that need a baseline and rubric. Plan representative cases and thresholds before implementation, report evidence in the existing handoff, and verify it in audit.
+Regression tests protect known behavior. Reuse existing coverage and add or extend tests for material gaps. Describe what changed tests protect and report their counts separately from suite totals when citing counts. Use `delivery-evals` for quality, balance, performance or outcomes that need a baseline and rubric. Plan representative cases and thresholds before implementation, report evidence in the existing handoff, and verify it in audit.
 
 The [live walkthrough guide](skills/delivery-audit/references/live-walkthrough.md) gives the auditor three coverage choices based on the actual change and the project's acceptance criteria.
 
