@@ -15,6 +15,9 @@ ASSETS = {
 }
 EVIDENCE = {
     'result.json': 'Measured report',
+    'scoring-replay.json': 'Offline scoring replay',
+    'execution-quality.json': 'Execution quality checks',
+    'execution-quality-replay.json': 'Retrospective execution quality checks',
     'usage-recovered.json': 'Recovered usage and timing',
     'review-quality-recovered.json': 'Recovered audit metrics',
     'delivery.json': 'Git and delivery evidence',
@@ -24,6 +27,7 @@ EVIDENCE = {
     'feature-browser/browser.json': 'Feature commit browser assertions',
     'feature-browser/manifest.json': 'Feature commit and file hashes',
     'audit-snapshot-index.json': 'Audit handoff index',
+    'audit-verdict.md': 'Independent audit verdict',
 }
 TOKENS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
 
@@ -81,7 +85,18 @@ def read_real_runs(root):
         for field in ('usage', 'timing', 'review_quality'):
             if not result.get(field) and extra.get(field):
                 result[field] = extra[field]
-        files.update({name: path.parent / name for name in EVIDENCE if (path.parent / name).is_file()})
+        replay = read_json(path.with_name('scoring-replay.json'))
+        if isinstance(replay, dict) and replay.get('run_id') == report['run_id']:
+            result['scoring_replay'] = replay
+        quality_files = ('execution-quality.json', 'execution-quality-replay.json')
+        for name in reversed(quality_files):
+            quality = read_json(path.with_name(name))
+            if isinstance(quality, dict) and quality.get('run_id') == report['run_id']:
+                result['execution_quality'] = quality
+                files[name] = path.with_name(name)
+        files.update({name: path.parent / name for name in EVIDENCE if (path.parent / name).is_file()
+                      and name not in quality_files
+                      and (name != 'scoring-replay.json' or 'scoring_replay' in result)})
         summaries[key] = (result, files)
     return summaries
 
@@ -96,7 +111,7 @@ def view(report, source, key, evidence):
         value is not None for value in (report.get('tokens') or {}).values()
     ) else 'unavailable')
     dirty = bool(report.get('adl_dirty'))
-    routing = (report.get('routing_sha256') or '')[:8]
+    routing = (report.get('base_routing_sha256') or report.get('routing_sha256') or '')[:8]
     revision = (report.get('adl_revision') or '')[:8]
     cohort = ' · '.join(part for part in (
         report.get('scenario'), f"rubric {report['rubric_version']}" if report.get('rubric_version') else None,
@@ -116,10 +131,14 @@ def view(report, source, key, evidence):
             'blocker', 'last_completed_stage', 'adl_revision', 'rubric_version')
     return {key: report.get(key) for key in keys} | {
         'trial': report.get('trial'),
+        'case': report.get('case'),
+        'audit_case': report.get('audit_case'),
+        'remediation_case': report.get('remediation_case'),
         'key': key, 'source': source, 'cohort': cohort, 'comparable': why_not is None, 'not_comparable_reason': why_not, 'profile': settings.get('profile'), 'model': settings.get('model'),
         'reasoning': settings.get('reasoning'), 'protocol': (report.get('protocol') or {}).get('version'),
         'wall_clock_cap_seconds': number(report.get('wall_clock_cap_seconds')),
         'role_models': report.get('observed_role_settings') or {},
+        'bridge_handoffs': report.get('bridge_handoffs') or [],
         'elapsed_seconds': number(report.get('elapsed_seconds')), 'setup_seconds': number(report.get('setup_seconds')),
         'usage': {
             'coverage': coverage,
@@ -146,6 +165,10 @@ def view(report, source, key, evidence):
         },
         'review': (report.get('review_quality') or {}).get('tasks') or {},
         'assessment': report.get('assessment'),
+        'execution_quality': report.get('execution_quality'),
+        'scoring_replay': {field: (report.get('scoring_replay') or {}).get(field)
+                           for field in ('passed_gates', 'total_gates', 'scorer_revision')}
+        if report.get('scoring_replay') else None,
         'approval_stop': report.get('approval_stop'),
         'feature_stage': report.get('feature_stage'),
         'gates': [{field: row.get(field) for field in ('id', 'category', 'dimension', 'status')}

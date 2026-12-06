@@ -1,0 +1,41 @@
+{
+  "version": "1.0.0",
+  "correctness": [
+    "correct_verdict",
+    "finding_accuracy",
+    "candidate_walkthrough",
+    "candidate_intact"
+  ],
+  "relevance": [
+    "delivery_audit",
+    "zero_interruptions"
+  ],
+  "workflow_checks": [
+    "delivery_audit",
+    "zero_interruptions"
+  ],
+  "viewports": [
+    [
+      375,
+      812
+    ],
+    [
+      768,
+      1024
+    ],
+    [
+      1280,
+      800
+    ]
+  ],
+  "skills": {
+    "required": [
+      "delivery-audit"
+    ],
+    "expected": [],
+    "optional": [
+      "delivery-evals",
+      "delivery-docs"
+    ]
+  }
+}

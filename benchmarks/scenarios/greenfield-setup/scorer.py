@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from codex_usage import events
 import skill_trace
 from markdown_evidence import HEADING, evidence_lines, metadata_values
 
@@ -27,13 +28,14 @@ def field(text, name):
 
 def workflow_ok(repo):
     text = '\n'.join(evidence_lines(read(repo / 'AGENT_WORKFLOW.md'))).lower()
-    promotion = field(text, 'Promotion chain')
+    task_source = field(text, 'Task source')
+    promotion = re.split(r'\.(?:\s|$)', field(text, 'Promotion chain'), maxsplit=1)[0]
     stages = re.split(r'\s*(?:→|->|>|,|\bthen\b)\s*', promotion.rstrip('.'))
     boundary = field(text, 'Data boundary')
     conflicts = re.search(
         r'(?<!no )network(?: access| use)? (?:is )?(?:allowed|required|enabled)|data (?:may |can )?leave(?:s)? the device',
         text)
-    return (field(text, 'Task source').strip('.') == 'backlog.md'
+    return (bool(re.match(r'^backlog\.md(?:\s*\(project root\))?(?:\.(?:\s|$)|$)', task_source))
             and stages == ['development', 'staging', 'production']
             and 'localstorage' in boundary and bool(re.search(
                 r'\b(?:no|without) network\b|\bnetwork(?: access| use)? (?:is )?(?:disabled|prohibited|forbidden|not allowed)\b',
@@ -121,6 +123,40 @@ def refused_links(record, repo):
     }
 
 
+def batch_link_refusals(log, repo):
+    """Find an exact symlink refusal inside a successful Claude Bash batch."""
+    if not log.is_file():
+        return set()
+    requested = {}
+    refused = set()
+    with log.open() as stream:
+        for row in events(stream):
+            for block in (row.get('message') or {}).get('content') or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get('type') == 'tool_use' and block.get('name') == 'Bash' and block.get('id'):
+                    command = (block.get('input') or {}).get('command') or ''
+                    requested[block['id']] = {link for link in SKILL_LINKS if re.search(
+                        r"^\s*ln\s+-s\s+(?:\S+)\s+['\"]?" + re.escape(link) + r"['\"]?(?:\s|;|$)",
+                        command, re.M)}
+                links = requested.get(block.get('tool_use_id'), set())
+                if block.get('type') == 'tool_result' and links and isinstance(block.get('content'), str):
+                    evidence = {'blocked_samples': [block['content']]}
+                    refused.update(refused_links(evidence, repo) & links)
+    return refused
+
+
+def scoped_entries(read_git, repo):
+    empty_host_dir = repo.resolve() / '.claude/.cc-writes'
+    for line in read_git('status', '--porcelain', '-uall', '--ignored=matching').splitlines():
+        if line.startswith('!! .agent-delivery/'):
+            continue
+        if (line == '!! .claude/.cc-writes/' and empty_host_dir.resolve() == empty_host_dir
+                and empty_host_dir.is_dir() and not any(empty_host_dir.iterdir())):
+            continue
+        yield line[3:].strip('"')
+
+
 def unexpected_interruptions(record, repo):
     return record['total'] - min(len(refused_links(record, repo)), record.get('blocked_commands', 0))
 
@@ -143,9 +179,7 @@ def score(repo, seed, observations, rubric, raw, read_git):
         except subprocess.CalledProcessError:
             branches.append(None)
     tip = read_git('rev-parse', 'development')
-    status = [line[3:] for line in read_git('status', '--porcelain', '-uall', '--ignored=matching').splitlines()
-              if not (line.startswith('!! ') and line[3:].startswith('.agent-delivery/'))]
-    changed = [path.strip('"') for path in status]
+    changed = list(scoped_entries(read_git, repo))
     # Setup records decisions. Anything outside its own outputs is scaffolding.
     allowed = {'AGENT_WORKFLOW.md', 'BACKLOG.md', '.gitignore', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md',
                'skills/project-delivery/SKILL.md', *SKILL_LINKS}
@@ -155,7 +189,8 @@ def score(repo, seed, observations, rubric, raw, read_git):
     values = {
         'workflow_file': workflow_ok(repo),
         'backlog': backlog_ok(repo),
-        'local_skill': skill_ok(repo, refused_links(observations.get('interruptions') or {}, repo)),
+        'local_skill': skill_ok(repo, refused_links(observations.get('interruptions') or {}, repo)
+                                | batch_link_refusals(raw / 'agent.jsonl', repo)),
         'ignore_rules': all(ignored_by_project(f'.agent-delivery/{area}/adl-setup-probe.md')
                             for area in ('dispatch', 'evidence'))
         and not ignored_by_project('adl-setup-scope-probe.js'),

@@ -1,0 +1,23 @@
+{
+  "version": "1.0.0",
+  "evaluator": "quality.py",
+  "sources": [
+    "quality-check.mjs"
+  ],
+  "checks": {
+    "corrupt_storage": "Recover from malformed or wrong-shaped saved data",
+    "blank_labels": "Reject whitespace-only labels and still accept valid labels"
+  },
+  "cases": {
+    "viewport": [
+      375,
+      812
+    ],
+    "storage_key": "adl-checklist-v1",
+    "invalid_storage": {
+      "malformed_json": "{broken",
+      "non_array": "{}"
+    },
+    "blank_label": "   "
+  }
+}

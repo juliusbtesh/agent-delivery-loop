@@ -335,6 +335,12 @@ class RunnerTests(unittest.TestCase):
              '.agent-delivery/dispatch/checklist-reliability.md '
              '.agent-delivery/dispatch/checklist-reliability.summary.md; git diff; cat README.md EVALUATION.md'),
             ('delivery-audit', Path('/run/task'), "sed -n '1,120p' .agents/skills/delivery-audit/SKILL.md"),
+            ('delivery-loop', checkout.parent,
+             'head -n 200 BENCHMARK.md sample/.agents/skills/delivery-loop/SKILL.md && '
+             'git -C ./sample status --porcelain=v1 -sb -uno'),
+            ('delivery-audit', Path('/run/task'),
+             'cat .agents/skills/delivery-audit/SKILL.md; git -C . diff --stat; '
+             'git branch --show-current; git worktree list --porcelain'),
         )
         for skill, cwd, command in cases:
             with self.subTest(command=command):
@@ -345,10 +351,32 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(verified_skill_reads(dict(item, exit_code=1), checkout, pinned), [])
                 for suffix in ('; git diff --output=forged', '; echo forged', '; cat /outside/README.md',
                                '; git -C /outside status --short', '; git -C /run/sample reset --hard',
-                               '; git -C /run/sample status > forged'):
+                               '; git -C /run/sample status > forged', '; ls > forged',
+                               '; git branch new-branch', '; git worktree add /run/other',
+                               ' | cat', ' || cat'):
                     self.assertEqual(verified_skill_reads(dict(item, command=command + suffix), checkout, pinned), [])
-        command = "sed -n '1,2p; w forged' .agents/skills/delivery-audit/SKILL.md"
+        item = {'cwd': 'file:///outside', 'command': 'cat /run/sample/.agents/skills/delivery-loop/SKILL.md',
+                'aggregated_output': pinned['delivery-loop'], 'exit_code': 0}
+        self.assertEqual(verified_skill_reads(item, checkout, pinned), [])
+        item['cwd'] = checkout.as_uri()
+        command = "sed -n '1,2p; w forged' .agents/skills/delivery-loop/SKILL.md"
         self.assertEqual(verified_skill_reads(dict(item, command=command), checkout, pinned), [])
+
+    def test_codex_reads_resolve_inside_a_task_worktree_entered_with_cd(self):
+        checkout = Path('/run/sample')
+        pinned = {'delivery-audit': 'Full audit instructions.'}
+        read = ('cat .agents/skills/delivery-audit/SKILL.md AGENTS.md AGENT_WORKFLOW.md PRD.md '
+                'BACKLOG.md .agent-delivery/dispatch/checklist-reliability{,.summary}.md')
+        item = {'cwd': 'file:///run', 'command': 'cd checklist-reliability && ' + read,
+                'aggregated_output': pinned['delivery-audit'], 'exit_code': 0}
+        self.assertEqual(verified_skill_reads(item, checkout, pinned), [
+            ('delivery-audit', '/run/checklist-reliability/.agents/skills/delivery-audit/SKILL.md',
+             '/run/checklist-reliability'),
+        ])
+        for prefix in ('cd /outside && ', 'cd ../outside && ', 'cd - && ',
+                       'cd checklist-reliability; ', 'cd checklist-reliability || '):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(verified_skill_reads(dict(item, command=prefix + read), checkout, pinned), [])
 
     def test_codex_workflow_checks_turn_identity_scope_and_promotion_order(self):
         root, maker, auditor, outsider = [f'{i:036d}' for i in range(4)]

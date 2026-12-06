@@ -15,11 +15,16 @@ from audit_history import audit_candidate
 
 
 CODEX_PROFILES = {
-    'sol-astra': {
+    profile: {
         'coordinator': {'model': 'gpt-6.2-sol', 'reasoning': 'medium'},
         'implement': {'model': 'gpt-6.2-sol', 'reasoning': 'low'},
-        'audit': {'model': 'gpt-6.2-astra', 'reasoning': 'low'},
-    },
+        'audit': {'model': auditor, 'reasoning': 'low'},
+    }
+    for profile, auditor in {
+        'sol-only': 'gpt-6.2-sol',
+        'sol-astra': 'gpt-6.2-astra',
+        'sol-terra': 'gpt-6.1-terra',
+    }.items()
 }
 
 
@@ -32,47 +37,70 @@ def codex_role(path):
     return path or '/root/child'
 
 
-def shell_read_arguments(body, cwd, checkout):
-    # Split shell lists without executing them. Only count paths in a read command's arguments.
+def git_inspection(args, cwd, run):
+    if args[:1] == ['-C']:
+        if len(args) < 3 or not Path(os.path.abspath(cwd / args[1])).is_relative_to(run):
+            return False
+        args = args[2:]
+    if args[:1] == ['status']:
+        return all(re.fullmatch(
+            r'-[sb]{1,2}|--short|--branch|--porcelain(?:=v[12])?|'
+            r'--untracked-files(?:=(?:no|normal|all))?|-u(?:no|normal|all)?',
+            flag) for flag in args[1:])
+    return args in (
+        ['branch'], ['branch', '--show-current'], ['branch', '--list'],
+        ['worktree', 'list'], ['worktree', 'list', '--porcelain'],
+        ['diff'], ['diff', '--stat'], ['diff', '--name-only'], ['diff', '--check'],
+    )
+
+
+def shell_read_arguments(body, cwd, run):
+    # Batches share one output buffer. Only recognize reads and inspections
+    # whose output can be considered alongside the pinned skill text.
     lexer = shlex.shlex(body, posix=True, punctuation_chars=';&|<>\n')
     lexer.whitespace = ' \t\r'
     lexer.whitespace_split = True
     segment, arguments = [], []
     for token in [*lexer, ';']:
         if token and all(char in ';&|\n' for char in token):
+            if '|' in token or ('&' in token and token.strip() != '&&'):
+                return []
             if segment and segment[0] in ('cat', 'head', 'sed'):
                 if any(set(word) & {'<', '>'} for word in segment):
                     return []
-                # sed's print-only line range is an instruction, not a path.
-                if segment[0] == 'sed':
-                    if len(segment) < 4 or segment[1] != '-n' or not re.fullmatch(
-                            r'[1-9][0-9]*(?:,(?:[1-9][0-9]*|[$]))?p', segment[2]):
+                command, *paths = segment
+                if command == 'sed':
+                    if len(paths) < 3 or paths[0] != '-n' or not re.fullmatch(
+                            r'[1-9][0-9]*(?:,(?:[1-9][0-9]*|[$]))?p', paths[1]):
                         return []
-                    arguments.extend(segment[3:])
-                else:
-                    arguments.extend(segment[1:])
+                    paths = paths[2:]
+                elif command == 'head' and paths[:1] in (['-n'], ['--lines']):
+                    if len(paths) < 3 or not paths[1].isascii() or not paths[1].isdigit():
+                        return []
+                    paths = paths[2:]
+                arguments.extend(Path(os.path.abspath(cwd / word)) for word in paths if not word.startswith('-'))
+            elif segment[:1] == ['cd']:
+                # A native command can enter the task worktree before reading.
+                # Bind subsequent paths to this directory only on a success chain.
+                if (token.strip() != '&&' or len(segment) != 2 or segment[1].startswith('-')
+                        or not re.fullmatch(r'[a-zA-Z0-9_./ -]+', segment[1])):
+                    return []
+                target = Path(os.path.abspath(cwd / segment[1]))
+                if target != run and target.parent != run:
+                    return []
+                cwd = target
             elif segment[:2] == ['rg', '--files']:
-                # File listings cannot serve as skill-file content. Restrict the
-                # allowed options so this exception cannot become a content read.
                 flags = {'-g', '--glob', '--iglob', '--hidden', '--no-ignore', '--no-config'}
                 if any(word.startswith('-') and word not in flags for word in segment[2:]):
                     return []
-            elif segment[:2] == ['git', '-C']:
-                # The coordinator may inspect the sample from the run directory.
-                # Only a literal path to that checkout and read-only status flags qualify.
-                if (len(segment) < 4 or segment[3] != 'status'
-                        or Path(os.path.abspath(cwd / segment[2])) != checkout
-                        or any(flag not in {'--short', '--branch', '-s', '-b'}
-                               for flag in segment[4:])):
+            elif segment[:1] == ['git']:
+                if not git_inspection(segment[1:], cwd, run):
                     return []
-            elif segment == ['git', 'diff']:
-                # A plain diff often accompanies audit reads. Flags and shell
-                # expressions are excluded from this evidence exception.
-                pass
-            elif segment and segment[0] not in ('ls', 'pwd') and segment[:2] not in (
-                    ['git', 'status'], ['git', 'branch'], ['git', 'worktree']):
+            elif segment and segment[0] not in ('ls', 'pwd'):
                 return []
             segment = []
+        elif token and set(token) <= {'<', '>'}:
+            return []
         else:
             segment.append(token)
     return arguments
@@ -81,7 +109,7 @@ def shell_read_arguments(body, cwd, checkout):
 def skill_or_companion(path, run):
     if not path.is_relative_to(run):
         return False
-    if path == run / 'AGENTS.md':
+    if path.parent == run and path.name in ('AGENTS.md', 'BENCHMARK.md'):
         return True
     relative = path.relative_to(run)
     # The first component is the disposable checkout for relative project files.
@@ -98,7 +126,7 @@ def skill_or_companion(path, run):
 def verified_skill_reads(item, checkout, pinned):
     """Require a scoped path and the full instructions from the pinned snapshot."""
     cwd = Path(unquote(urlsplit(item.get('cwd') or '').path))
-    if not cwd.is_absolute():
+    if not cwd.is_absolute() or not cwd.is_relative_to(checkout.parent):
         return []
     command = item.get('command') or []
     body = command[-1] if isinstance(command, list) and command else command
@@ -107,11 +135,11 @@ def verified_skill_reads(item, checkout, pinned):
     if item.get('exit_code') != 0:
         return []
     try:
-        words = shell_read_arguments(body, cwd, checkout)
+        words = shell_read_arguments(body, cwd, checkout.parent)
     except ValueError:
         return []
     output = item.get('aggregated_output') or ''
-    paths = [Path(os.path.abspath(cwd / word)) for word in words if not word.startswith('-')]
+    paths = words
     if any(not skill_or_companion(path, checkout.parent) for path in paths):
         return []
     found = []

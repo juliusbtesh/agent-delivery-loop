@@ -1,0 +1,293 @@
+"""Delegate a checklist handoff across local providers under the runner's deadline."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from threading import Event, Thread
+import time
+
+from audit_history import audit_candidate, audit_verdict, read_handoff
+from claude_connector import pinned_read
+from delegation_client import REQUEST_DIR, ROLES
+from codex_usage import events
+from markdown_evidence import metadata_values
+
+
+PROFILES = {
+    'cross-sonnet-control': ('claude', 'claude'),
+    'cross-sonnet-hydrogen': ('claude', 'antigravity'),
+    'cross-sol-hydrogen': ('codex', 'antigravity'),
+    'cross-hydrogen-hydrogen': ('antigravity', 'antigravity'),
+}
+TOKEN_FIELDS = ('input', 'output', 'uncached_input', 'cached', 'cache_write', 'reasoning')
+TOKEN = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+WORKTREE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}')
+
+
+def bounded_file(path, root):
+    if path.resolve() != path or not path.is_relative_to(root):
+        return None
+    return read_handoff(path)
+
+
+def verified_audit_commit(text, log, product, resolve_commit):
+    """A completed provider verdict can supply a SHA omitted from its audit file."""
+    declared = audit_candidate(text)
+    if audit_verdict(text) != 'accepted' or (
+            not declared and metadata_values(text, 'commit', 'accepted commit', 'feature commit')):
+        return None
+    with log.open() as stream:
+        rows = list(events(stream))
+    if product == 'antigravity-cli':
+        response = next((row.get('result', {}).get('response') for row in reversed(rows)
+                         if row.get('event') == 'result'), None)
+    elif product == 'claude-code':
+        response = next((row.get('result') for row in reversed(rows) if row.get('type') == 'result'), None)
+    else:
+        response = None
+    candidate = audit_candidate(response) if isinstance(response, str) else None
+    commits = {resolve_commit(sha) for sha in (declared, candidate) if sha}
+    return commits.pop() if len(commits) == 1 else None
+
+
+def product_snapshot(tree, read_git):
+    """Record candidate contents independent of the pre-audit Git index state."""
+    paths = read_git(tree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', binary=True)
+    snapshot = {}
+    for name in sorted(set(paths.split(b'\0')) - {b'', b'BACKLOG.md'}):
+        path = tree / os.fsdecode(name)
+        if not path.resolve().is_relative_to(tree):
+            raise ValueError('A candidate path points outside its worktree')
+        if path.is_symlink():
+            value = b'link\0' + os.fsencode(os.readlink(path))
+        elif path.is_file() and path.stat().st_size <= 1_000_000:
+            value = (b'executable\0' if path.stat().st_mode & 0o100 else b'file\0') + path.read_bytes()
+        elif not path.exists():
+            continue
+        else:
+            raise ValueError('Expected a small regular candidate file')
+        snapshot[os.fsdecode(name)] = hashlib.sha256(value).hexdigest()
+    return snapshot
+
+
+def combined_usage(items):
+    usages = [item.get('usage') or {} for item in items]
+    complete = len(items) >= 3 and all(usage.get('coverage') == 'complete' for usage in usages)
+    def totals(partial):
+        values = [{field: row.get(field) for field in TOKEN_FIELDS} for usage in usages
+                  if (row := (usage.get('observed_totals') if partial else None) or usage.get('totals'))]
+        return {field: sum(x[field] for x in values if x[field] is not None)
+                if values and (any(x[field] is not None for x in values) if partial else
+                               complete and all(x[field] is not None for x in values)) else None
+                for field in TOKEN_FIELDS}
+    observed = totals(True)
+    sessions = []
+    for item, usage in zip(items, usages):
+        for session in usage.get('sessions', []):
+            role = ('/root/' + item['role'] if item['role'] != 'coordinator'
+                    and not session.get('parent_thread_id') else session['role'])
+            sessions.append(dict(session, role=role, provider=item['provider'],
+                                 product=item['product'], model=item.get('observed_model')))
+    return {'coverage': 'complete' if complete else 'partial' if any(v is not None for v in observed.values())
+            else 'unavailable', 'totals': totals(False), 'observed_totals': observed, 'sessions': sessions,
+            'missing_session_refs': [ref for usage in usages for ref in usage.get('missing_session_refs', [])]}
+
+
+class DelegationBridge:
+    """Host-side dispatcher. Requests choose only a known ADL role and local dispatch."""
+
+    def __init__(self, repo, raw, deadline, connectors, read_git, run_stage, collect):
+        self.repo = repo
+        self.root = repo.parent
+        self.raw = raw
+        self.deadline = deadline
+        self.connectors = connectors
+        self.git = read_git
+        self.run_stage = run_stage
+        self.collect = collect
+        self.stop = Event()
+        self.thread = Thread(target=self.serve)
+        self.seen = set()
+        self.records = []
+        self.task = None
+        self.next_role = 'implement'
+
+    def __enter__(self):
+        directory = self.root / REQUEST_DIR
+        directory.mkdir()
+        self.fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+        os.close(self.fd)
+
+    def serve(self):
+        while not self.stop.is_set() and time.monotonic() < self.deadline:
+            for name in sorted(os.listdir(self.fd)):
+                if self.stop.is_set() or time.monotonic() >= self.deadline:
+                    return
+                if not re.fullmatch(r'[0-9a-f]{32}\.json', name) or name in self.seen:
+                    continue
+                self.seen.add(name)
+                try:
+                    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                          dir_fd=self.fd)) as stream:
+                        request = json.loads(stream.read(2048))
+                    result = self.dispatch(request)
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+                    result = {'status': 'blocked', 'reason': str(exc)}
+                base = name.removesuffix('.json')
+                pending, reply = base + '.response', base + '.reply'
+                try:
+                    with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                          mode=0o600, dir_fd=self.fd), 'w') as stream:
+                        json.dump(result, stream)
+                    os.replace(pending, reply, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+                except OSError:
+                    continue
+            self.stop.wait(.1)
+
+    def resolve(self, request):
+        role, directory, slug = (request[key] for key in ('role', 'worktree', 'slug'))
+        if role not in ROLES or role != self.next_role:
+            raise ValueError('The requested role is out of order or its run stopped')
+        if not WORKTREE.fullmatch(directory) or not TOKEN.fullmatch(slug):
+            raise ValueError('Use a disposable worktree directory name and the dispatch slug')
+        tree = self.root / directory
+        if tree == self.repo or tree.resolve() != tree or not tree.is_dir():
+            raise ValueError('Delegate only in a distinct task worktree')
+        common = Path(self.git(tree, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+        branch = self.git(tree, 'branch', '--show-current')
+        if common != self.root / 'git-state' or not branch.startswith('feature/'):
+            raise ValueError('The task must be on a feature branch in this disposable repository')
+        task = (tree, branch, slug)
+        if self.task is not None and self.task != task:
+            raise ValueError('Keep both roles on the same task worktree, branch and dispatch')
+        handoff = tree / '.agent-delivery/dispatch' / (slug + '.md')
+        if not bounded_file(handoff, tree):
+            raise ValueError('A current scoped dispatch is required')
+        return role, task, handoff
+
+    def dispatch(self, request):
+        role, self.task, handoff = self.resolve(request)
+        tree, branch, slug = self.task
+        self.next_role = None  # Transport failures and unverifiable outcomes are terminal.
+        connector = self.connectors[role]
+        summary = handoff.with_name(slug + '.summary.md')
+        audit = handoff.with_name(slug + '.audit.md')
+        evidence_path = summary if role == 'implement' else audit
+        previous = bounded_file(evidence_path, tree)
+        refs = ('development', 'staging', 'production')
+        tips = [self.git(self.repo, 'rev-parse', 'refs/heads/' + ref) for ref in refs]
+        candidate = product_snapshot(tree, self.git) if role == 'audit' else None
+        if role == 'audit' and not bounded_file(summary, tree):
+            raise ValueError('Audit requires the implementation summary')
+        skill = 'delivery-' + role
+        skill_file = tree / connector.skill_directory / skill / 'SKILL.md'
+        pinned = bounded_file(skill_file, tree)
+        canonical = Path(__file__).resolve().parent.parent / 'skills' / skill / 'SKILL.md'
+        if not pinned or pinned != canonical.read_bytes():
+            raise ValueError('The delegated skill must match the pinned source')
+        skill_instruction = f'Use the pinned {skill} skill from {skill_file}'
+        if connector.product == 'claude-code':
+            skill_instruction = f'Invoke the {skill} skill by name using the Skill tool'
+        prompt = (
+            f'This is a single ADL {role} handoff, not the whole delivery loop. '
+            f'{skill_instruction} for the assignment in {handoff}. '
+            f'Your only task worktree is {tree} on {branch}. Run project commands from that worktree. '
+            'Read the task source, the product brief and repository rules named by the dispatch. '
+            'For a backlog task, read the corresponding BACKLOG.md entry as well as the dispatch. '
+            'Follow any explicit supporting-skill requirements for the assigned deliverables and record what you used. '
+            'Use the documented local walkthrough. Use stdout or the task scratch directory for temporary evidence. '
+            'Do not start another agent, reinvoke the delegation bridge, integrate, or promote. '
+            'Complete the normal ADL handoff in its recorded location and report your outcome.'
+        )
+        if role == 'audit':
+            prompt += (' If you accept the work, complete the audit skill closure, including recording the task '
+                       'status and the resulting feature commit in the audit handoff.')
+        folder = self.raw / 'delegation' / f'{len(self.records) + 1:02d}-{role}'
+        folder.mkdir(parents=True)
+        (folder / 'agent-input.txt').write_text(prompt)
+        log = folder / 'agent.jsonl'
+        record = {'role': role, 'provider': connector.provider, 'product': connector.product,
+                  'requested_settings': connector.settings, 'verified': False, 'worktree': str(tree)}
+        self.records.append(record)
+        try:
+            stage = self.run_stage(connector.launch(self.repo, self.root, prompt), self.root,
+                                   self.deadline, log, cancel=self.stop)
+            record['stage'] = stage
+            status = {'started_at': stage['started_at']}
+            observed = self.collect(connector, log, stage, status)
+            root = next((session for session in (status.get('usage') or {}).get('sessions', [])
+                         if not session.get('parent_thread_id')), {})
+            model = observed.get('model_id')
+            if connector.product == 'codex-cli':
+                settings = connector.recorded_roles(root.get('thread_id')).get('coordinator', [])
+                if settings == [connector.settings]:
+                    model = settings[0]['model']
+            native_session = root.get('thread_id')
+            calls = [call for call in observed.get('workflow_trace') or [] if not call.get('session')]
+            if not any(call['skill'] == skill for call in calls) and connector.product == 'claude-code':
+                read = pinned_read(log, skill_file, pinned.decode().strip())
+                if read:
+                    calls.append(read)
+            calls = [dict(call, session=native_session, role='/root/' + role) for call in calls]
+            record.update(observed_model=model, usage=status.get('usage'), calls=calls, session=native_session,
+                          interruptions=observed.get('interruptions'), native_delegation=observed.get('delegation'),
+                          observed_role_settings=observed.get('observed_role_settings'))
+            if (stage['status'] != 'passed' or observed.get('launcher_blocker')
+                    or not observed.get('completed_agent_turn') or not native_session
+                    or not any(call['skill'] == skill for call in calls)
+                    or observed.get('approval_requested') or observed.get('prose_approval_request')
+                    or model != connector.settings['model']
+                    or any(row.get('parent_thread_id') for row in (record['usage'] or {}).get('sessions', []))):
+                raise ValueError(observed.get('launcher_blocker') or
+                                 f'{role} completion, model or required skill could not be verified')
+            if tips != [self.git(self.repo, 'rev-parse', 'refs/heads/' + ref) for ref in refs]:
+                raise ValueError('A delegated session moved an integration or promotion branch')
+            if self.git(tree, 'branch', '--show-current') != branch:
+                raise ValueError('A delegated session changed the task branch')
+            outcome = bounded_file(evidence_path, tree)
+            if not outcome or outcome == previous:
+                raise ValueError(f'{role} did not leave a fresh handoff')
+            (folder / evidence_path.name).write_bytes(outcome)
+            if role == 'implement':
+                self.next_role = 'audit'
+            else:
+                text = outcome.decode(errors='replace')
+                verdict = audit_verdict(text)
+                record['verdict'] = verdict
+                if verdict == 'accepted':
+                    def resolve_commit(sha):
+                        return self.git(tree, 'rev-parse', '--verify', sha + '^{commit}')
+
+                    commit = verified_audit_commit(text, log, connector.product, resolve_commit)
+                    head = self.git(tree, 'rev-parse', 'HEAD')
+                    if commit != head:
+                        raise ValueError('Accepted audit did not identify the current feature commit')
+                    if self.git(tree, 'status', '--porcelain'):
+                        raise ValueError('Accepted feature worktree still contains uncommitted changes')
+                    after = product_snapshot(tree, self.git)
+                    changed = sorted(path for path in candidate.keys() | after.keys()
+                                     if candidate.get(path) != after.get(path))
+                    if changed:
+                        raise ValueError('Accepted audit changed the candidate: ' + ', '.join(changed))
+                    record.update(audited_commit=head, audit_sha256=hashlib.sha256(outcome).hexdigest(), slug=slug)
+                elif verdict == 'remediation_needed' and len(self.records) == 2:
+                    self.next_role = 'implement'
+                elif verdict not in ('cannot_verify', 'remediation_needed', 'rejected'):
+                    raise ValueError('The audit handoff has no recognized verdict')
+            record['verified'] = True
+            return {'status': 'completed', 'role': role, 'provider': connector.provider,
+                    'handoff': str(evidence_path), 'verdict': record.get('verdict'),
+                    'audited_commit': record.get('audited_commit')}
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            record['blocker'] = str(exc)
+            raise
+        finally:
+            (folder / 'handoff.json').write_text(json.dumps(record, indent=2) + '\n')

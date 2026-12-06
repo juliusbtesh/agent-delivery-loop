@@ -27,6 +27,7 @@ class VerdictParsingTests(unittest.TestCase):
         sha = '66a001ee0216e00ea097fd787a9a92e0d0b91080'
         for body in (
             'Commit: ' + sha,
+            '**Commit:** `' + sha + '` on `feature/checklist-reliability`',
             '1. **Accepted commit:** `' + sha + '`',
             '## Commit\n' + sha[:7] + ' (feature/checklist-reliability) — task-only files staged and committed.',
             '## Accepted commit\n\n- `' + sha + '`',

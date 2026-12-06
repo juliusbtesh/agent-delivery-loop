@@ -44,7 +44,12 @@ function when(date, short = false) {
   return Number.isFinite(time.valueOf()) ? (short ? dateFormat : fullDate).format(time) : '—';
 }
 function label(run) {
-  if (run.profile) return run.profile === 'sol-astra' ? 'Sol + Astra' : pretty(run.profile);
+  const profiles = { 'sol-only': 'Sol only', 'sol-astra': 'Sol + Astra', 'sol-terra': 'Sol + Terra',
+    'sonnet-only': 'Sonnet 5.5 only', 'sonnet-opus': 'Sonnet 5.5 + Opus 5.5',
+    'cross-sonnet-control': 'Sonnet · bridge control', 'cross-sonnet-hydrogen': 'Sonnet + Hydrogen',
+    'cross-sol-hydrogen': 'Sonnet + Sol + Hydrogen',
+    'cross-hydrogen-hydrogen': 'Sonnet + Hydrogen implementer and auditor' };
+  if (run.profile) return profiles[run.profile] ?? pretty(run.profile);
   if (run.model) return run.model.replace(/^gpt-/i, 'GPT‑');
   return pretty(run.product) || 'Unknown model';
 }
@@ -255,7 +260,14 @@ function history(runs) {
     model.append(button, node('small', product(run)), node('small', when(run.started_at, true), 'mobile-date'));
     const tokens = node('div', numeric(run.usage.tokens.uncached_input, true));
     tokens.append(node('small', coverageNames[run.usage.coverage] ?? 'Unknown'));
-    return {selected: run.key === selected, cells: [when(run.started_at), model, pretty(run.scenario), badge(run.result),
+    const quality = run.execution_quality?.score;
+    const outcome = node('div');
+    outcome.append(badge(run.result));
+    if (quality) {
+      const source = run.execution_quality.source === 'retrospective' ? ' · replay' : '';
+      outcome.append(node('small', 'Quality ' + quality.passed + '/' + quality.total + source));
+    }
+    return {selected: run.key === selected, cells: [when(run.started_at), model, pretty(run.scenario) + (run.case ? ' · ' + run.case.toUpperCase() : ''), outcome,
       duration(run.elapsed_seconds), tokens]};
   });
   byId('run-table').replaceChildren(table(['Started', 'Model or profile', 'Scenario', 'Outcome', 'Time', 'Uncached input'], rows));
@@ -282,12 +294,25 @@ function details(run) {
   outer.replaceChildren();
   const general = section(outer, 'Delivery');
   general.append(badge(run.result));
+  if (run.scoring_replay) {
+    const replay = run.scoring_replay;
+    general.append(node('p', 'Offline replay: ' + replay.passed_gates + '/' + replay.total_gates
+      + ' gates passed · scorer ' + replay.scorer_revision?.slice(0, 12)));
+  }
   definitions(general, [['Scenario', pretty(run.scenario)], ['Run ID', run.run_id],
     ['ADL revision', run.adl_revision?.slice(0, 12) ?? '—'], ['Protocol / rubric', (run.protocol ?? '—') + ' / ' + (run.rubric_version ?? '—')],
     ['Deadline', duration(run.wall_clock_cap_seconds)], ['Last completed wrapper stage', pretty(run.last_completed_stage) || '—']]);
   if (run.blocker) general.append(node('p', run.blocker));
   if (run.trial) general.append(node('p', 'Trial ' + run.trial.index + ' of ' + run.trial.count + ' (group ' + run.trial.group + ')'));
   general.append(node('p', 'Comparison group: ' + run.cohort + (run.comparable ? '' : ' · not comparable: ' + run.not_comparable_reason)));
+
+  if (run.bridge_handoffs?.length) {
+    const handoffs = section(outer, 'Cross-provider handoffs');
+    handoffs.append(table(['Role', 'Provider', 'Observed model', 'Handoff', 'Audit commit'],
+      run.bridge_handoffs.map(handoff => ({cells: [pretty(handoff.role), pretty(handoff.provider),
+        handoff.observed_model ?? '—', handoff.blocker ?? (handoff.verified ? 'Verified' : 'Unverified'),
+        handoff.audited_commit?.slice(0, 12) ?? '—']}))));
+  }
 
   const harness = run.harness ?? {};
   const setup = section(outer, 'Harness and interruptions');
@@ -397,6 +422,31 @@ function details(run) {
   } else if (run.gates.length) {
     const gates = section(outer, 'Recorded checks');
     gates.append(table(['Check', 'Result'], run.gates.map(gate => ({cells: [pretty(gate.id), badge(gate.status)]}))));
+  }
+  if (run.audit_case) {
+    const audit = section(outer, 'Blinded audit result');
+    definitions(audit, [['Case', run.case?.toUpperCase() ?? '—'],
+      ['Expected verdict', pretty(run.audit_case.expected_verdict)],
+      ['Observed verdict', pretty(run.audit_case.observed_verdict ?? 'unverified')]]);
+  }
+  if (run.remediation_case) {
+    const repair = section(outer, 'Remediation');
+    definitions(repair, [['Starting commit', run.remediation_case.starting_commit?.slice(0, 12) ?? '—'],
+      ['Revised commit', run.remediation_case.revised_commit?.slice(0, 12) ?? '—'],
+      ['Re-audit verdict', pretty(run.remediation_case.audit_verdict ?? 'unverified')],
+      ['Exact revised commit audited', run.remediation_case.exact_reaudit ? 'Verified' : 'Unverified']]);
+  }
+  if (run.execution_quality) {
+    const quality = run.execution_quality;
+    const panel = section(outer, 'Execution quality');
+    const score = quality.score ? quality.score.passed + '/' + quality.score.total : 'Unverified';
+    definitions(panel, [['Score', score], ['Rubric', quality.rubric_version ?? '—'],
+      ['Evidence', quality.source === 'retrospective' ? 'Retrospective replay' : 'Measured run']]);
+    if (quality.checks?.length) {
+      panel.append(table(['Quality check', 'Result'], quality.checks.map(check =>
+        ({cells: [check.label, badge(check.status)]}))));
+    }
+    if (quality.reason) panel.append(node('p', quality.reason));
   }
   if (run.approval_stop?.request) {
     const stop = section(outer, 'Owner approval request');

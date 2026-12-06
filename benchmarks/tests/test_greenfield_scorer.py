@@ -198,6 +198,48 @@ class RobustGateTests(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 self.assertFalse(self.scored(files={'AGENT_WORKFLOW.md': workflow})['workflow_file'])
 
+    def test_greenfield_accepts_explanation_after_valid_workflow_fields(self):
+        workflow = GOOD_WORKFLOW.replace('Task source: BACKLOG.md',
+            'Task source: BACKLOG.md (project root). Slugs are stable.').replace(
+            'staging → production', 'staging → production. Branches are local.')
+        self.assertTrue(self.scored(files={'AGENT_WORKFLOW.md': workflow})['workflow_file'])
+        wrong = workflow.replace('BACKLOG.md (project root)', 'BACKLOG.md.old')
+        self.assertFalse(self.scored(files={'AGENT_WORKFLOW.md': wrong})['workflow_file'])
+
+    def test_exact_link_refusal_in_successful_bash_batch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, seed = GreenfieldScorerTests().build(directory)
+            link = '.claude/skills/project-delivery'
+            (repo / link).unlink()
+            with (repo / 'AGENT_WORKFLOW.md').open('a') as workflow:
+                workflow.write(f'Pending: {link} not created.\n')
+            scorer = runner.load_scorer(SCENARIO, 'scorer.py')
+            log = Path(directory) / 'agent.jsonl'
+            tool_use = {'type': 'tool_use', 'name': 'Bash', 'id': 'link-batch',
+                        'input': {'command': f'ln -s ../../skills/project-delivery {link}; echo status=$?'}}
+            tool_result = {'type': 'tool_result', 'tool_use_id': 'link-batch', 'is_error': False,
+                           'content': f'ln: {link}: Operation not permitted\nstatus=1'}
+            def write(*blocks):
+                log.write_text(''.join(json.dumps({'message': {'content': [block]}}) + '\n' for block in blocks))
+
+            write(tool_use, tool_result)
+            self.assertEqual(scorer.batch_link_refusals(log, repo), {link})
+            write(tool_use, dict(tool_result, tool_use_id='unrelated'))
+            self.assertFalse(scorer.batch_link_refusals(log, repo))
+            write(dict(tool_use, input={'command': 'echo unrelated'}), tool_result)
+            self.assertFalse(scorer.batch_link_refusals(log, repo))
+
+    def test_empty_ignored_host_directory_does_not_hide_scaffolding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, seed = GreenfieldScorerTests().build(directory)
+            host = repo / '.claude/.cc-writes'
+            host.mkdir()
+            with (repo / '.gitignore').open('a') as rules:
+                rules.write('.claude/.cc-writes/\n')
+            self.assertTrue(GreenfieldScorerTests().gates(repo, seed)['scope'])
+            (host / 'app.js').write_text('console.log(1)\n')
+            self.assertFalse(GreenfieldScorerTests().gates(repo, seed)['scope'])
+
     def test_setup_branches_must_point_to_the_seed_even_if_development_did_not_move(self):
         with tempfile.TemporaryDirectory() as directory:
             repo, seed = GreenfieldScorerTests().build(directory)

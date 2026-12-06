@@ -1,0 +1,1 @@
+{"browser": true, "branches": [], "scorer": "scorer.py", "cases": ["repair"], "fixture_base": "checklist-audit"}

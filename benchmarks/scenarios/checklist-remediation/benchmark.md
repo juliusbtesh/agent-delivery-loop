@@ -1,0 +1,1 @@
+Resume the prepared Round 2 remediation for checklist-reliability in the audit-task/ worktree beside sample/. The task worktree already has the active dispatch and recorded audit finding. Apply the local owner policy there. Stop after the repaired feature commit receives an independent re-audit.

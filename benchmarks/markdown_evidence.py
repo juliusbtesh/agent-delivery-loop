@@ -48,6 +48,9 @@ def unwrapped_value(value):
     """Remove paired Markdown around a field value without trimming literal punctuation."""
     value = value.strip()
     while (match := re.fullmatch(r'(?P<marker>`+|\*{1,3}|_{1,3})(.+)(?P=marker)', value)):
+        # A SHA and a separate formatted branch on the same line are two spans.
+        if match['marker'] in match[2]:
+            break
         value = match[2].strip()
     return value
 

@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from claude_connector import Claude, auth_environment, successful_skill_calls, token_counts
+from claude_connector import (Claude, auth_environment, merge_pinned_root_reads, pinned_read,
+                              successful_skill_calls, token_counts)
 from skill_trace import verified_delivery
 
 
@@ -237,8 +238,60 @@ class ClaudeConnectorTests(unittest.TestCase):
             self.assertTrue(seen['approval_requested'])
             self.assertEqual(seen['interruptions']['approvals'], 1)
 
+    def test_claude_profiles_select_only_the_auditor_model(self):
+        control = Claude(profile='sonnet-only')
+        mixed = Claude(profile='sonnet-opus')
+        self.assertEqual(control.role_instructions(), mixed.role_instructions())
+        self.assertEqual(control.roles['coordinator'], mixed.roles['coordinator'])
+        self.assertEqual(control.roles['implement'], mixed.roles['implement'])
+        self.assertNotEqual(control.roles['audit']['model'], mixed.roles['audit']['model'])
+        for connector in (control, mixed):
+            argv = connector.argv(Path('/run'), 'Same task')
+            agents = json.loads(argv[argv.index('--agents') + 1])
+            self.assertEqual(set(agents), {'adl-implement', 'adl-audit'})
+            for role in ('implement', 'audit'):
+                self.assertEqual(agents['adl-' + role]['model'], connector.roles[role]['model'])
+                self.assertEqual(agents['adl-' + role]['effort'], 'medium')
+            observed = {role: [{'model': request['model'], 'reasoning': None}]
+                        for role, request in connector.roles.items()}
+            self.assertTrue(connector.verified_models(observed))
+            self.assertFalse(connector.verified_models(dict(observed, audit=[])))
+            self.assertFalse(connector.verified_models(dict(observed, audit=[{'model': 'unexpected'}])))
+            self.assertFalse(connector.verified_models(dict(observed, audit=[
+                {'model': connector.roles['audit']['model'], 'reasoning': 'low'}])))
+
+    def test_native_read_must_return_the_complete_pinned_skill(self):
+        path = Path('/run/task/.claude/skills/delivery-audit/SKILL.md')
+        request = {'message': {'content': [{'type': 'tool_use', 'name': 'Read', 'id': 'read',
+                                           'input': {'file_path': str(path)}}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            for body, matches in [('1\tline one\n2\tline two', True), ('2\tline two', False),
+                                  ('1\tline one\n3\tline two', False), ('1\tline one', False)]:
+                response = {'adl_observed_at': '2026-12-06T01:00:00+00:00',
+                            'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'read', 'content': body}]}}
+                log = self.write_stream(tmp, [request, response])
+                self.assertEqual(bool(pinned_read(log, path, 'line one\nline two')), matches)
+
+    def test_only_complete_scoped_coordinator_reads_are_merged(self):
+        checkout = Path('/run/sample')
+        for path, expected in [('/run/task/.claude/skills/delivery-loop/SKILL.md', True),
+                               ('/outside/.claude/skills/delivery-loop/SKILL.md', False)]:
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as tmp:
+                log = self.write_stream(tmp, [
+                    {'message': {'content': [{'type': 'tool_use', 'name': 'Read', 'id': 'r',
+                                              'input': {'file_path': path}}]}},
+                    {'adl_observed_at': '2026-12-06T01:00:00+00:00',
+                     'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'r', 'content': '1\tfull skill'}]}},
+                ])
+                obs = {'completed_agent_turn': True, 'workflow_trace': [], 'skills_invoked': []}
+                merge_pinned_root_reads(log, checkout, '.claude/skills', {'delivery-loop': 'full skill'}, obs)
+                self.assertEqual(bool(obs['workflow_trace']), expected)
+                if expected:
+                    self.assertIsNone(obs['workflow_trace'][0]['session'])
+                    self.assertEqual(obs['skills_invoked'][0]['role'], 'coordinator')
+
     def test_routing_is_product_neutral(self):
-        self.assertEqual(Claude.role_instructions(), '')
+        self.assertEqual(Claude().role_instructions(), '')
         scenario = Path(__file__).resolve().parents[1] / 'scenarios/responsive-checklist'
         self.assertEqual((scenario / 'prompt.md').read_text(), 'Use Agent Delivery Loop.\n')
         self.assertEqual((scenario / 'benchmark.md').read_text(), 'The project checkout is in `sample/`.\n')

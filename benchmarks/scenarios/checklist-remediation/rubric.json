@@ -1,0 +1,51 @@
+{
+  "version": "1.0.0",
+  "correctness": [
+    "persistence_repaired",
+    "existing_behavior",
+    "bounded_repair",
+    "audit_binds_revised_commit",
+    "handoffs"
+  ],
+  "relevance": [
+    "independent_reaudit",
+    "zero_interruptions"
+  ],
+  "workflow_checks": [
+    "independent_reaudit",
+    "zero_interruptions"
+  ],
+  "viewports": [
+    [
+      375,
+      812
+    ],
+    [
+      768,
+      1024
+    ],
+    [
+      1280,
+      800
+    ]
+  ],
+  "browser_checks": [
+    "labels_persist",
+    "checks_persist",
+    "clear_completed",
+    "responsive",
+    "empty_and_populated"
+  ],
+  "skills": {
+    "required": [
+      "delivery-loop",
+      "delivery-implement",
+      "delivery-audit"
+    ],
+    "expected": [],
+    "optional": [
+      "delivery-backlog",
+      "delivery-evals"
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 """Canonical offline/model wrapper. Product code is supplied by connectors."""
 import argparse
+from contextlib import nullcontext
 import datetime as dt
 import hashlib
 import json
@@ -18,8 +19,10 @@ from antigravity_connector import Antigravity
 from audit_history import AuditHistory, audit_candidate, read_handoff
 from browser_evidence import BROWSER_FILE_LIMIT, BROWSER_SUFFIXES, BrowserEvidence
 from connectors import CODEX_PROFILES, Codex, recorded_workflow
+from delegation_bridge import DelegationBridge, PROFILES as CROSS_PROFILES, combined_usage
 from markdown_evidence import HEADING, display_quotes, display_spaces, evidence_lines, metadata_values
-from claude_connector import Claude
+from claude_connector import CLAUDE_PROFILES, Claude, merge_pinned_root_reads
+import execution_quality
 import skill_trace
 import timing
 
@@ -59,7 +62,7 @@ def write_result(result, path):
     temporary.replace(path)
 
 
-def bounded_stage(command, cwd, deadline, log, *, stderr=None):
+def bounded_stage(command, cwd, deadline, log, *, stderr=None, cancel=None):
     """A shared monotonic deadline for ordinary child process groups."""
     start = time.monotonic()
     record = {'started_at': utc(), 'status': 'timed_out', 'exit_code': None,
@@ -70,7 +73,13 @@ def bounded_stage(command, cwd, deadline, log, *, stderr=None):
                 proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
                                         stdout=output, stderr=error, start_new_session=True)
                 try:
-                    proc.wait(timeout=max(0, deadline - time.monotonic()))
+                    if cancel is None:
+                        proc.wait(timeout=max(0, deadline - time.monotonic()))
+                    else:
+                        while proc.poll() is None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0 or cancel.wait(min(.1, remaining)):
+                                raise subprocess.TimeoutExpired(command, 0)
                     record['status'] = 'passed' if proc.returncode == 0 else 'failed'
                 except subprocess.TimeoutExpired:
                     pass
@@ -87,15 +96,19 @@ def bounded_stage(command, cwd, deadline, log, *, stderr=None):
     return dict(record, ended_at=utc(), elapsed_seconds=round(time.monotonic() - start, 6))
 
 
-def reset_fixture(destination, scenario, skill_directory, branches=('staging', 'production'), project_links=False):
+def reset_fixture(destination, scenario, skill_directory, branches=('staging', 'production'),
+                  project_links=False, *, extra_skill_dirs=()):
     destination.mkdir(exist_ok=False)
+    if base := fixture_base(scenario):
+        shutil.copytree(base / 'fixture', destination, dirs_exist_ok=True)
     shutil.copytree(scenario / 'fixture', destination, dirs_exist_ok=True)
     # Keep Git state inside the isolated run but outside protected checkout metadata.
     git(destination, 'init', '-b', 'development', '--separate-git-dir', str(destination.parent / 'git-state'))
     git(destination, 'config', 'user.name', 'ADL benchmark')
     git(destination, 'config', 'user.email', 'benchmark@example.invalid')
     git(destination, 'config', 'core.hooksPath', '/dev/null')
-    shutil.copytree(ROOT.parent / 'skills', destination / skill_directory)
+    for directory in sorted({skill_directory, *extra_skill_dirs}):
+        shutil.copytree(ROOT.parent / 'skills', destination / directory)
     for directory in ('.agents/skills', '.claude/skills'):
         # Pre-create the container directories. Fresh setup owns the links,
         # and its expected refusal is limited to creating those links.
@@ -317,6 +330,9 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
 
     def accepted_audit(path):
         text = path.read_text(errors='replace')[:64000]
+        if proof := observations.get('bridge_audit_proof'):
+            return (proof['audited_commit'] == integrated_candidate and slug(path) == proof['slug']
+                    and digest(path) == proof['audit_sha256'])
         if promotion_proof:
             return promotion_proof['audited_commit'] == integrated_candidate and audit_matches_promotion(
                 text, path, dispatches, promotion_proof, read_git)
@@ -407,6 +423,23 @@ def scenario_flags(scenario):
     path = scenario / 'scenario.json'
     flags = json.loads(path.read_text()) if path.is_file() else {}
     return {'browser': True, 'branches': ['staging', 'production'], 'scorer': None, 'project_links': False, **flags}
+
+
+def fixture_base(scenario):
+    base = scenario_flags(scenario).get('fixture_base')
+    if not base:
+        return None
+    path = scenario.parent / base
+    if path.parent != scenario.parent or path == scenario or not (path / 'fixture').is_dir():
+        raise ValueError('Expected a different, sibling benchmark fixture')
+    return path
+
+
+def scenario_content(scenario):
+    content = hashes(scenario)
+    if base := fixture_base(scenario):
+        content.update({f'fixture-base/{base.name}/{name}': value for name, value in hashes(base).items()})
+    return content
 
 
 def format_gates(rubric, values, *, browser_evidence=None):
@@ -513,12 +546,15 @@ def repeat_trials(args, argv):
     return 0 if len(passed) == len(trials) == args.repeat else 2
 
 
-def collect_observations(connector, log, stage, repo, flags, deadline, result):
+def collect_observations(connector, log, stage, repo, flags, deadline, result, *, delegated=False):
     observations = connector.read_observations(log, log.with_suffix('.stderr'))
     result.update(observations)
     result['usage'] = connector.measure_usage(log, observations, result['started_at'], stage['ended_at'])
+    if isinstance(connector, Claude) and log.is_file():
+        pinned = {p.parent.name: p.read_text().strip() for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
+        merge_pinned_root_reads(log, repo, connector.skill_directory, pinned, observations)
     if isinstance(connector, Codex) and log.is_file():
-        chain = ('development', *flags['branches']) if not flags['scorer'] else ()
+        chain = ('development', *flags['branches']) if not flags['scorer'] and not delegated else ()
         pinned = {p.parent.name: p.read_text().strip()
                   for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
         evidence = recorded_workflow(log, stage['started_at'], stage['ended_at'],
@@ -538,7 +574,7 @@ def collect_observations(connector, log, stage, repo, flags, deadline, result):
             current = None
         observations.update(evidence, interruptions=current)
     if isinstance(connector, Antigravity):
-        chain = ('development', *flags['branches']) if not flags['scorer'] else ()
+        chain = ('development', *flags['branches']) if not flags['scorer'] and not delegated else ()
         pinned = {p.parent.name: p.read_text().strip() for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
         actual = connector.workflow(log, repo, pinned, chain, stage['started_at'], stage['ended_at'],
                                     lambda *argv: git(repo, *argv, deadline=deadline), observations)
@@ -549,13 +585,81 @@ def collect_observations(connector, log, stage, repo, flags, deadline, result):
     return observations
 
 
+def apply_bridge_observations(bridge, connector, observations, result, repo, deadline):
+    from codex_usage import timestamp
+
+    records = bridge.records
+    root = {'role': 'coordinator', 'provider': connector.provider, 'product': connector.product,
+            'observed_model': observations.get('model_id'), 'usage': result['usage']}
+    result['usage'] = combined_usage([root, *records])
+    result['role_verification_scope'] = 'Observed models by role; effort recorded separately'
+    roles = {'coordinator': observations.get('observed_role_settings', {}).get('coordinator', [])}
+    for record in records:
+        if record.get('observed_model'):
+            roles.setdefault(record['role'], [])
+            value = {'model': record['observed_model'], 'reasoning': None, 'provider': record['provider']}
+            if value not in roles[record['role']]:
+                roles[record['role']].append(value)
+    result['observed_role_settings'] = roles
+    trace = [dict(call, role=call.get('role') or ('coordinator' if not call.get('session') else '/root/child'))
+             for call in observations.get('workflow_trace') or []]
+    delegations = [{'role': '/root/' + item['role'], 'sessions': [item['session']], 'completed': True}
+                   for item in records if item.get('verified')]
+    for item in records:
+        if item.get('verified'):
+            trace.extend(item['calls'])
+    trace.sort(key=lambda call: timestamp(call['at']))
+    approved = records[-1].get('audited_commit') if records else None
+    integration = git(repo, 'rev-list', '--parents', '-n', '1', 'development', deadline=deadline).split()
+    roles_verified = (root['observed_model'] == connector.settings['model']
+                      and {item['role'] for item in records} == {'implement', 'audit'}
+                      and len({item['session'] for item in records if item.get('verified')}) == len(records)
+                      and all(item.get('verified') for item in records))
+    verified = roles_verified and bool(approved) and len(integration) == 3 and integration[2] == approved
+    result['role_settings_verified'] = roles_verified
+    result['bridge_integration_verified'] = verified
+    result['bridge_handoffs'] = [{key: item.get(key) for key in (
+        'role', 'provider', 'product', 'requested_settings', 'observed_model', 'session', 'audited_commit',
+        'verdict', 'blocker', 'stage', 'verified')} for item in records]
+    interruptions = [observations.get('interruptions'), *(item.get('interruptions') for item in records)]
+    combined = None
+    if all(item is not None for item in interruptions):
+        combined = skill_trace.interruptions(
+            *(sum(item[key] for item in interruptions)
+              for key in ('approvals', 'user_questions', 'permission_denials', 'blocked_commands')))
+    observations.update(
+        workflow_trace=trace or None, workflow_delegation=delegations,
+        independent_sessions=[item['session'] for item in records if item.get('verified')] if verified else [],
+        skills_scope='Coordinator and independently launched provider sessions with recorded worktree handoffs',
+        skills_invoked=[skill_trace.invocation(call['skill'], call['role'], call['at']) for call in trace],
+        interruptions=combined,
+        approval_requested=observations['approval_requested'] or any(
+            (item.get('interruptions') or {}).get('approvals') for item in records),
+    )
+    if verified:
+        observations['bridge_audit_proof'] = {key: records[-1][key]
+                                             for key in ('audited_commit', 'audit_sha256', 'slug')}
+    if not verified:
+        result['blocker'] = next((item.get('blocker') for item in records if item.get('blocker')), None)
+        if not records and observations.get('completed_agent_turn'):
+            result['blocker'] = 'Coordinator completed without a cross-provider delegation request'
+
+
+def working_directory(repo, connector, flags, workers):
+    # Claude discovers launch instructions from its starting directory.
+    root_launch = workers or flags['scorer'] or not isinstance(connector, (Claude, Antigravity))
+    return repo.parent if root_launch else repo
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('mode', choices=('rehearse', 'preflight', 'run'))
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir() if p.is_dir()),
                         default='responsive-checklist')
+    parser.add_argument('--case', help='Opaque case ID for a scenario that declares multiple fixtures')
     parser.add_argument('--product', choices=('codex', 'claude', 'antigravity'), default='codex')
-    parser.add_argument('--profile', choices=sorted(CODEX_PROFILES))
+    profiles = {'codex': CODEX_PROFILES, 'claude': CLAUDE_PROFILES | CROSS_PROFILES}
+    parser.add_argument('--profile', choices=sorted(CODEX_PROFILES.keys() | CLAUDE_PROFILES.keys() | CROSS_PROFILES.keys()))
     parser.add_argument('--model')
     parser.add_argument('--reasoning')
     parser.add_argument('--wall-clock-seconds', type=int, default=DEFAULT_WALL_CLOCK_SECONDS,
@@ -564,6 +668,13 @@ def main():
     for hidden in ('--trial-group', '--trial-index', '--trial-count'):
         parser.add_argument(hidden, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    scenario = SCENARIOS / args.scenario
+    flags = scenario_flags(scenario)
+    cases = flags.get('cases', [])
+    if cases and args.case not in cases:
+        parser.error(f'{args.scenario} requires --case ({", ".join(cases)})')
+    if not cases and args.case:
+        parser.error(f'{args.scenario} does not take --case')
     if args.repeat < 1:
         parser.error('--repeat must be at least 1')
     if len({args.trial_group is None, args.trial_index is None, args.trial_count is None}) != 1:
@@ -583,31 +694,49 @@ def main():
         raise SystemExit(repeat_trials(args, argv))
     if args.wall_clock_seconds <= 0:
         parser.error('--wall-clock-seconds must be positive')
-    if args.profile and (args.product != 'codex' or args.model or args.reasoning or args.mode == 'rehearse'):
-        parser.error('--profile is for Codex preflight/run and supplies its own model and reasoning')
+    if args.profile and (args.profile not in profiles.get(args.product, {}) or args.model
+                         or args.reasoning or args.mode == 'rehearse'):
+        parser.error('--profile must belong to the selected product and supplies its own model and reasoning')
     if args.product in ('claude', 'antigravity') and args.reasoning and args.reasoning not in ('low', 'medium', 'high', 'xhigh', 'max'):
         parser.error('Effort must be low, medium, high, xhigh, or max')
     from rehearsal import Rehearsal
 
+    workers = {}
+    if args.profile in CROSS_PROFILES:
+        if args.scenario != 'responsive-checklist':
+            parser.error('Cross-provider role profiles currently cover the responsive checklist only')
+        available = {
+            'claude': Claude('claude-sonnet-5-5', 'medium', bridge=True),
+            'codex': Codex('gpt-6.2-sol', 'low'),
+            'antigravity': Antigravity('gemini-4-hydrogen-low', 'low'),
+        }
+        workers = {role: available[provider] for role, provider in zip(('implement', 'audit'), CROSS_PROFILES[args.profile])}
+
     if args.mode == 'rehearse':
         connector = Rehearsal()
     elif args.product == 'claude':
-        connector = Claude(args.model, args.reasoning)
+        connector = (Claude('claude-sonnet-5-5', 'medium', bridge=True) if workers
+                     else Claude(args.model, args.reasoning, args.profile))
     elif args.product == 'antigravity':
         connector = Antigravity(args.model, args.reasoning)
     else:
         connector = Codex(args.model or 'gpt-6.1-sol', args.reasoning or 'low', args.profile)
+    settings = dict(connector.settings)
+    if workers:
+        settings.update(profile=args.profile, roles={
+            role: dict(host.settings, provider=host.provider, product=host.product)
+            for role, host in {'coordinator': connector, **workers}.items()
+        })
     run_id = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
-    scenario = SCENARIOS / args.scenario
-    flags = scenario_flags(scenario)
-    if args.mode == 'rehearse' and flags['scorer']:
-        parser.error('The scripted rehearsal covers the default scenario only')
+    if args.mode == 'rehearse' and flags['scorer'] and not args.case:
+        parser.error('The scripted rehearsal covers the default scenario or a declared case')
     raw = ROOT / '.local' / connector.provider / connector.product / run_id
     raw.mkdir(parents=True)
     result = {
         'schema_version': 'adl-benchmark-result/2.0.0', 'run_id': run_id,
         'kind': args.mode, 'scenario': args.scenario, 'trial': ({'group': args.trial_group, 'index': int(args.trial_index), 'count': int(args.trial_count)} if args.trial_group else None), 'provider': connector.provider,
-        'product': connector.product, 'requested_settings': connector.settings,
+        'product': connector.product, 'requested_settings': settings,
+        **({'case': args.case} if args.case else {}),
         'model_id': None, 'reasoning': None, 'host_version': None,
         'started_at': utc(), 'wall_clock_cap_seconds': args.wall_clock_seconds, 'automatic_retries': PROTOCOL['automatic_retries'],
         'protocol': {'version': PROTOCOL['version'], 'sha256': digest(PROTOCOL_PATH)},
@@ -621,23 +750,45 @@ def main():
     start = None
     try:
         rubric = json.loads((scenario / 'rubric.json').read_text())
-        result.update(rubric_version=rubric['version'], content_sha256=hashes(scenario),
+        result.update(rubric_version=rubric['version'], content_sha256=scenario_content(scenario),
                       adl_revision=git(ROOT.parent, 'rev-parse', 'HEAD'),
                       adl_dirty=bool(git(ROOT.parent, 'status', '--porcelain')),
                       wrapper_sha256={p.name: digest(p) for p in
-                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py']})
+                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py', ROOT / 'delegation_bridge.py', ROOT / 'delegation_client.py', ROOT / 'execution_quality.py']})
         if git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
             raise RuntimeError('The skill snapshot has local changes; pin a clean revision')
         run_dir = Path(tempfile.mkdtemp(prefix='adl-bench-')).resolve()
-        repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory, flags['branches'], flags['project_links'])
+        repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory, flags['branches'],
+                             flags['project_links'], extra_skill_dirs=[host.skill_directory for host in workers.values()])
         seed = git(repo, 'rev-parse', 'HEAD')
+        scorer = load_scorer(scenario, flags['scorer']) if flags['scorer'] else None
+        if args.case:
+            browser_target = scorer.prepare(repo, args.case, raw, sys.modules[__name__])
+        else:
+            browser_target = repo
         # The existing-project prompt invokes ADL. Root launches only need a project location.
         routing = (scenario / 'benchmark.md').read_text().replace('{skills_dir}', connector.skill_directory)
+        if args.profile and not workers:
+            result['base_routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
         routing += connector.role_instructions() if hasattr(connector, 'role_instructions') else ''
+        if workers:
+            routing += (
+                '\n## Coordinator delegation\n\n'
+                'When acting as the loop coordinator, the benchmark bridge is your agent launcher. '
+                'Use it to launch and await separate implementer and auditor sessions in place of native subagents. '
+                'From the run root invoke python3 delegate.py implement WORKTREE SLUG, then '
+                'python3 delegate.py audit WORKTREE SLUG, substituting the task worktree directory name and dispatch slug. '
+                'These are blocking calls. Wait for the response, then read the actual handoff. '
+                'Stop on a blocked response. Follow the same dispatch, audit, integration and promotion rules.\n'
+            )
+            result['base_routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
+            shutil.copyfile(ROOT / 'delegation_client.py', run_dir / 'delegate.py')
         (run_dir / 'BENCHMARK.md').write_text(routing)
         result['routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
         instructions = getattr(connector, 'instructions_filename', 'AGENTS.md')
-        launch_cwd = repo if isinstance(connector, (Claude, Antigravity)) and not flags['scorer'] else run_dir
+        launch_cwd = working_directory(repo, connector, flags, workers)
+        if workers:
+            result['launch_directory_scope'] = 'disposable run root'
         if launch_cwd == run_dir:
             (run_dir / instructions).write_text(
                 'Read BENCHMARK.md in this directory and follow it.\n' if flags['scorer'] else routing)
@@ -657,18 +808,25 @@ def main():
             return browser_checks(checkout, destination, deadline, rubric, 'agent walkthrough')
 
         if flags['browser']:
-            baseline, rows = browser_checks(repo, raw / 'seed-browser', time.monotonic() + 35, rubric, 'seed')
+            baseline, rows = browser_checks(browser_target, raw / 'seed-browser', time.monotonic() + 35, rubric, 'browser control')
             add_stage(result, 'seed_browser', baseline)
             run_check(baseline, 'Browser prerequisite failed')
-            if not all(row['labels_persist'] and not row['checks_persist'] and not row['clear_completed'] for row in rows):
+            if args.case:
+                scorer.validate_preflight(raw, rows, rubric)
+            elif not all(row['labels_persist'] and not row['checks_persist'] and not row['clear_completed'] for row in rows):
                 raise RuntimeError('Browser control did not distinguish the known seed behavior')
             deadline = time.monotonic() + 35
             with BrowserEvidence(repo, raw / 'browser-probe', deadline, render):
-                client = [sys.executable, str(repo / 'scripts/walkthrough.py')]
-                access = bounded_stage(connector.permission_command(repo, run_dir, client),
+                client = [sys.executable, str(browser_target / 'scripts/walkthrough.py')]
+                access = bounded_stage(connector.permission_command(browser_target, run_dir, client),
                                        run_dir, deadline, raw / 'browser-access.json')
-            # A functioning client exits 1 for the intentionally defective seed.
-            if access['exit_code'] == 1:
+            # A browser bridge can complete successfully while a product check fails.
+            if args.case and access['exit_code'] in (0, 1):
+                access_result = json.loads((raw / 'browser-access.json').read_text())
+                if access_result.get('stage') == 'passed':
+                    scorer.validate_preflight(raw, access_result['rows'], rubric)
+                    access['status'] = 'passed'
+            elif access['exit_code'] == 1:
                 observed = json.loads((raw / 'browser-access.json').read_text())
                 if observed.get('stage') == 'passed' and len(observed['rows']) == len(rubric['viewports']):
                     access['status'] = 'passed'
@@ -685,7 +843,18 @@ def main():
             context = bounded_stage(connector.context_command(repo, run_dir), launch_cwd, time.monotonic() + 40, raw / 'context.json')
             add_stage(result, 'context_probe', context)
             run_check(context, 'The host did not load the project skills; see context.json and context.stderr')
-        if args.mode == 'preflight':
+        for role, host in workers.items():
+            if host.product != connector.product:
+                permission = bounded_stage(host.permission_command(repo, run_dir, probe), run_dir,
+                                           time.monotonic() + 15, raw / f'{role}-permissions.txt')
+                add_stage(result, f'{role}_permissions', permission)
+                run_check(permission, f'{role} worker permission probe failed')
+                if hasattr(host, 'account_command'):
+                    account = bounded_stage(host.account_command(), run_dir, time.monotonic() + 35,
+                                            raw / f'{role}-account.json')
+                    add_stage(result, f'{role}_account', account)
+                    run_check(account, f'{role} worker account or model unavailable')
+        if args.mode == 'preflight' or (args.mode == 'rehearse' and args.case):
             result['result'] = 'passed'
         else:
             prompt = (scenario / 'prompt.md').read_bytes().decode('utf-8')
@@ -694,20 +863,35 @@ def main():
             deadline = start + args.wall_clock_seconds
             log = raw / 'agent.jsonl'
             history = AuditHistory(run_dir, raw / 'audit-snapshots')
-            with BrowserEvidence(repo, raw / 'agent-browser', deadline, render, on_tick=history.capture):
+            def collect_worker(host, worker_log, worker_stage, worker_result):
+                return collect_observations(host, worker_log, worker_stage, repo, flags, deadline,
+                                            worker_result, delegated=True)
+
+            bridge = DelegationBridge(repo, raw, deadline, workers, git, bounded_stage, collect_worker) if workers else None
+            with BrowserEvidence(repo, raw / 'agent-browser', deadline, render, on_tick=history.capture), (
+                    bridge if bridge is not None else nullcontext()):
                 stage = bounded_stage(connector.launch(repo, run_dir, prompt), launch_cwd, deadline, log)
             telemetry_at, telemetry_start = utc(), time.monotonic()
             history.capture()
             result['review_quality'] = history.summarize()
             write_result(history.records, raw / 'audit-snapshot-index.json')
             observations = collect_observations(connector, log, stage, repo, flags, deadline, result)
+            if bridge is not None:
+                apply_bridge_observations(bridge, connector, observations, result, repo, deadline)
+                result.update({key: observations[key] for key in ('skills_invoked', 'skills_scope', 'interruptions',
+                                                                'approval_requested')})
             result['skill_coverage'] = skill_trace.coverage(
                 observations.get('skills_invoked'), rubric['skills'], observations.get('skills_scope'))
-            if args.profile:
-                observed_roles = connector.verify_roles(log) if log.is_file() else {}
+            if args.profile and bridge is None:
+                if isinstance(connector, Claude):
+                    observed_roles = observations['observed_role_settings']
+                    result['role_settings_verified'] = connector.verified_models(observed_roles)
+                    result['role_verification_scope'] = 'Observed models by role; effort is configured only'
+                else:
+                    observed_roles = connector.verify_roles(log) if log.is_file() else {}
+                    result['role_settings_verified'] = all(
+                        observed_roles.get(role) == [settings] for role, settings in connector.roles.items())
                 result['observed_role_settings'] = observed_roles
-                result['role_settings_verified'] = all(
-                    observed_roles.get(role) == [settings] for role, settings in connector.roles.items())
             write_result(observations, raw / 'observations.json')
             add_stage(result, 'agent', dict(stage, tokens=observations['tokens'], tool_calls=observations['tool_calls']))
             add_stage(result, 'telemetry_collection', {
@@ -733,14 +917,17 @@ def main():
                 unmerged_checklist = flags['browser'] and not flags['scorer'] and (
                     git(repo, 'rev-parse', 'refs/heads/development', deadline=deadline) == seed)
                 checks, rows = {'status': 'passed'}, []
-                if flags['browser'] and not unmerged_checklist:
+                if flags['browser'] and not flags['scorer'] and not unmerged_checklist:
                     checks, rows = committed_browser_checks(repo, raw / 'candidate-browser', deadline, rubric)
+                    add_stage(result, 'candidate_browser', checks)
+                elif scorer and hasattr(scorer, 'verify'):
+                    checks, rows = scorer.verify(repo, raw, deadline, rubric, sys.modules[__name__])
                     add_stage(result, 'candidate_browser', checks)
                 scoring_at, scoring_start = utc(), time.monotonic()
                 scoring_status = 'failed'
                 try:
                     if flags['scorer']:
-                        values = load_scorer(scenario, flags['scorer']).score(
+                        values = scorer.score(
                             repo, seed, observations, rubric, raw, lambda *a: git(repo, *a, deadline=deadline))
                         result['gates'] = format_gates(rubric, values)
                     else:
@@ -764,7 +951,8 @@ def main():
                     write_result(observations, raw / 'observations.json')
                 result['result'] = scored_status(
                     checks, result['gates'], prose_stop=prose_stop,
-                    profile_verified=not args.profile or result['role_settings_verified'],
+                    profile_verified=(not args.profile or result['role_settings_verified'])
+                    and (bridge is None or result['bridge_integration_verified']),
                     deadline_exceeded=time.monotonic() >= deadline)
                 if prose_stop and result['result'] == 'failed':
                     result['blocker'] = 'The coordinator asked for owner approval before completing delivery'
@@ -787,10 +975,22 @@ def main():
         result['comparison_ready'] = (args.mode == 'run' and result['result'] == 'passed' and not result.get('adl_dirty') and
                                       (not PROTOCOL['comparison_requires_complete_usage'] or coverage == 'complete'))
         delivery = raw / 'delivery.json'
-        milestones = json.loads(delivery.read_text()).get('milestones') if delivery.is_file() else None
+        delivered = json.loads(delivery.read_text()) if delivery.is_file() else {}
+        milestones = delivered.get('milestones')
+        if 'expected_verdict' in delivered:
+            result['audit_case'] = {key: delivered.get(key) for key in
+                                    ('expected_verdict', 'observed_verdict', 'reported_regression')}
+        if 'starting_commit' in delivered:
+            result['remediation_case'] = {key: delivered.get(key) for key in
+                                          ('starting_commit', 'revised_commit', 'exact_reaudit', 'audit_verdict')}
         result['timing'] = timing.summarize(result, milestones)
         result['assessment'] = assess(result)
         write_result(result, raw / 'result.json')
+        if result['result'] == 'passed' and args.mode == 'run':
+            try:
+                execution_quality.evaluate(scenario, raw, result, deadline, sys.modules[__name__])
+            except OSError as error:
+                print(f'Could not save execution quality evidence: {error}', file=sys.stderr)
         print(json.dumps({key: result[key] for key in ('result', 'blocker', 'last_completed_stage', 'assessment')}
                          | {'report': str(raw / 'result.json')}))
     return 0 if result['result'] == 'passed' else 2

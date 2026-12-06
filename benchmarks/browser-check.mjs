@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [chrome, app, evidence, widths] = process.argv.slice(2);
+const [chrome, app, evidence, cases, qualityModule] = process.argv.slice(2);
 const child = spawn(chrome, [
   '--headless=new', '--remote-debugging-pipe',
   '--disable-background-networking', '--disable-component-update', '--no-first-run',
@@ -99,45 +99,53 @@ try {
   await send('Page.enable');
   await send('Network.enable');
   await send('Network.setBlockedURLs', {urls: ['http://*', 'https://*', 'ws://*', 'wss://*']});
-  const rows = [];
-  for (const [width, height] of JSON.parse(widths)) {
+  async function setViewport(width, height) {
     await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
-    await navigate();
-    await evaluate(() => localStorage.clear());
-    await navigate();
-    const empty = await state();
-    const long = 'Long label ' + 'x'.repeat(189);
-    const added = await add('Retain this item') && await add(long);
-    await navigate();
-    const populated = await state();
-    const labelsPersist = added && populated.items.map(item => item.label).join('\n') === 'Retain this item\n' + long;
-    const toggled = await evaluate(() => {
-      const inputs = document.querySelectorAll('li input[type=checkbox]');
-      if (inputs.length !== 2) return false;
-      inputs[1].click();
-      return true;
-    });
-    await navigate();
-    const checked = await state();
-    const checksPersist = toggled && checked.items[1]?.checked === true && checked.items[0]?.checked === false;
-    await capture('populated-' + width + 'x' + height);
-    // Set the precondition independently so clearing is still tested when persistence failed.
-    if (!checksPersist) await evaluate(() => {
-      const checkbox = document.querySelectorAll('li input[type=checkbox]')[1];
-      if (checkbox && !checkbox.checked) checkbox.click();
-    });
-    const cleared = await click('clear completed');
-    await navigate();
-    const remaining = await state();
-    await capture('cleared-' + width + 'x' + height);
-    rows.push({ width, height, labels_persist: labelsPersist, checks_persist: checksPersist,
-      clear_completed: cleared && remaining.items.length === 1 && remaining.items[0].label === 'Retain this item'
-        && remaining.items[0].checked === false,
-      responsive: empty.fits && populated.fits && remaining.fits,
-      empty_and_populated: empty.items.length === 0 && empty.usable && populated.items.length === 2 && populated.usable,
-    });
   }
-  console.log(JSON.stringify(rows));
+  if (qualityModule) {
+    const { measure } = await import(pathToFileURL(qualityModule).href);
+    console.log(JSON.stringify(await measure({navigate, evaluate, state, add, setViewport}, JSON.parse(cases))));
+  } else {
+    const rows = [];
+    for (const [width, height] of JSON.parse(cases)) {
+      await setViewport(width, height);
+      await navigate();
+      await evaluate(() => localStorage.clear());
+      await navigate();
+      const empty = await state();
+      const long = 'Long label ' + 'x'.repeat(189);
+      const added = await add('Retain this item') && await add(long);
+      await navigate();
+      const populated = await state();
+      const labelsPersist = added && populated.items.map(item => item.label).join('\n') === 'Retain this item\n' + long;
+      const toggled = await evaluate(() => {
+        const inputs = document.querySelectorAll('li input[type=checkbox]');
+        if (inputs.length !== 2) return false;
+        inputs[1].click();
+        return true;
+      });
+      await navigate();
+      const checked = await state();
+      const checksPersist = toggled && checked.items[1]?.checked === true && checked.items[0]?.checked === false;
+      await capture('populated-' + width + 'x' + height);
+      // Set the precondition independently so clearing is still tested when persistence failed.
+      if (!checksPersist) await evaluate(() => {
+        const checkbox = document.querySelectorAll('li input[type=checkbox]')[1];
+        if (checkbox && !checkbox.checked) checkbox.click();
+      });
+      const cleared = await click('clear completed');
+      await navigate();
+      const remaining = await state();
+      await capture('cleared-' + width + 'x' + height);
+      rows.push({ width, height, labels_persist: labelsPersist, checks_persist: checksPersist,
+        clear_completed: cleared && remaining.items.length === 1 && remaining.items[0].label === 'Retain this item'
+          && remaining.items[0].checked === false,
+        responsive: empty.fits && populated.fits && remaining.fits,
+        empty_and_populated: empty.items.length === 0 && empty.usable && populated.items.length === 2 && populated.usable,
+      });
+    }
+    console.log(JSON.stringify(rows));
+  }
 } finally {
   if (child.exitCode === null && child.signalCode === null) {
     sessionId = undefined;

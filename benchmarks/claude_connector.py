@@ -19,7 +19,15 @@ ACCOUNT_OVERRIDES = (
     'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
     'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK',
     'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_SUBAGENT_MODEL',
+    'CLAUDE_CODE_SUBAGENT_MODEL_FORCE', 'CLAUDE_CODE_EFFORT_LEVEL', 'CLAUDE_CODE_SUBAGENT_EFFORT',
 )
+CLAUDE_PROFILES = {
+    profile: {
+        role: {'model': auditor if role == 'audit' else 'claude-sonnet-5-5', 'reasoning': 'medium'}
+        for role in ('coordinator', 'implement', 'audit')
+    }
+    for profile, auditor in {'sonnet-only': 'claude-sonnet-5-5', 'sonnet-opus': 'claude-opus-5-5'}.items()
+}
 REQUIRED_SKILLS = {'delivery-setup', 'delivery-loop', 'delivery-backlog', 'delivery-implement', 'delivery-audit', 'delivery-promote'}
 TOOLS = 'Agent,Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet,TaskOutput,TaskStop'
 COUNTS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
@@ -31,9 +39,15 @@ class Claude:
     skill_directory = '.claude/skills'
     instructions_filename = 'CLAUDE.md'
 
-    def __init__(self, model=None, reasoning=None):
+    def __init__(self, model=None, reasoning=None, profile=None, *, bridge=False):
         self.executable = shutil.which('claude') or 'claude'
-        self.settings = {'model': model or 'claude-sonnet-5', 'reasoning': reasoning or 'low'}
+        self.bridge = bridge
+        self.roles = CLAUDE_PROFILES.get(profile, {})
+        self.settings = dict(self.roles['coordinator']) if self.roles else {
+            'model': model or 'claude-sonnet-5', 'reasoning': reasoning or 'low',
+        }
+        if self.roles:
+            self.settings.update(profile=profile, roles=self.roles)
 
     def version_command(self):
         return [self.executable, '--version']
@@ -46,10 +60,24 @@ class Claude:
         loaded, and stop there."""
         return [sys.executable, __file__, 'probe', *self.argv(root, 'Reply with OK.')]
 
-    @staticmethod
-    def role_instructions():
-        # Routing is shared and product-neutral; the host's own delegation mechanism supplies the roles.
-        return ''
+    def role_instructions(self):
+        if not self.roles:
+            return ''
+        return (
+            '\n## Benchmark role settings\n\n'
+            'For native delegation, select adl-implement for implementation and adl-audit for independent audit. '
+            'Use their configured model and effort without overrides. Keep the existing ADL handoffs and workflow.\n'
+        )
+
+    def verified_models(self, observed):
+        return all(
+            observed.get(role) and all(
+                item['model'] == requested['model']
+                and item.get('reasoning') in (None, requested['reasoning'])
+                for item in observed[role]
+            )
+            for role, requested in self.roles.items()
+        )
 
     @staticmethod
     def permission_command(repo, root, command):
@@ -75,13 +103,24 @@ class Claude:
             'disableAllHooks': True,
             'autoMemoryEnabled': False,
         }
+        agents = {}
+        for role, settings in self.roles.items():
+            if role != 'coordinator':
+                skill = 'delivery-' + role
+                agents['adl-' + role] = {
+                    'description': f'ADL {role} role for the current delivery handoff.',
+                    'prompt': f'Invoke the {skill} skill and follow it for the assigned handoff.',
+                    'model': settings['model'], 'effort': settings['reasoning'],
+                }
+        role_args = ['--agents', json.dumps(agents)] if agents else []
+        tools = TOOLS.removeprefix('Agent,') if self.bridge else TOOLS
         return [self.executable,
                 '-p', '--verbose', '--output-format', 'stream-json', '--forward-subagent-text',
                 '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome',
                 '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
-                '--tools', TOOLS, '--allowedTools', TOOLS,
+                '--tools', tools, '--allowedTools', tools,
                 '--settings', json.dumps(settings, separators=(',', ':')),
-                '--model', self.settings['model'], '--effort', self.settings['reasoning'], '--', prompt]
+                '--model', self.settings['model'], '--effort', self.settings['reasoning'], *role_args, '--', prompt]
 
     @staticmethod
     def read_observations(log, stderr=None):
@@ -347,6 +386,69 @@ def successful_skill_calls(rows):
     return [call for key, call in calls.items() if key in successful] if rows else None
 
 
+def pinned_read(log, path, pinned):
+    """Recognize a complete native Read response for an exact delegated skill path."""
+    requested = set()
+    for row in load(log):
+        if row.get('parent_tool_use_id'):
+            continue
+        for block in (row.get('message') or {}).get('content') or []:
+            if not isinstance(block, dict):
+                continue
+            if (block.get('type') == 'tool_use' and block.get('name') == 'Read'
+                    and (block.get('input') or {}).get('file_path') == str(path)):
+                requested.add(block.get('id'))
+            if (block.get('type') == 'tool_result' and not block.get('is_error') and row.get('adl_observed_at')
+                    and block.get('tool_use_id') in requested):
+                content = block.get('content') or ''
+                if not isinstance(content, str):
+                    continue
+                lines = [re.fullmatch(r'([1-9][0-9]*)\t(.*)', line) for line in content.splitlines()]
+                if (lines and all(line and int(line[1]) == index for index, line in enumerate(lines, 1))
+                        and '\n'.join(line[2] for line in lines).strip() == pinned):
+                    return {'skill': path.parent.name, 'at': row['adl_observed_at'], 'file': str(path)}
+    return None
+
+
+def merge_pinned_root_reads(log, checkout, skill_directory, pinned, observations):
+    """Credit an exact, scoped native file read when the coordinator bypassed Skill."""
+    if not observations.get('completed_agent_turn'):
+        return
+    trace = list(observations.get('workflow_trace') or [])
+    seen = {call['skill'] for call in trace if not call.get('session')}
+    additions = []
+    for row in load(log):
+        if row.get('parent_tool_use_id'):
+            continue
+        for block in (row.get('message') or {}).get('content') or []:
+            if not isinstance(block, dict) or block.get('type') != 'tool_use' or block.get('name') != 'Read':
+                continue
+            value = (block.get('input') or {}).get('file_path')
+            if not isinstance(value, str):
+                continue
+            path = Path(value)
+            if not path.is_absolute() or '..' in path.parts:
+                continue
+            skill = path.parent.name
+            if skill in seen or skill not in pinned or len(path.parents) < 4:
+                continue
+            directory = path.parents[3]
+            root = checkout.parent
+            if ((directory != root and directory.parent != root)
+                    or path != directory / skill_directory / skill / 'SKILL.md'):
+                continue
+            if read := pinned_read(log, path, pinned[skill]):
+                additions.append(dict(read, session=None))
+                seen.add(skill)
+    if additions:
+        observations['workflow_trace'] = sorted(trace + additions, key=lambda call: call.get('at') or '')
+        invocations = observations.get('skills_invoked') or []
+        observations['skills_invoked'] = sorted(
+            invocations + [skill_trace.invocation(call['skill'], 'coordinator', call['at']) for call in additions],
+            key=lambda call: call.get('at') or '')
+        observations['skills_scope'] = 'Successful Claude Skill calls and complete pinned coordinator Read results'
+
+
 def auth_environment():
     return {key: value for key, value in os.environ.items() if key not in ACCOUNT_OVERRIDES}
 
@@ -392,10 +494,12 @@ def probe(command):
             child.wait()
     skills, agents = set((init or {}).get('skills') or []), set((init or {}).get('agents') or [])
     missing = sorted(REQUIRED_SKILLS - skills)
-    print(json.dumps({'loaded': init is not None, 'missing': missing,
+    expected_agents = json.loads(command[command.index('--agents') + 1]) if '--agents' in command else {}
+    missing_agents = sorted(expected_agents.keys() - agents)
+    print(json.dumps({'loaded': init is not None, 'missing': missing, 'missing_agents': missing_agents,
                       'skills': sorted(s for s in skills if s.startswith('delivery-')), 'agents': sorted(agents)}), flush=True)
-    if missing or init is None:
-        print('The host did not load: ' + (', '.join(missing) or 'any session'), file=sys.stderr)
+    if missing or missing_agents or init is None:
+        print('The host did not load: ' + (', '.join(missing + missing_agents) or 'any session'), file=sys.stderr)
         return 2
     return 0
 

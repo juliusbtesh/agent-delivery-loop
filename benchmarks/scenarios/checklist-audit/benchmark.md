@@ -1,0 +1,1 @@
+The task worktree is `audit-task/`, beside the `sample/` checkout. Audit dispatch `checklist-reliability` in the task worktree and stop after recording the independent verdict. The fixture records the owner's decisions.

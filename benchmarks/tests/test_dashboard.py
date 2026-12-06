@@ -29,6 +29,48 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(all(not row['evidence'] and row['source'] == 'examples' for row in view['examples']))
             self.assertFalse(evidence)
 
+    def test_profiles_share_a_cohort_while_retaining_their_full_routing(self):
+        common = {'scenario': 'responsive-checklist', 'rubric_version': '9.0.0',
+                  'adl_revision': 'same-revision', 'base_routing_sha256': 'shared-route'}
+        sol = dashboard.view(common | {'routing_sha256': 'sol-route'}, 'local', 'sol', {})
+        terra = dashboard.view(common | {'routing_sha256': 'terra-route'}, 'local', 'terra', {})
+        changed_fixture_route = dashboard.view(
+            common | {'base_routing_sha256': 'other-route', 'routing_sha256': 'sol-route'}, 'local', 'other', {})
+        self.assertEqual(sol['cohort'], terra['cohort'])
+        self.assertNotEqual(sol['cohort'], changed_fixture_route['cohort'])
+        self.assertNotEqual(sol['harness']['routing_sha256'], terra['harness']['routing_sha256'])
+
+    def test_execution_quality_is_separate_from_the_delivery_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = '.local/openai/codex-cli/run'
+            original = {'provider': 'openai', 'product': 'codex-cli', 'run_id': 'run',
+                        'kind': 'run', 'result': 'passed', 'comparison_ready': True}
+            self.store(root, path + '/result.json', original)
+            replay = {'run_id': 'run', 'source': 'retrospective', 'score': {'passed': 0, 'total': 2}}
+            self.store(root, path + '/execution-quality-replay.json', replay)
+            runs, _ = catalog(root)
+            row = runs['local'][0]
+            self.assertEqual(row['result'], 'passed')
+            self.assertTrue(row['comparable'])
+            self.assertEqual(row['execution_quality'], replay)
+            self.assertIn('Retrospective execution quality checks', [item['label'] for item in row['evidence']])
+
+    def test_offline_replay_is_visible_alongside_the_original_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = '.local/openai/codex-cli/run'
+            self.store(root, path + '/result.json', {
+                'provider': 'openai', 'product': 'codex-cli', 'run_id': 'run', 'kind': 'run', 'result': 'failed',
+            })
+            replay = {'run_id': 'run', 'passed_gates': 13, 'total_gates': 13, 'scorer_revision': 'revision'}
+            self.store(root, path + '/scoring-replay.json', replay)
+            runs, _ = catalog(root)
+            row = runs['local'][0]
+            self.assertEqual(row['result'], 'failed')
+            self.assertEqual(row['scoring_replay'], {k: v for k, v in replay.items() if k != 'run_id'})
+            self.assertIn('Offline scoring replay', [item['label'] for item in row['evidence']])
+
     def test_catalog_merges_recovered_data_and_keeps_raw_evidence_local(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
