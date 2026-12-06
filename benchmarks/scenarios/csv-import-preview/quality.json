@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0",
+  "evaluator": "quality.py",
+  "sources": ["walkthrough.mjs", "rubric.json"],
+  "checks": {
+    "actionable_row_errors": "Give distinct row-level reasons for invalid and duplicate entries",
+    "quoted_fields": "Preserve a comma inside a quoted contact name"
+  }
+}

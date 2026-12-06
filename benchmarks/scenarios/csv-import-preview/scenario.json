@@ -1,0 +1,7 @@
+{
+  "browser": true,
+  "branches": [],
+  "project_links": true,
+  "browser_module": "walkthrough.mjs",
+  "scorer": "scorer.py"
+}

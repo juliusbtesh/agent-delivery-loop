@@ -45,6 +45,8 @@ A lens finding must be anchored the same way as any other: the file and line, th
 
 ## Verdict
 
+Complete the planned review before requesting remediation and send all substantiated blockers together in the same dispatch. If a prerequisite prevents checking a path, record that gap and finish the remaining review you can verify. In a later round, check the fixes and the paths they affect. If another blocker surfaces, say whether it came from a new change, newly available evidence, or a gap in the earlier review.
+
 - **Accepted:** no blocking finding remains and required checks have produced enough evidence for the requested outcome. Complete the accepted-task closure below, then report the evidence, limitations, commit result, and task status. Push or deploy only with authorization for that destination and action.
 - **Remediation needed:** leave the implementation in place. Update `.agent-delivery/dispatch/<slug>.md` to Round `<N+1>` with specific findings, affected locations, expected corrections, and checks that will prove them fixed. Remove or supersede the old summary so the next implementer cannot mistake it for the new round. Do not silently widen the task. When the fault is in the dispatch, say so in the round and correct the instruction, so the implementer is not asked to repeat it.
 - **Cannot verify:** report the concrete missing prerequisite or access and the portion already audited. Do not mark the task complete.

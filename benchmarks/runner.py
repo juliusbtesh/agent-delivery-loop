@@ -755,7 +755,7 @@ def main():
                       adl_revision=git(ROOT.parent, 'rev-parse', 'HEAD'),
                       adl_dirty=bool(git(ROOT.parent, 'status', '--porcelain')),
                       wrapper_sha256={p.name: digest(p) for p in
-                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py', ROOT / 'delegation_bridge.py', ROOT / 'delegation_client.py', ROOT / 'execution_quality.py']})
+                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py', ROOT / 'delegation_bridge.py', ROOT / 'delegation_client.py', ROOT / 'execution_quality.py', ROOT / 'local_delivery.py']})
         if git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
             raise RuntimeError('The skill snapshot has local changes; pin a clean revision')
         run_dir = Path(tempfile.mkdtemp(prefix='adl-bench-')).resolve()

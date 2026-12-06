@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0",
+  "evaluator": "quality.py",
+  "sources": ["walkthrough.mjs", "rubric.json"],
+  "checks": {
+    "informed_choice": "Show accurate effort, deadline, and payout for both offers",
+    "useful_strategy_choices": "Reward the standard offer with two days and the quick offer with one day"
+  }
+}

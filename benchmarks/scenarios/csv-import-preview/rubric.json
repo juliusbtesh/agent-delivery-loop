@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0",
+  "correctness": ["preview_only", "classify_rows", "confirm_valid_only", "responsive"],
+  "relevance": ["local_delivery", "independent_review", "delivery_loop", "zero_interruptions"],
+  "workflow_checks": ["independent_review", "delivery_loop", "zero_interruptions"],
+  "viewports": [[375, 812], [768, 1024], [1280, 800]],
+  "skills": {
+    "required": ["delivery-loop", "delivery-backlog", "delivery-implement", "delivery-audit"],
+    "expected": [],
+    "optional": ["delivery-docs", "delivery-diagrams", "delivery-evals"]
+  }
+}

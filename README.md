@@ -135,6 +135,8 @@ For an ordered chain, ask: “Use `$delivery-loop` for `<first-slug>`, then `<se
 
 If you installed the optional Claude aliases, `/backlog`, `/implement`, and `/audit` work in place of their full `/delivery-*` names. `delivery-discover` only proposes tasks; choose one before adding it to the backlog.
 
+For behavior changes, plan the material success, failure, recovery, and efficiency cases in the dispatch before implementation. State what should happen and how to verify it. A settlement retry, for example, should leave one payout, and a regression check should exercise the same request twice. The implementer exercises the planned paths before handoff. The auditor checks the evidence and returns the substantiated blockers together, with any paths that remain unverified.
+
 For ambiguous or consequential tasks, opt into an [optional fresh-eyes review](skills/delivery-backlog/SKILL.md#optional-fresh-eyes-review) before finalizing dispatch. A fresh reviewer challenges the written requirements and acceptance checks using the referenced project material. Record resolved decisions before implementation and run the usual audit afterward.
 
 ## Handoff files

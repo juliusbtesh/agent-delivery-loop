@@ -20,6 +20,16 @@ Use the project's existing task source. Read `AGENTS.md` and `AGENT_WORKFLOW.md`
 - Add, reprioritize, or change status only when requested. Preserve the backlog's format and existing decisions. Give each dispatchable task a stable, unique slug or issue ID.
 - Capture enough context for a later agent to act: desired outcome, scope, prerequisites, reuse opportunities, non-goals, and observable acceptance checks. Flag missing prerequisites without silently filling them in.
 
+## Plan what can go wrong
+
+Before handing off a behavior change, trace the affected entry points and state changes. Use the current code and project rules to identify the material cases. Record the expected outcome and a check for each in the existing dispatch:
+
+- **Success:** what the caller sees and what state is committed.
+- **Failure and recovery:** what can fail or repeat, what must remain true, and what happens on retry, cancellation, or partial completion. Include stale state, concurrent requests, and older data when the change affects them.
+- **Efficiency:** where the changed path could repeat expensive work or grow with load. When the cost is material, use an existing budget or record a baseline and an observable check, such as request count or time on a representative input.
+
+Resolve ambiguous behavior and trade-offs before dispatch. Reuse safeguards that already enforce the rule. Keep the cases proportional to the consequences and the scope. A copy edit can keep its ordinary checks.
+
 ## Optional fresh-eyes review
 
 Offer a read-only review before finalizing the dispatch when materially different interpretations could change behavior, acceptance, or a hard-to-reverse decision. When the user opts in or project rules require it, draft the relevant requirements and checks before preparing the task worktree. Give a reviewer in a fresh context only the draft and referenced project material needed to understand it. Keep the drafting conversation and preferred answers out of the handoff.
@@ -66,7 +76,7 @@ Task source: <path and task identifier>
 <Existing code to build on; boundaries to preserve>
 
 ## Verification
-<Commands and observable acceptance checks; identify checks needing external access>
+<Commands and observable acceptance checks for the applicable success, failure, recovery, and efficiency paths. Identify checks needing external access.>
 
 ## Tests
 <What tests this task warrants and why, or "none" with the reason; the project's own testing rules take precedence>
