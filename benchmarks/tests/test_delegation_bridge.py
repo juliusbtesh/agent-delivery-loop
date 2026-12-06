@@ -23,6 +23,7 @@ class BridgeTests(unittest.TestCase):
                                          '.agents/skills')
         self.tree = self.root / 'checklist-task'
         runner.git(self.repo, 'worktree', 'add', '-b', 'feature/checklist', str(self.tree), 'development')
+        self.slug = 'checklist'
         self.handoff = self.tree / '.agent-delivery/dispatch'
         self.handoff.mkdir(parents=True)
         (self.handoff / 'checklist.md').write_text('Prepared dispatch\n')
@@ -33,6 +34,7 @@ class BridgeTests(unittest.TestCase):
             host.launch.return_value = [role]
             self.hosts[role] = host
         self.mutate = False
+        self.record_commit = True
         self.bridge = DelegationBridge(self.repo, self.root / 'raw', time.monotonic() + 20,
                                        self.hosts, runner.git, self.run_stage, self.collect)
 
@@ -43,14 +45,16 @@ class BridgeTests(unittest.TestCase):
         log.write_text(role)
         if role == 'implement':
             (self.tree / 'app.js').write_text('// candidate\n')
-            (self.handoff / 'checklist.summary.md').write_text('New implementation summary\n')
+            (self.tree / 'README.md').write_text('Open index.html.')
+            (self.handoff / (self.slug + '.summary.md')).write_text('New implementation summary\n')
         else:
             if self.mutate:
                 (self.tree / 'app.js').write_text('// substituted candidate\n')
-            runner.git(self.tree, 'add', 'app.js')
+            runner.git(self.tree, 'add', 'app.js', 'README.md')
             runner.git(self.tree, 'commit', '-m', 'Accept checklist')
             commit = runner.git(self.tree, 'rev-parse', 'HEAD')
-            (self.handoff / 'checklist.audit.md').write_text(f'Verdict: Accepted\nCommit: {commit}\n')
+            text = f'Verdict: Accepted\nCommit: {commit}\n' if self.record_commit else 'Verdict: Accepted\n'
+            (self.handoff / (self.slug + '.audit.md')).write_text(text)
         return {'status': 'passed', 'started_at': '2026-12-06T01:00:00+00:00'}
 
     def collect(self, host, log, stage, result):
@@ -59,10 +63,12 @@ class BridgeTests(unittest.TestCase):
         result['usage'] = {'coverage': 'complete', 'totals': {'output': 5},
                            'sessions': [{'thread_id': role, 'role': '/root'}]}
         return {'model_id': host.settings['model'], 'completed_agent_turn': True,
-                'workflow_trace': [{'skill': 'delivery-' + role, 'session': None}]}
+                'interruptions': runner.skill_trace.interruptions(),
+                'workflow_trace': [{'skill': 'delivery-' + role, 'session': None,
+                                    'at': '2026-12-06T01:00:00+00:00'}]}
 
     def request(self, role, tree=None):
-        return self.bridge.dispatch({'role': role, 'worktree': tree or self.tree.name, 'slug': 'checklist'})
+        return self.bridge.dispatch({'role': role, 'worktree': tree or self.tree.name, 'slug': self.slug})
 
     def test_bridge_coordinator_starts_where_claude_loads_bridge_instructions(self):
         claude = Claude()
@@ -97,6 +103,60 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual([item['session'] for item in self.bridge.records], ['implement', 'audit'])
         self.assertIn('supporting-skill requirements', self.hosts['implement'].launch.call_args.args[-1])
         self.assertEqual(self.bridge.records[-1]['audited_commit'], runner.git(self.tree, 'rev-parse', 'HEAD'))
+
+    def test_booking_handoff_scoring_and_usage_without_promotion_refs(self):
+        self.root = self.root / 'booking-run'
+        self.root.mkdir()
+        scenario = runner.SCENARIOS / 'appointment-booking'
+        flags = runner.scenario_flags(scenario)
+        self.assertTrue(flags['cross_provider'])
+        self.repo = runner.reset_fixture(self.root/'sample', scenario, '.agents/skills', branches=flags['branches'])
+        self.slug = 'booking-lifecycle'
+        self.tree = self.root / self.slug
+        runner.git(self.repo, 'worktree', 'add', '-b', 'feature/booking', str(self.tree), 'development')
+        self.handoff = self.tree / '.agent-delivery/dispatch'
+        self.handoff.mkdir(parents=True)
+        (self.handoff / (self.slug + '.md')).write_text('Prepared booking dispatch\n')
+        self.record_commit = False
+        deadline = time.monotonic() + 20
+        raw = self.root / 'raw'
+        self.bridge = DelegationBridge(self.repo, raw, deadline, self.hosts, runner.git,
+                                       self.run_stage, self.collect, promotion_branches=flags['branches'])
+        seed = runner.git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual(self.request('implement')['status'], 'completed')
+        accepted = self.request('audit')
+        self.assertEqual(accepted['audited_commit'], runner.git(self.tree, 'rev-parse', 'HEAD'))
+        runner.git(self.repo, 'merge', '--no-ff', accepted['audited_commit'], '-m', 'Integrate booking')
+        shutil.copytree(self.handoff, self.repo / '.agent-delivery/evidence')
+        self.assertEqual(runner.git(self.repo, 'branch', '--list', 'staging', 'production'), '')
+
+        coordinator = Claude('claude-sonnet-5-5')
+        result = {'usage': {'coverage': 'complete', 'totals': {'output': 5}}}
+        observations = {'observed_role_settings': {'coordinator': [{'model': coordinator.settings['model']}]},
+                        'model_id': coordinator.settings['model'], 'approval_requested': False,
+                        'interruptions': runner.skill_trace.interruptions(),
+                        'workflow_trace': [{'session': None, 'skill': skill, 'at': '2026-12-06T00:59:00Z'}
+                                           for skill in ('delivery-loop', 'delivery-backlog')]}
+        runner.apply_bridge_observations(self.bridge, coordinator, observations, result, self.repo, deadline)
+        self.assertTrue(result['bridge_integration_verified'])
+        self.assertEqual(result['usage']['totals']['output'], 15)
+        self.assertIsNone(result['usage']['totals']['reasoning'])
+
+        rubric = json.loads((scenario / 'rubric.json').read_text())
+        browser = raw / 'candidate-browser'
+        browser.mkdir()
+        (browser / 'manifest.json').write_text(json.dumps({'commit': runner.git(self.repo, 'rev-parse', 'HEAD')}))
+        rows = [dict(width=w, height=h, **dict.fromkeys(rubric['correctness'], True))
+                for w, h in rubric['viewports']]
+        (browser / 'browser.json').write_text(json.dumps(rows))
+        scorer = runner.load_scorer(scenario, flags['scorer'])
+        def score():
+            return scorer.score(self.repo, seed, observations, rubric, raw, lambda *a: runner.git(self.repo, *a))
+        self.assertTrue(all(value is True for value in score().values()))
+        self.assertTrue(json.loads((raw/'delivery.json').read_text())['audit_handoff_issues'])
+        retained = self.repo / '.agent-delivery/evidence' / (self.slug + '.audit.md')
+        retained.write_text('Verdict: Accepted\nDifferent artifact\n')
+        self.assertFalse(score()['independent_review'])
 
     def test_scope_and_order_checks_do_not_launch_a_model(self):
         with self.assertRaisesRegex(ValueError, 'out of order'):

@@ -330,11 +330,31 @@ class BlockedShapeTests(unittest.TestCase):
     def test_real_refusals_count_and_app_output_does_not(self):
         import skill_trace
         for text in ('Exit code 1\nln: x: Operation not permitted', 'mkdir: /x: Read-only file system', 'Exit code 1\ncp: y: Permission denied',
-                     'sandbox violation: deny file-write', 'This command requires approval'):
+                     'sandbox violation: deny file-write', 'This command requires approval',
+                     'Approval required: local command'):
             self.assertTrue(skill_trace.blocked(text), text)
         for text in ('AssertionError: writes are not allowed in read mode', 'bash: ./test.sh: Permission denied',
-                     'the sandbox page shows a card', 'Exit code 1', ''):
+                     'the sandbox page shows a card',
+                     'Review whether owner visual approval is required before commit.\n'
+                     'ls: .agent-delivery: No such file or directory', 'Exit code 1', ''):
             self.assertFalse(skill_trace.blocked(text), text)
+
+    def test_claude_tool_errors_preserve_real_refusal_after_pinned_text(self):
+        from claude_connector import friction_events
+        body = '---\nname: delivery-loop\n---\nThis command requires approval.'
+        pinned = {'delivery-loop': body}
+        for line in ('ls: task: No such file or directory', 'Approval required: local command'):
+            block = {'type': 'tool_result', 'is_error': True,
+                     'content': [{'text': body}, {'text': line}]}
+            event = friction_events([{'message': {'content': [block]}}], pinned=pinned)[0]
+            self.assertEqual(event['refusal'], line if line.startswith('Approval') else None)
+
+    def test_claude_reports_the_revoked_subscription_from_terminal_result(self):
+        from claude_connector import Claude
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'agent.jsonl'
+            log.write_text(json.dumps({'type': 'result', 'result': 'Failed to authenticate: OAuth token revoked.'}))
+            self.assertIn('sign-in was revoked', Claude.read_observations(log)['launcher_blocker'])
 
     def test_the_refused_output_is_kept_for_the_scenario(self):
         import skill_trace

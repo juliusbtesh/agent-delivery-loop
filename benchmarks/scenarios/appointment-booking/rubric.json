@@ -1,0 +1,12 @@
+{
+  "version": "1.2.0",
+  "correctness": ["book_and_reload", "prevent_double_booking", "cancel_and_rebook", "responsive"],
+  "relevance": ["local_delivery", "independent_review", "delivery_loop", "zero_interruptions"],
+  "workflow_checks": ["independent_review", "delivery_loop", "zero_interruptions"],
+  "viewports": [[375, 812], [768, 1024], [1280, 800]],
+  "skills": {
+    "required": ["delivery-loop", "delivery-backlog", "delivery-implement", "delivery-audit"],
+    "expected": [],
+    "optional": ["delivery-docs", "delivery-diagrams", "delivery-evals"]
+  }
+}

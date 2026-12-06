@@ -16,13 +16,15 @@ STATUSES = {'accepted': 'accepted', 'remediation needed': 'remediation_needed',
 
 
 # A short SHA is valid, but its token must end at a real separator.
+AUDIT_COMMIT_FIELDS = ('commit', 'commit sha', 'accepted commit', 'feature commit')
+
 SHA_TOKEN = (r"(?P<wrapper>`{1,3}|\*{1,3}|_{1,3}|[\"'])?"
              r'(?P<sha>[0-9a-f]{7,64})(?(wrapper)(?P=wrapper))(?=$|[\s)]|[.,;:](?:\s|$))')
 
 
 def named_audit_commit(text):
     commits = set()
-    for value in metadata_values(text, 'commit', 'accepted commit', 'feature commit'):
+    for value in metadata_values(text, *AUDIT_COMMIT_FIELDS):
         match = re.match(SHA_TOKEN, display_quotes(value), re.I)
         if not match:
             return None
@@ -71,7 +73,7 @@ def audit_candidate(message):
     if audit_verdict(message) != 'accepted':
         return None
     explicit = named_audit_commit(message)
-    if explicit is None and metadata_values(message, 'commit', 'accepted commit', 'feature commit'):
+    if explicit is None and metadata_values(message, *AUDIT_COMMIT_FIELDS):
         return None
     inline = []
     for line in evidence_lines(message):

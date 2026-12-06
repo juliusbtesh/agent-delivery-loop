@@ -1,4 +1,4 @@
-"""Delegate a checklist handoff across local providers under the runner's deadline."""
+"""Delegate a delivery handoff across local providers under the runner's deadline."""
 import hashlib
 import json
 import os
@@ -8,7 +8,7 @@ import subprocess
 from threading import Event, Thread
 import time
 
-from audit_history import audit_candidate, audit_verdict, read_handoff
+from audit_history import AUDIT_COMMIT_FIELDS, audit_candidate, audit_verdict, read_handoff
 from claude_connector import pinned_read
 from delegation_client import REQUEST_DIR, ROLES
 from codex_usage import events
@@ -32,11 +32,11 @@ def bounded_file(path, root):
     return read_handoff(path)
 
 
-def verified_audit_commit(text, log, product, resolve_commit):
+def verified_audit_commit(text, log, product, resolve_commit, *, closure_commit=None):
     """A completed provider verdict can supply a SHA omitted from its audit file."""
     declared = audit_candidate(text)
     if audit_verdict(text) != 'accepted' or (
-            not declared and metadata_values(text, 'commit', 'accepted commit', 'feature commit')):
+            not declared and metadata_values(text, *AUDIT_COMMIT_FIELDS)):
         return None
     with log.open() as stream:
         rows = list(events(stream))
@@ -47,9 +47,16 @@ def verified_audit_commit(text, log, product, resolve_commit):
         response = next((row.get('result') for row in reversed(rows) if row.get('type') == 'result'), None)
     else:
         response = None
-    candidate = audit_candidate(response) if isinstance(response, str) else None
+    if not isinstance(response, str):
+        response = ''
+    candidate = audit_candidate(response)
+    if ((verdict := audit_verdict(response)) and verdict != 'accepted'
+            or (not candidate and metadata_values(response, *AUDIT_COMMIT_FIELDS))):
+        return None
     commits = {resolve_commit(sha) for sha in (declared, candidate) if sha}
-    return commits.pop() if len(commits) == 1 else None
+    if commits:
+        return commits.pop() if len(commits) == 1 else None
+    return closure_commit
 
 
 def product_snapshot(tree, read_git):
@@ -98,7 +105,8 @@ def combined_usage(items):
 class DelegationBridge:
     """Host-side dispatcher. Requests choose only a known ADL role and local dispatch."""
 
-    def __init__(self, repo, raw, deadline, connectors, read_git, run_stage, collect):
+    def __init__(self, repo, raw, deadline, connectors, read_git, run_stage, collect,
+                 *, promotion_branches=('staging', 'production')):
         self.repo = repo
         self.root = repo.parent
         self.raw = raw
@@ -107,6 +115,7 @@ class DelegationBridge:
         self.git = read_git
         self.run_stage = run_stage
         self.collect = collect
+        self.protected_refs = ('development', *promotion_branches)
         self.stop = Event()
         self.thread = Thread(target=self.serve)
         self.seen = set()
@@ -182,9 +191,10 @@ class DelegationBridge:
         audit = handoff.with_name(slug + '.audit.md')
         evidence_path = summary if role == 'implement' else audit
         previous = bounded_file(evidence_path, tree)
-        refs = ('development', 'staging', 'production')
+        refs = self.protected_refs
         tips = [self.git(self.repo, 'rev-parse', 'refs/heads/' + ref) for ref in refs]
         candidate = product_snapshot(tree, self.git) if role == 'audit' else None
+        audit_base = self.git(tree, 'rev-parse', 'HEAD') if role == 'audit' else None
         if role == 'audit' and not bounded_file(summary, tree):
             raise ValueError('Audit requires the implementation summary')
         skill = 'delivery-' + role
@@ -266,10 +276,7 @@ class DelegationBridge:
                     def resolve_commit(sha):
                         return self.git(tree, 'rev-parse', '--verify', sha + '^{commit}')
 
-                    commit = verified_audit_commit(text, log, connector.product, resolve_commit)
                     head = self.git(tree, 'rev-parse', 'HEAD')
-                    if commit != head:
-                        raise ValueError('Accepted audit did not identify the current feature commit')
                     if self.git(tree, 'status', '--porcelain'):
                         raise ValueError('Accepted feature worktree still contains uncommitted changes')
                     after = product_snapshot(tree, self.git)
@@ -277,6 +284,12 @@ class DelegationBridge:
                                      if candidate.get(path) != after.get(path))
                     if changed:
                         raise ValueError('Accepted audit changed the candidate: ' + ', '.join(changed))
+                    parents = self.git(tree, 'rev-list', '--parents', '-n', '1', head).split()
+                    closure = head if parents == [head, audit_base] else None
+                    commit = verified_audit_commit(text, log, connector.product, resolve_commit,
+                                                   closure_commit=closure)
+                    if commit != head:
+                        raise ValueError('Accepted audit did not identify the current feature commit')
                     record.update(audited_commit=head, audit_sha256=hashlib.sha256(outcome).hexdigest(), slug=slug)
                 elif verdict == 'remediation_needed' and len(self.records) == 2:
                     self.next_role = 'implement'

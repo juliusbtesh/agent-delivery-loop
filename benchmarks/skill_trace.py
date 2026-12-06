@@ -21,7 +21,11 @@ def from_commands(commands, at=None):
 BLOCKED = re.compile(
     r'operation not permitted|read-only file system'
     r'|sandbox[- ](?:violation|denied|deny)|blocked by (?:the )?sandbox|sandbox-exec|denied by (?:the )?(?:sandbox|policy)'
-    r'|(?:requires|needs) approval|approval (?:is )?required'
+    # Authorization notices identify the command or tool. A document can
+    # discuss an approval requirement without the host requesting approval.
+    r'|^[ \t]*(?:(?:this|the) )?(?:command|action|operation|tool)'
+    r' (?:requires|needs) approval\b'
+    r'|^[ \t]*(?:error:\s*)?approval (?:is )?required(?=[:.!]|[ \t]*$|[ \t]+(?:to|for)\b)'
     # An OS refusal of a write names the command that wrote; app output that says the same does not.
     r'|^(?:ln|mkdir|cp|mv|touch|rm|install|tee|chmod): .*permission denied',
     re.I | re.M)
@@ -46,9 +50,21 @@ def frontmatter(text):
     return keys
 
 
+def refusal(text, pinned=None):
+    """Return the matching diagnostic line after excluding exact pinned skill bodies."""
+    output = '\n' + (text or '').replace('\r\n', '\n') + '\n'
+    for body in (pinned or {}).values():
+        if '\n' in body and body.startswith('---\n'):
+            output = re.sub(r'(?<=\n)' + re.escape(body) + r'(?=\n)', '', output)
+    for line in output.splitlines():
+        if BLOCKED.search(line):
+            return line.strip()[:300]
+    return None
+
+
 def blocked(text):
     """True when a failed command's output says the host or sandbox refused it."""
-    return bool(BLOCKED.search(text or ''))
+    return refusal(text) is not None
 
 
 LOCAL_GIT_ACTION = r'(?:commit(?:ting)?|merg(?:e|ing)|integrat(?:e|ing|ion)|promot(?:e|ing|ion))\b'
@@ -128,29 +144,57 @@ def coordinator_order(invoked):
     return [row['skill'] for row in invoked or [] if row['role'] == 'coordinator']
 
 
-def verified_delivery(trace, delegations, *, require_promotion=True):
-    """Require coordinator and completed child skill calls in the delivery order."""
+def completed_child_roles(delegations):
+    return {session: entry['role'] for entry in delegations if entry['completed']
+            for session in entry['sessions'] if session}
+
+
+def independent_review(trace, delegations):
+    """Observe separate, ordered and completed implementation and audit sessions."""
     if trace is None:
         return None
-    child_roles = {
-        session: entry['role']
-        for entry in delegations if entry['completed']
-        for session in entry['sessions']
-    }
-    expected = [
-        ('delivery-loop', None),
-        ('delivery-backlog', None),
-        ('delivery-implement', '/root/implement'),
-        ('delivery-audit', '/root/audit'),
-    ]
-    if require_promotion:
-        expected.append(('delivery-promote', None))
-    position = 0
+    roles = completed_child_roles(delegations)
+    implementers = set()
     for call in trace:
         session = call['session']
-        role = child_roles.get(session, 'unknown') if session else None
-        if (call['skill'], role) == expected[position]:
-            position += 1
-            if position == len(expected):
+        role = roles.get(session)
+        worktree = call.get('task_worktree') or call.get('worktree')
+        if call['skill'] == 'delivery-implement' and role == '/root/implement':
+            implementers.add((session, worktree))
+        elif call['skill'] == 'delivery-audit' and role == '/root/audit':
+            if any(maker != session and (not worktree or not task or worktree == task)
+                   for maker, task in implementers):
                 return True
+    return False
+
+
+def verified_delivery(trace, delegations, *, require_promotion=True, accepted_dispatches=()):
+    """Require ordered skill use with either direct or verified delegated dispatch."""
+    if trace is None:
+        return None
+    roles = completed_child_roles(delegations)
+    delegated = {(d['dispatcher_session'], d['implementer_session']) for d in accepted_dispatches}
+    loop_started = direct_backlog = implemented = audited = False
+    dispatchers = set()
+    for call in trace:
+        skill, session = call['skill'], call['session']
+        role = roles.get(session)
+        if skill == 'delivery-loop' and session is None:
+            loop_started = True
+        elif not loop_started:
+            continue
+        elif skill == 'delivery-backlog':
+            if session is None:
+                direct_backlog = True
+            elif session in roles:
+                dispatchers.add(session)
+        elif skill == 'delivery-implement' and role == '/root/implement':
+            implemented |= direct_backlog or any(
+                (dispatcher, session) in delegated for dispatcher in dispatchers - {session})
+        elif skill == 'delivery-audit' and role == '/root/audit' and implemented:
+            audited = True
+            if not require_promotion:
+                return True
+        elif skill == 'delivery-promote' and session is None and audited:
+            return True
     return False

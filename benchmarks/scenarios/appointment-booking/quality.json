@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0",
+  "evaluator": "quality.py",
+  "sources": ["walkthrough.mjs", "rubric.json"],
+  "checks": {
+    "recover_saved_data": "Recover from malformed saved bookings and persist a new booking",
+    "safe_name_input": "Reject whitespace-only names and display markup-like names as text"
+  }
+}

@@ -123,7 +123,7 @@ class Claude:
                 '--model', self.settings['model'], '--effort', self.settings['reasoning'], *role_args, '--', prompt]
 
     @staticmethod
-    def read_observations(log, stderr=None):
+    def read_observations(log, stderr=None, *, pinned=None):
         rows = load(log)
         final = next((row for row in reversed(rows) if row.get('type') == 'result'), {})
         errors = [str(final.get('result') or ''), *[str(error) for error in final.get('errors') or []]]
@@ -136,6 +136,8 @@ class Claude:
         blocker = None
         if any(limit.get('status') == 'rejected' for limit in limits):
             blocker = 'Claude subscription usage limit reached; see the local agent log for reset information.'
+        elif 'oauth token revoked' in error:
+            blocker = 'Claude Code subscription sign-in was revoked. Run claude auth login.'
         elif any(term in error for term in ('not logged in', 'please run /login', 'authentication failed')):
             blocker = 'Claude Code is not signed in to the subscription.'
         elif 'sandbox is required' in error:
@@ -154,6 +156,8 @@ class Claude:
         identities = [session['thread_id'] for session in direct if session['completed']
                       and session['role'] in required and session['thread_id'] is not None]
         observed_roles = {session['role'] for session in found if session['thread_id'] in identities}
+        friction = friction_events(rows, pinned=pinned)
+        refusals = [event['refusal'] for event in friction if event.get('refusal')]
         return {
             'launcher_blocker': blocker,
             'context_loaded': {'skills_missing': missing, 'agents': init.get('agents')} if init else None,
@@ -166,9 +170,8 @@ class Claude:
                 questions=sum(block.get('name') == 'AskUserQuestion' for row in rows
                               for block in (row.get('message') or {}).get('content') or [] if isinstance(block, dict)),
                 denials=len(final.get('permission_denials') or []),
-                blocked_commands=sum(event['kind'] == 'error' and event['blocked'] for event in friction_events(rows)),
-                samples=[event['text'] for event in friction_events(rows) if event['kind'] == 'error' and event['blocked']]),
-            'friction': skill_trace.friction(friction_events(rows)) if rows else None,
+                blocked_commands=len(refusals), samples=refusals),
+            'friction': skill_trace.friction(friction) if rows else None,
             'tokens': token_counts(final.get('usage') or {}),
             'telemetry_source': 'Claude Code final result.usage (coordinator only)',
             'telemetry_coverage': 'Coordinator only in legacy tokens; see usage for run-wide accounting',
@@ -338,7 +341,7 @@ def session_records(rows, trace):
     return records, settings, len(calls), main_seen
 
 
-def friction_events(rows):
+def friction_events(rows, *, pinned=None):
     events = []
     for row in rows:
         scope = 'child' if row.get('parent_tool_use_id') else 'coordinator'
@@ -353,9 +356,11 @@ def friction_events(rows):
                 events.append({'kind': 'call', 'scope': scope, 'at': at})
             elif block.get('type') == 'tool_result' and block.get('is_error'):
                 content = block.get('content')
-                text = content if isinstance(content, str) else ' '.join(
+                text = content if isinstance(content, str) else '\n'.join(
                     part.get('text', '') for part in content or [] if isinstance(part, dict))
-                events.append({'kind': 'error', 'scope': scope, 'at': at, 'blocked': skill_trace.blocked(text), 'text': text[:300]})
+                diagnostic = skill_trace.refusal(text, pinned)
+                events.append({'kind': 'error', 'scope': scope, 'at': at, 'blocked': diagnostic is not None,
+                               'refusal': diagnostic, 'text': diagnostic or text[:300]})
     return events
 
 

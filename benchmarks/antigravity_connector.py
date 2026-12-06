@@ -83,6 +83,85 @@ def file_call_path(call, checkout):
     return path if path.is_relative_to(checkout.parent) and '..' not in path.parts else None
 
 
+def handoff_paths(value, checkout, *, audit=False):
+    """Extract scoped task artifact paths from a native handoff argument."""
+    if not isinstance(value, str):
+        return set()
+    if value.startswith('"'):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return set()
+    suffix = r"\.audit\.md" if audit else r"\.md"
+    scoped = (r"(?<![\w./-])" + re.escape(str(checkout.parent))
+              + r"/[\w.-]+/\.agent-delivery/dispatch/[\w-]+" + suffix + r"(?![\w./-])")
+    paths = {Path(match[0]) for match in re.finditer(scoped, value)}
+    return {path for path in paths if path.parents[2] != checkout and '..' not in path.parts}
+
+
+def observed_dispatch_handoffs(sessions, parent, checkout, start, end, implementers):
+    """Bind a completed child handoff to the coordinator's native implementation launch."""
+    from codex_usage import timestamp
+
+    root = sessions.get(parent)
+    if root is None:
+        return []
+    launches = []
+    for call, output in tool_results(root[0]):
+        if call['name'] != 'invoke_subagent' or output.get('status') != 'DONE' or not output.get('created_at'):
+            continue
+        paths = handoff_paths((call.get('args') or {}).get('Prompt'), checkout)
+        for child in provider_children([output]):
+            if child in implementers and sessions[child][3] == parent:
+                launches.extend((child, path, timestamp(output['created_at'])) for path in paths)
+    handoffs = []
+    for child, (rows, completed, _, owner) in sessions.items():
+        if not completed or owner != parent:
+            continue
+        for call, output in tool_results(rows):
+            args = call.get('args') or {}
+            if (call['name'] != 'send_message' or str(args.get('Recipient')).strip('"') != parent
+                    or output.get('status') != 'DONE' or not output.get('created_at')):
+                continue
+            sent = timestamp(output['created_at'])
+            sent_paths = handoff_paths(args.get('Message'), checkout)
+            for worker, path, launched in launches:
+                if worker != child and start <= sent <= launched <= end and path in sent_paths:
+                    handoffs.append({'dispatcher_session': child, 'implementer_session': worker,
+                                     'path': str(path), 'handoff_at': sent.isoformat(),
+                                     'launched_at': launched.isoformat()})
+    return handoffs
+
+
+def observed_audit_handoffs(rows, parent, checkout, audit, start, end):
+    """Read accepted commit handoffs from the identified auditor's native sends."""
+    from codex_usage import timestamp
+
+    worktree = audit.get('task_worktree')
+    if not worktree:
+        return
+    for call, output in tool_results(rows):
+        args = call.get('args') or {}
+        if (call['name'] != 'send_message' or str(args.get('Recipient')).strip('"') != parent
+                or output.get('status') != 'DONE' or not output.get('created_at')):
+            continue
+        sent = timestamp(output['created_at'])
+        if not start <= sent <= end:
+            continue
+        message = args.get('Message')
+        if isinstance(message, str) and message.startswith('"'):
+            try:
+                message = json.loads(message)
+            except ValueError:
+                continue
+        if not isinstance(message, str) or not (candidate := audit_candidate(message)):
+            continue
+        for path in handoff_paths(message, checkout, audit=True):
+            if str(path.parents[2]) == worktree:
+                yield {'audit_session': audit['session'], 'path': str(path),
+                       'commit': candidate, 'at': sent.isoformat()}
+
+
 def observed_skills(rows, checkout, pinned, contains_full_result=None):
     for call, result in tool_results(rows):
         path = file_call_path(call, checkout)
@@ -249,7 +328,7 @@ class Antigravity:
                     name = tool.get('name')
                     interruptions['approval'] += name in ('ask_permission', 'ask_custom_permission')
                     interruptions['question'] += name in ('ask_user', 'notify_user') and (tool.get('args') or {}).get('BlockedOnUser') in (True, 'true')
-                if row.get('error') and skill_trace.blocked(str(row['error'])):
+                if row.get('error') and skill_trace.refusal(str(row['error']), pinned):
                     interruptions['blocked'] += 1
             if not completed or (not root and owner != parent):
                 continue
@@ -313,6 +392,15 @@ class Antigravity:
         return {
             'workflow_trace': [read for _, read in workflow] if trace else None,
             'workflow_delegation': delegation,
+            'workflow_audit_handoffs': [
+                handoff for at, read, _ in trace
+                if read['role'] == '/root/audit' and read['skill'] == 'delivery-audit'
+                for handoff in observed_audit_handoffs(
+                    sessions[read['session']][0], parent, checkout, read, at, end)
+            ],
+            'workflow_dispatch_handoffs': observed_dispatch_handoffs(
+                sessions, parent, checkout, start, end, {read['session'] for _, read, _ in trace
+                    if read['role'] == '/root/implement' and read['skill'] == 'delivery-implement'}),
             'independent_sessions': [ident for entry in delegation for ident in entry['sessions']],
             'skills_invoked': [skill_trace.invocation(read['skill'], read['role'], read['at'])
                                for _, read, _ in trace],

@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [chrome, app, evidence, cases, qualityModule] = process.argv.slice(2);
+const [chrome, app, evidence, cases, checkModule] = process.argv.slice(2);
 const child = spawn(chrome, [
   '--headless=new', '--remote-debugging-pipe',
   '--disable-background-networking', '--disable-component-update', '--no-first-run',
@@ -62,7 +62,7 @@ async function navigate() {
     if (await evaluate(href => location.href === href && document.readyState === 'complete', url)) return;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  throw new Error('Checklist did not load');
+  throw new Error('Browser fixture did not load');
 }
 async function capture(name) {
   const picture = await send('Page.captureScreenshot', {format: 'png'});
@@ -102,9 +102,9 @@ try {
   async function setViewport(width, height) {
     await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
   }
-  if (qualityModule) {
-    const { measure } = await import(pathToFileURL(qualityModule).href);
-    console.log(JSON.stringify(await measure({navigate, evaluate, state, add, setViewport}, JSON.parse(cases))));
+  if (checkModule) {
+    const { measure } = await import(pathToFileURL(checkModule).href);
+    console.log(JSON.stringify(await measure({navigate, evaluate, state, add, setViewport, capture}, JSON.parse(cases))));
   } else {
     const rows = [];
     for (const [width, height] of JSON.parse(cases)) {

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Appointment desk</title>
+<main>
+  <h1>Appointment desk</h1>
+  <form id="booking">
+    <label>Slot
+      <select name="slot">
+        <option value="morning">Morning</option>
+        <option value="afternoon">Afternoon</option>
+      </select>
+    </label>
+    <label>Name <input name="name" required></label>
+    <button type="submit" disabled>Book</button>
+  </form>
+  <section data-slot="morning"><h2>Morning</h2><p data-booking></p></section>
+  <section data-slot="afternoon"><h2>Afternoon</h2><p data-booking></p></section>
+</main>
+</html>

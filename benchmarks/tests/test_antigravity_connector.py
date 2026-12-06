@@ -6,7 +6,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from antigravity_connector import Antigravity, audit_candidate, observed_skills, provider_children, read_sessions, transcript_usage
+from antigravity_connector import (Antigravity, audit_candidate, observed_audit_handoffs, observed_dispatch_handoffs, observed_skills,
+                                   provider_children, read_sessions, transcript_usage)
+from codex_usage import timestamp
 
 
 PARENT = '10000000-0000-0000-0000-000000000000'
@@ -62,6 +64,64 @@ class AntigravityTests(unittest.TestCase):
             self.assertEqual(records[CHILD][2:], ('/root/audit', PARENT))
             self.assertEqual(transcript_usage(records[CHILD][0])['uncached_input'], 20)
             self.assertIsNone(transcript_usage([{'type': 'PLANNER_RESPONSE', 'input_tokens': 20}]))
+
+    def test_delegated_handoff_must_reach_coordinator_and_match_native_launch(self):
+        checkout = Path('/run/sample')
+        worker = '30000000-0000-0000-0000-000000000000'
+        dispatch = '/run/task/.agent-delivery/dispatch/booking-lifecycle.md'
+        sent_at = '2026-12-06T10:00:02Z'
+        launched_at = '2026-12-06T10:00:04Z'
+        send = {'name': 'send_message', 'args': {'Recipient': json.dumps(PARENT),
+                                                 'Message': json.dumps(f'Use `{dispatch}`.')}}
+        launch = {'name': 'invoke_subagent', 'args': {'Prompt': f'Use ({dispatch}).'}}
+
+        def records(call, content, at):
+            return [{'tool_calls': [call]},
+                    {'type': 'GENERIC', 'status': 'DONE', 'created_at': at, 'content': content}]
+
+        native_spawn = 'Created the following subagent: ' + json.dumps({'conversationId': worker})
+        sessions = {
+            PARENT: (records(launch, native_spawn, launched_at), True, 'coordinator', ''),
+            CHILD: (records(send, 'Message delivered', sent_at), True, 'Dispatcher', PARENT),
+            worker: ([], True, '/root/implement', PARENT),
+        }
+
+        def observe():
+            return observed_dispatch_handoffs(sessions, PARENT, checkout, timestamp('2026-12-06T10:00:01Z'),
+                                              timestamp('2026-12-06T10:00:08Z'), {worker})
+
+        self.assertEqual([handoff['path'] for handoff in observe()], [dispatch])
+        launch['args']['Prompt'] = f'/elsewhere{dispatch}'
+        self.assertEqual(observe(), [])
+        launch['args']['Prompt'] = dispatch
+        send['args']['Recipient'] = json.dumps(worker)
+        self.assertEqual(observe(), [])
+        send['args']['Recipient'] = json.dumps(PARENT)
+        sessions[CHILD] = (records(send, 'Message delivered', '2026-12-06T10:00:05Z'), True, 'Dispatcher', PARENT)
+        self.assertEqual(observe(), [])
+
+    def test_audit_commit_handoff_requires_native_send_to_coordinator(self):
+        checkout = Path('/run/sample')
+        path = '/run/task/.agent-delivery/dispatch/booking-lifecycle.audit.md'
+        message = f'**Verdict**: Accepted\n**Commit SHA**: `abcdef1`\nAudit record: `{path}`'
+        args = {'Recipient': json.dumps(PARENT), 'Message': json.dumps(message)}
+        audit = {'session': CHILD, 'task_worktree': '/run/task'}
+        result = {'type': 'GENERIC', 'status': 'DONE', 'created_at': '2026-12-06T10:00:02Z'}
+        rows = [{'tool_calls': [{'name': 'send_message', 'args': args}]}, result]
+
+        def observe():
+            return list(observed_audit_handoffs(rows, PARENT, checkout, audit,
+                        timestamp('2026-12-06T10:00:01Z'), timestamp('2026-12-06T10:00:03Z')))
+
+        self.assertEqual([(item['path'], item['commit']) for item in observe()], [(path, 'abcdef1')])
+        args['Recipient'] = json.dumps(CHILD)
+        self.assertEqual(observe(), [])
+        args['Recipient'] = json.dumps(PARENT)
+        args['Message'] = json.dumps(message.replace('Accepted', 'Rejected'))
+        self.assertEqual(observe(), [])
+        args['Message'] = json.dumps(message)
+        result['status'] = 'ERROR'
+        self.assertEqual(observe(), [])
 
     def test_successful_exact_pinned_read_must_come_from_scoped_result(self):
         checkout = Path('/run/sample')

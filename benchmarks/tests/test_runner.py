@@ -362,6 +362,41 @@ class RunnerTests(unittest.TestCase):
         command = "sed -n '1,2p; w forged' .agents/skills/delivery-loop/SKILL.md"
         self.assertEqual(verified_skill_reads(dict(item, command=command), checkout, pinned), [])
 
+    def test_codex_counts_full_skill_read_in_batch_with_missing_listing(self):
+        checkout = Path('/run/sample')
+        full = 'Record whether visual approval is required before commit.'
+        pinned = {'delivery-backlog': full}
+        output = full + '\nls: .agent-delivery: No such file or directory'
+        item = {'cwd': checkout.as_uri(), 'exit_code': 1, 'aggregated_output': output,
+                'command': 'cat .agents/skills/delivery-backlog/SKILL.md; '
+                           'git worktree list; git branch -avv; ls -la .agent-delivery'}
+        self.assertEqual([read[0] for read in verified_skill_reads(item, checkout, pinned)], ['delivery-backlog'])
+        self.assertEqual(verified_skill_reads(dict(item, aggregated_output='Partial'), checkout, pinned), [])
+        self.assertEqual(verified_skill_reads(
+            dict(item, aggregated_output=output + '\nThis command requires approval'), checkout, pinned), [])
+        self.assertEqual(verified_skill_reads(
+            dict(item, command=item['command'] + '; git branch -D other'), checkout, pinned), [])
+
+    def test_codex_diagnostics_exclude_pinned_skill_and_keep_actual_refusal(self):
+        checkout = Path('/run/sample')
+        skill = 'delivery-backlog'
+        body = '\n'.join(('---', 'name: delivery-backlog', '---', 'This command requires approval.',
+                          'ln: example: Operation not permitted'))
+        pinned = {skill: body}
+        output = body + '\n' + body + '\nls: .agent-delivery: No such file or directory'
+        item = {'type': 'command_execution', 'cwd': checkout.as_uri(), 'exit_code': 1,
+                'command': 'cat .agents/skills/delivery-backlog/SKILL.md; ls -la .agent-delivery'}
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'agent.jsonl'
+            for tail in ('', '\nln: fixture: Operation not permitted'):
+                event = dict(item, aggregated_output=output + tail)
+                log.write_text(json.dumps({'type': 'item.completed', 'item': event}) + '\n')
+                reads = verified_skill_reads(event, checkout, pinned)
+                interruptions = Codex.read_observations(log, pinned=pinned)['interruptions']
+                self.assertEqual(bool(reads), not tail)
+                self.assertEqual(interruptions['blocked_commands'], int(bool(tail)))
+                self.assertEqual(interruptions.get('blocked_samples', []), [tail.strip()] if tail else [])
+
     def test_codex_reads_resolve_inside_a_task_worktree_entered_with_cd(self):
         checkout = Path('/run/sample')
         pinned = {'delivery-audit': 'Full audit instructions.'}

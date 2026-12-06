@@ -136,6 +136,8 @@ def browser_checks(repo, evidence, deadline, rubric, name):
     output = evidence / 'browser.json'
     command = ['node', str(ROOT / 'browser-check.mjs'), available_browser(),
                str(repo / 'index.html'), str(evidence), json.dumps(rubric['viewports'])]
+    if module := rubric.get('browser_module'):
+        command.append(str(module))
     stage = bounded_stage(command, repo, deadline, output)
     if stage['status'] != 'passed':
         return stage, []
@@ -547,16 +549,16 @@ def repeat_trials(args, argv):
 
 
 def collect_observations(connector, log, stage, repo, flags, deadline, result, *, delegated=False):
-    observations = connector.read_observations(log, log.with_suffix('.stderr'))
+    pinned = {p.parent.name: p.read_text().strip()
+              for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
+    observation_options = {'pinned': pinned} if isinstance(connector, (Codex, Claude)) else {}
+    observations = connector.read_observations(log, log.with_suffix('.stderr'), **observation_options)
     result.update(observations)
     result['usage'] = connector.measure_usage(log, observations, result['started_at'], stage['ended_at'])
     if isinstance(connector, Claude) and log.is_file():
-        pinned = {p.parent.name: p.read_text().strip() for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
         merge_pinned_root_reads(log, repo, connector.skill_directory, pinned, observations)
     if isinstance(connector, Codex) and log.is_file():
         chain = ('development', *flags['branches']) if not flags['scorer'] and not delegated else ()
-        pinned = {p.parent.name: p.read_text().strip()
-                  for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
         evidence = recorded_workflow(log, stage['started_at'], stage['ended_at'],
                                      checkout=repo, pinned=pinned, promotion_chain=chain,
                                      read_git=lambda *argv: git(repo, *argv, deadline=deadline))
@@ -575,7 +577,6 @@ def collect_observations(connector, log, stage, repo, flags, deadline, result, *
         observations.update(evidence, interruptions=current)
     if isinstance(connector, Antigravity):
         chain = ('development', *flags['branches']) if not flags['scorer'] and not delegated else ()
-        pinned = {p.parent.name: p.read_text().strip() for p in (ROOT.parent / 'skills').glob('delivery-*/SKILL.md')}
         actual = connector.workflow(log, repo, pinned, chain, stage['started_at'], stage['ended_at'],
                                     lambda *argv: git(repo, *argv, deadline=deadline), observations)
         result['usage'] = actual.pop('usage', None)
@@ -703,8 +704,8 @@ def main():
 
     workers = {}
     if args.profile in CROSS_PROFILES:
-        if args.scenario != 'responsive-checklist':
-            parser.error('Cross-provider role profiles currently cover the responsive checklist only')
+        if not flags.get('cross_provider'):
+            parser.error('This scenario does not declare cross-provider support')
         available = {
             'claude': Claude('claude-sonnet-5-5', 'medium', bridge=True),
             'codex': Codex('gpt-6.2-sol', 'low'),
@@ -767,6 +768,11 @@ def main():
         else:
             browser_target = repo
         # The existing-project prompt invokes ADL. Root launches only need a project location.
+        if module := flags.get('browser_module'):
+            path = scenario / module
+            if path.parent != scenario or path.resolve() != path or not path.is_file():
+                raise ValueError('Expected a regular browser module in the scenario directory')
+            rubric['browser_module'] = path
         routing = (scenario / 'benchmark.md').read_text().replace('{skills_dir}', connector.skill_directory)
         if args.profile and not workers:
             result['base_routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
@@ -811,7 +817,7 @@ def main():
             baseline, rows = browser_checks(browser_target, raw / 'seed-browser', time.monotonic() + 35, rubric, 'browser control')
             add_stage(result, 'seed_browser', baseline)
             run_check(baseline, 'Browser prerequisite failed')
-            if args.case:
+            if scorer and hasattr(scorer, 'validate_preflight'):
                 scorer.validate_preflight(raw, rows, rubric)
             elif not all(row['labels_persist'] and not row['checks_persist'] and not row['clear_completed'] for row in rows):
                 raise RuntimeError('Browser control did not distinguish the known seed behavior')
@@ -821,7 +827,7 @@ def main():
                 access = bounded_stage(connector.permission_command(browser_target, run_dir, client),
                                        run_dir, deadline, raw / 'browser-access.json')
             # A browser bridge can complete successfully while a product check fails.
-            if args.case and access['exit_code'] in (0, 1):
+            if scorer and hasattr(scorer, 'validate_preflight') and access['exit_code'] in (0, 1):
                 access_result = json.loads((raw / 'browser-access.json').read_text())
                 if access_result.get('stage') == 'passed':
                     scorer.validate_preflight(raw, access_result['rows'], rubric)
@@ -867,7 +873,8 @@ def main():
                 return collect_observations(host, worker_log, worker_stage, repo, flags, deadline,
                                             worker_result, delegated=True)
 
-            bridge = DelegationBridge(repo, raw, deadline, workers, git, bounded_stage, collect_worker) if workers else None
+            bridge = (DelegationBridge(repo, raw, deadline, workers, git, bounded_stage, collect_worker,
+                                       promotion_branches=flags['branches']) if workers else None)
             with BrowserEvidence(repo, raw / 'agent-browser', deadline, render, on_tick=history.capture), (
                     bridge if bridge is not None else nullcontext()):
                 stage = bounded_stage(connector.launch(repo, run_dir, prompt), launch_cwd, deadline, log)

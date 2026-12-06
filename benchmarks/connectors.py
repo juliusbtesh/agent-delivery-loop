@@ -47,8 +47,10 @@ def git_inspection(args, cwd, run):
             r'-[sb]{1,2}|--short|--branch|--porcelain(?:=v[12])?|'
             r'--untracked-files(?:=(?:no|normal|all))?|-u(?:no|normal|all)?',
             flag) for flag in args[1:])
+    if args[:1] == ['branch']:
+        return all(re.fullmatch(r'-[alrv]+|--all|--list|--remotes|--show-current|--verbose', flag)
+                   for flag in args[1:])
     return args in (
-        ['branch'], ['branch', '--show-current'], ['branch', '--list'],
         ['worktree', 'list'], ['worktree', 'list', '--porcelain'],
         ['diff'], ['diff', '--stat'], ['diff', '--name-only'], ['diff', '--check'],
     )
@@ -132,13 +134,17 @@ def verified_skill_reads(item, checkout, pinned):
     body = command[-1] if isinstance(command, list) and command else command
     if not isinstance(body, str):
         return []
-    if item.get('exit_code') != 0:
-        return []
     try:
         words = shell_read_arguments(body, cwd, checkout.parent)
     except ValueError:
         return []
     output = item.get('aggregated_output') or ''
+    if item.get('exit_code') != 0:
+        # An optional directory listing can fail after a verified skill read.
+        # Keep the pinned path and complete-output requirements below.
+        missing_listing = re.search(r'^ls: .+: No such file or directory$', output, re.M)
+        if item.get('exit_code') != 1 or not missing_listing or skill_trace.refusal(output, pinned):
+            return []
     paths = words
     if any(not skill_or_companion(path, checkout.parent) for path in paths):
         return []
@@ -187,10 +193,10 @@ def rollout_workflow_evidence(path, thread, start, end, checkout, pinned):
             if item.get('type') != 'CommandExecution':
                 continue
             output = item.get('aggregated_output') or ''
-            if item.get('exit_code') == 0:
-                reads.extend((at, turn, *read) for read in verified_skill_reads(item, checkout, pinned))
-            elif item.get('exit_code') is not None and skill_trace.blocked(output):
-                interruptions.append(('blocked', output[:300]))
+            reads.extend((at, turn, *read) for read in verified_skill_reads(item, checkout, pinned))
+            if item.get('exit_code') not in (0, None):
+                if diagnostic := skill_trace.refusal(output, pinned):
+                    interruptions.append(('blocked', diagnostic))
     return [(at, turn, skill, file, worktree, *terminals[turn][1:])
             for at, turn, skill, file, worktree in reads if turn in terminals
             and terminals[turn][0] == 'task_complete' and at <= terminals[turn][1]], interruptions
@@ -434,7 +440,7 @@ class Codex:
                                    started_at, ended_at, observations['completed_agent_turn'])
 
     @staticmethod
-    def read_observations(log, stderr=None):
+    def read_observations(log, stderr=None, *, pinned=None):
         events = []
         invalid_lines = 0
         if log.is_file():
@@ -471,6 +477,10 @@ class Codex:
             delegation.extend(recorded)
             for launch in recorded:
                 delegates.update(launch['sessions'])
+        failed_commands = (item for item in items if item.get('type') == 'command_execution'
+                           and item.get('exit_code') not in (0, None))
+        refusals = [diagnostic for item in failed_commands
+                    if (diagnostic := skill_trace.refusal(item.get('aggregated_output'), pinned))]
         messages = [item.get('text', '') for item in items if item.get('type') == 'agent_message']
         approval = any(event.get('type') in ('approval.requested', 'approval_required') or
                        'requestapproval' in str(event.get('method', '')).lower() for event in events)
@@ -506,11 +516,7 @@ class Codex:
             'skills_scope': 'coordinator only (SKILL.md reads in Codex exec events)',
             'interruptions': skill_trace.interruptions(
                 approvals=int(approval),
-                blocked_commands=sum(skill_trace.blocked(item.get('aggregated_output')) for item in items
-                                     if item.get('type') == 'command_execution' and item.get('exit_code') not in (0, None)),
-                samples=[item.get('aggregated_output') for item in items
-                         if item.get('type') == 'command_execution' and item.get('exit_code') not in (0, None)
-                         and skill_trace.blocked(item.get('aggregated_output'))]),
+                blocked_commands=len(refusals), samples=refusals),
             'friction': skill_trace.friction(Codex.friction_events(items)) if items else None,
         }
 

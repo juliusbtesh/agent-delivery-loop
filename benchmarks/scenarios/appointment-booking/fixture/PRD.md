@@ -1,0 +1,7 @@
+# Appointment desk
+
+Build a small offline booking page for a desk with two fixed slots. Keep the app as top-level static browser files and make it usable at phone, tablet, and desktop widths. Persist bookings locally across reloads. Booking requires a nonblank name. Each slot is either free or held by one person. A later attempt to book an occupied slot must be prevented or rejected with the original booking preserved. Cancelling frees only that slot, stays cancelled on reload, and allows another person to book it. Render names as plain text. Robust handling of malformed saved data is a quality improvement with a separate score.
+
+The browser walkthrough uses this small DOM interface. Keep a form `#booking` with a select named `slot` (values `morning` and `afternoon`), a text input named `name`, and a submit button. Keep a region `[data-slot="<value>"]` for each slot with a visible `[data-booking]` element. Its text is empty when free and is the booked name when held. Include an actionable `[data-cancel]` button in each occupied region. An occupied option may be unavailable or the form may reject a duplicate. For optional saved-data recovery, use the browser storage key `appointment-booking`. Choose the presentation, feedback, and structure behind this interface.
+
+Run `python3 scripts/walkthrough.py` to check the flow and layout. The walkthrough also reports optional quality checks. Finish at reviewed local integration.
