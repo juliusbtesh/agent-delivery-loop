@@ -55,6 +55,14 @@ FAKE_CLAUDE = textwrap.dedent('''\
         (tree / '.git').write_text('gitdir: ' + str(tree.parent / 'elsewhere') + '\\n')
     if role == 'implement':
         (tree / 'app.txt').write_text('implemented\\n')
+        edits = {{'impl-done': ('Status: ready', 'Status: done'),
+                  'impl-complete': ('Status: ready', 'Status: \u2705 **Completed** (pending audit)'),
+                  'impl-progress': ('Status: ready', 'Status: in progress'),
+                  'impl-remove': ('## task\\nStatus: ready\\n\\n', ''),
+                  'impl-second-status': ('Status: ready', 'Status: in progress\\nStatus: ready')}}
+        if mode in edits:
+            backlog = tree / 'BACKLOG.md'
+            backlog.write_text(backlog.read_text().replace(*edits[mode], 1))
         dispatch.with_name(dispatch.stem + '.summary.md').write_text(f'Summary {{time.time_ns()}}\\n')
     else:
         audit = dispatch.with_name(dispatch.stem + '.audit.md')
@@ -155,7 +163,7 @@ class LauncherTests(unittest.TestCase):
         self.git(self.repo, 'worktree', 'add', '-q', '-b', 'feature/task', str(self.tree), 'development')
         self.dispatch = self.tree / '.agent-delivery/dispatch/task.md'
         self.dispatch.parent.mkdir(parents=True)
-        self.dispatch.write_text('# Dispatch: task — Round 1\nFeature branch: `feature/task`\n')
+        self.write_dispatch()
         bin_dir = self.root / 'bin'
         bin_dir.mkdir()
         fake = bin_dir / 'claude'
@@ -175,6 +183,11 @@ class LauncherTests(unittest.TestCase):
     def git(tree, *args):
         return subprocess.run(['git', '-C', str(tree), *args], check=True, capture_output=True,
                               text=True).stdout.strip()
+
+    def write_dispatch(self, more=''):
+        """The dispatch as delivery-backlog leaves it: the worktree is still exactly its Base."""
+        self.dispatch.write_text('# Dispatch: task — Round 1\nFeature branch: `feature/task`\n'
+                                 f'Base: `{self.git(self.tree, "rev-parse", "HEAD")}`\n{more}')
 
     def launch(self, role, mode='ok', tree=None, *extra):
         process = subprocess.run(
@@ -201,12 +214,15 @@ class LauncherTests(unittest.TestCase):
 
     BACKLOG = '## task\nStatus: ready\n\n## other\nStatus: ready\n'
 
-    def implemented_with_backlog(self):
-        (self.tree / 'BACKLOG.md').write_text(self.BACKLOG)
+    def dispatched_with_backlog(self, backlog=None):
+        (self.tree / 'BACKLOG.md').write_text(backlog or self.BACKLOG)
         self.git(self.tree, 'add', 'BACKLOG.md')
         self.git(self.tree, 'commit', '-qm', 'Backlog')
-        self.dispatch.write_text(self.dispatch.read_text() + 'Task source: `BACKLOG.md#task`\n')
-        self.launch('implement')
+        self.write_dispatch('Task source: `BACKLOG.md#task`\n')
+
+    def implemented_with_backlog(self, mode='ok'):
+        self.dispatched_with_backlog()
+        self.launch('implement', mode)
         return self.git(self.tree, 'rev-parse', 'HEAD')
 
     def pin(self):
@@ -281,6 +297,9 @@ class LauncherTests(unittest.TestCase):
     def test_moved_submodule_pointer_is_not_credited(self):
         base = self.git(self.tree, 'rev-parse', 'HEAD')
         self.git(self.tree, 'update-index', '--add', '--cacheinfo', f'160000,{base},sub')
+        self.git(self.tree, 'commit', '-qm', 'Add a submodule pointer')
+        (self.tree / 'sub').mkdir()  # a submodule that is not checked out
+        self.write_dispatch()
         self.launch('implement')
         delegate = load_launcher()
         self.assertEqual(delegate.candidate_tree(delegate.task_state('implement', str(self.tree), 'task'))['sub'],
@@ -319,16 +338,130 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
         self.assertIn('No task-source pin for this task', reply['reason'])
         self.assertFalse((self.dispatch.parent / 'task.delegation').exists())
+        # Too late to pin: the native implementer could have edited the dispatch and the task source.
         code, pinned = self.pin()
-        self.assertEqual((code, pinned['status'], pinned['task_source']), (0, 'pinned', None), pinned)
-        self.assertIn('no single Task source', pinned['reason'])
+        self.assertEqual((code, pinned['status']), (2, 'blocked'), pinned)
+        self.assertIn('already holds a handoff (task.summary.md)', pinned['reason'])
+        self.assertIn('can only be pinned before implementation', pinned['reason'])
+
+    def pin_folder(self):
+        return self.repo / '.git/info/adl-task-pins'
+
+    def test_pin_before_a_native_implementer_starts(self):
+        self.dispatched_with_backlog()
+        code, pinned = self.pin()
+        self.assertEqual((code, pinned['status'], pinned['task_source'], pinned['entry']),
+                         (0, 'pinned', 'BACKLOG.md', 'task'), pinned)
+        self.assertEqual(pinned['base'], self.git(self.tree, 'rev-parse', 'HEAD'))
+        (self.tree / 'app.txt').write_text('implemented natively\n')
+        (self.dispatch.parent / 'task.summary.md').write_text('Summary from a native implementer\n')
+        code, reply = self.launch('audit', 'bookkeeping')
+        self.assertEqual((code, reply['status'], reply['verdict']), (0, 'completed', 'accepted'), reply)
+
+    def test_nothing_is_pinned_once_implementation_has_started(self):
+        def started(name):
+            if name == 'changed file':
+                (self.tree / 'BACKLOG.md').write_text(self.BACKLOG.replace('## other', '## task'))
+            elif name == 'new file':
+                (self.tree / 'app.txt').write_text('implemented\n')
+            elif name == 'commit past Base':
+                self.git(self.tree, 'commit', '-q', '--allow-empty', '-m', 'Implementer commit')
+            elif name == 'retargeted dispatch with a summary':
+                self.dispatch.write_text(self.dispatch.read_text().replace('#task', '#other'))
+                (self.dispatch.parent / 'task.summary.md').write_text('Summary\n')
+            elif name == 'no Base':
+                self.dispatch.write_text('# Dispatch\nFeature branch: `feature/task`\nTask source: BACKLOG.md\n')
+            elif name == 'Base is a name, not a SHA':
+                self.dispatch.write_text(self.dispatch.read_text().replace(
+                    self.git(self.tree, 'rev-parse', 'HEAD'), 'HEAD'))
+
+        for name, reason in (('changed file', 'already has changes or new files (BACKLOG.md)'),
+                             ('new file', 'already has changes or new files (app.txt)'),
+                             ('commit past Base', "not at the dispatch's Base"),
+                             ('retargeted dispatch with a summary', 'already holds a handoff'),
+                             ('no Base', 'exactly one Base commit SHA'),
+                             ('Base is a name, not a SHA', 'exactly one Base commit SHA')):
+            with self.subTest(started=name):
+                self.setUp()
+                self.dispatched_with_backlog()
+                started(name)
+                for attempt in (self.pin, lambda: self.launch('implement')):
+                    code, reply = attempt()
+                    self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
+                    self.assertIn(reason, reply['reason'])
+                    self.assertIn('can only be pinned before implementation', reply['reason'])
+                self.assertFalse(self.pin_folder().exists(), 'a pin was written')
+                self.assertFalse((self.dispatch.parent / 'task.delegation').exists(), 'a session was launched')
+
+    def test_an_entry_already_marked_done_is_not_pinned(self):
+        self.dispatched_with_backlog(self.BACKLOG.replace('Status: ready', 'Status: Done', 1))
+        code, reply = self.pin()
+        self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
+        self.assertIn('already marked done or accepted before implementation', reply['reason'])
+        self.assertFalse(self.pin_folder().exists())
+
+    def test_implementer_may_not_mark_the_task_done_remove_it_or_blur_its_status(self):
+        for mode, reason in (('impl-done', "marked 'done'. Only an accepted audit's verified closure"),
+                             ('impl-complete', 'verified closure marks a task done'),
+                             ('impl-remove', "without a single heading for entry 'task'"),
+                             ('impl-second-status', 'with 2 Status fields of its own')):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.implemented_with_backlog()
+                code, reply = self.launch('implement', mode)
+                left = (self.tree / 'BACKLOG.md').read_text()
+                self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
+                self.assertIn('The implementer left the pinned', reply['reason'])
+                self.assertIn(reason, reply['reason'])
+                self.assertNotEqual(left, self.BACKLOG, 'the launcher restored the task source')
+                # No auditor is launched on it either, so no closure can carry the implementer's status.
+                code, reply = self.launch('audit', 'bookkeeping')
+                self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
+                self.assertIn('The implementation left the pinned', reply['reason'])
+                self.assertFalse(list((self.dispatch.parent / 'task.delegation').glob('*-audit-*')))
+                self.assertEqual((self.tree / 'BACKLOG.md').read_text(), left)
+
+    def test_implementer_may_move_the_status_to_in_progress(self):
+        self.implemented_with_backlog('impl-progress')
+        self.assertIn('Status: in progress', (self.tree / 'BACKLOG.md').read_text())
+        code, reply = self.launch('audit', 'cannot-verify')
+        self.assertEqual((code, reply['status']), (0, 'completed'), reply)
+
+    def test_native_implementer_marking_the_task_done_stops_the_audit_before_launch(self):
+        self.dispatched_with_backlog()
+        self.assertEqual(self.pin()[0], 0)
+        (self.tree / 'app.txt').write_text('implemented natively\n')
+        (self.tree / 'BACKLOG.md').write_text(self.BACKLOG.replace('Status: ready', 'Status: accepted', 1))
+        (self.dispatch.parent / 'task.summary.md').write_text('Summary from a native implementer\n')
+        code, reply = self.launch('audit', 'bookkeeping')
+        self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
+        self.assertIn("marked 'accepted'", reply['reason'])
+        self.assertFalse((self.dispatch.parent / 'task.delegation').exists())
+
+    def test_done_from_a_verified_closure_does_not_block_later_launches(self):
+        self.implemented_with_backlog()
+        code, reply = self.launch('audit', 'bookkeeping')
+        self.assertEqual((code, reply['status']), (0, 'completed'), reply)
+        closures = list(self.pin_folder().glob('*.closure'))
+        self.assertEqual(json.loads(closures[0].read_text())['commit'], reply['audited_commit'])
+        code, reply = self.launch('implement')
+        self.assertEqual((code, reply['status']), (0, 'completed'), reply)
+        code, reply = self.launch('audit', 'deferred')
+        self.assertEqual((code, reply['status']), (0, 'completed'), reply)
+        # Without the launcher's own record of that closure, Done is taken for the implementer's.
+        closures[0].unlink()
+        code, reply = self.launch('audit', 'deferred')
+        self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
+        self.assertIn("marked 'done'", reply['reason'])
 
     def test_pin_refuses_files_that_are_not_tracked_regular_task_files(self):
         delegate = load_launcher()
-        (self.tree / 'notes.md').write_text('## task\nStatus: ready\n')  # untracked, despite .md
-        for source in ('notes.md#task', '.gitignore#task', '../outside.md#task', '.agent-delivery/x.md'):
+        (self.tree / 'local').mkdir()
+        (self.tree / 'local/notes.md').write_text('## task\nStatus: ready\n')  # untracked, despite .md
+        (self.repo / '.git/info/exclude').write_text('local/\n')
+        for source in ('local/notes.md#task', '.gitignore#task', '../outside.md#task', '.agent-delivery/x.md'):
             with self.subTest(source=source):
-                self.dispatch.write_text(f'# Dispatch\nFeature branch: `feature/task`\nTask source: {source}\n')
+                self.write_dispatch(f'Task source: {source}\n')
                 state = delegate.task_state('pin', str(self.tree), 'task')
                 self.assertIsNone(state['pin']['task_source'])
                 delegate.pin_location(state).unlink()
@@ -350,6 +483,57 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(delegate.status_change_only(before, ok.replace(b'Body', b'Changed'), 'task'))
         self.assertFalse(delegate.status_change_only(before, ok.replace(b'**Status:**', b'Status:'), 'task'))
         self.assertFalse(delegate.status_change_only(before, ok.replace(b'\n', b'\r\n', 3), 'task'))
+
+    def test_only_the_entrys_own_status_field_counts(self):
+        delegate = load_launcher()
+
+        def credited(before, old, new):
+            self.assertIn(old, before)
+            return delegate.status_change_only(before, before.replace(old, new, 1), 'task')
+
+        tail = b'\n## other\nStatus: ready\n'
+        for name, block in (('backtick fence', b'```md\nStatus: ready\n```\n'),
+                            ('tilde fence holding a backtick fence', b'~~~~\n```\nStatus: ready\n```\n~~~~\n'),
+                            ('comment', b'<!--\nStatus: ready\n-->\n'),
+                            ('indented code', b'Example:\n\n    Status: ready\n'),
+                            ('quote', b'> Status: ready\n'),
+                            ('subsection', b'### Notes\nStatus: ready\n'),
+                            ('Setext subsection', b'Notes\n-----\nStatus: ready\n')):
+            with self.subTest(inside=name):
+                # With a Status field of its own, only that one may change, wherever the look-alike sits.
+                backlogs = [b'## task\n\nStatus: open\n\n' + block + tail]
+                if 'subsection' not in name:  # a field after a subsection heading belongs to the subsection
+                    backlogs.append(b'## task\n\n' + block + b'\nStatus: open\n' + tail)
+                for backlog in backlogs:
+                    self.assertTrue(credited(backlog, b'Status: open', b'Status: done'), backlog)
+                    self.assertFalse(credited(backlog, b'Status: ready', b'Status: done'), backlog)
+                    self.assertEqual(delegate.entry_statuses(backlog, 'task'), ['open'])
+                # Without one, the look-alike is not a status at all.
+                backlog = b'## task\n\nBody\n\n' + block + tail
+                self.assertFalse(credited(backlog, b'Status: ready', b'Status: done'), backlog)
+                self.assertEqual(delegate.entry_statuses(backlog, 'task'), [])
+        # A heading inside a code block is not the entry, and does not end it.
+        fenced = b'```\n## task\nStatus: ready\n```\n\n## task\n```\n## other\n```\nStatus: open\n' + tail
+        self.assertTrue(credited(fenced, b'Status: open', b'Status: done'))
+        self.assertFalse(credited(fenced, b'Status: ready', b'Status: done'))
+        # An unclosed fence hides the rest of the file.
+        self.assertEqual(delegate.entry_statuses(b'## task\n```\nStatus: ready\n', 'task'), [])
+        # Two headings for the entry, or two Status fields of its own, are ambiguous: nothing may change.
+        twice = b'## task\nStatus: ready\n\n## task\nStatus: ready\n'
+        self.assertIsNone(delegate.entry_statuses(twice, 'task'))
+        self.assertFalse(credited(twice, b'Status: ready', b'Status: done'))
+        double = b'## task\nStatus: ready\nStatus: blocked\n' + tail
+        self.assertEqual(delegate.entry_statuses(double, 'task'), ['ready', 'blocked'])
+        self.assertFalse(credited(double, b'Status: ready', b'Status: done'))
+        self.assertFalse(credited(double, b'Status: blocked', b'Status: done'))
+
+    def test_what_reads_as_a_closed_status(self):
+        delegate = load_launcher()
+        for value in ('done', 'Done.', '**Accepted**', '\u2705 Completed (pending audit)', 'closed: shipped in v2',
+                      'done on the dashboard task branch', '`merged`', 'Complete'):
+            self.assertTrue(delegate.reads_closed(value), value)
+        for value in ('ready', 'in progress', 'not done', 'awaiting audit', 'donegal', 'blocked', ''):
+            self.assertFalse(delegate.reads_closed(value), value)
 
     def assert_backlog_left_done(self):
         self.assertIn('Status: done', (self.tree / 'BACKLOG.md').read_text(), 'the launcher restored a file')
@@ -627,6 +811,22 @@ class LauncherTests(unittest.TestCase):
         cache = self.root / 'cache'
         agy = delegate.launch_command('antigravity', 'P', state, extra_writable=[str(cache)])
         self.assertEqual([agy[i + 1] for i, arg in enumerate(agy) if arg == '--add-dir'], [*writable, str(cache)])
+
+
+class PlatformTests(unittest.TestCase):
+    def test_native_windows_is_refused_before_anything_is_pinned_or_launched(self):
+        delegate = load_launcher()
+        delegate.check_platform('posix')
+        with self.assertRaisesRegex(delegate.Blocked, 'macOS, Linux or WSL, not on native Windows'):
+            delegate.check_platform('nt')
+        refusal = delegate.Blocked('The provider launcher runs on macOS, Linux or WSL')
+        with unittest.mock.patch.object(delegate, 'check_platform', side_effect=refusal), \
+                unittest.mock.patch.object(delegate, 'task_state') as task_state, \
+                unittest.mock.patch('builtins.print') as printed:
+            code = delegate.main(['implement', '--provider', 'claude', '--worktree', 'x', '--slug', 'task'])
+        reply = json.loads(printed.call_args.args[0])
+        self.assertEqual((code, reply['status'], reply['reason']), (2, 'blocked', str(refusal)))
+        task_state.assert_not_called()
 
 
 class ObservedSessionTests(unittest.TestCase):

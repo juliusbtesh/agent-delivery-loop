@@ -108,6 +108,19 @@ Codex invokes the core skills as `$delivery-setup`, `$delivery-discover`, `$deli
 
 The skills respect repository instructions such as `AGENTS.md` and the user's current request. `AGENT_WORKFLOW.md` is the canonical project configuration; the project-local skill points to it. The project-local skill links serve Codex and Claude Code; other agents need their own documented discovery path or the skill file supplied explicitly. A successful audit authorizes the local task commit by default, but setup alone does not. Pushes, deployments, publication, and access changes remain separate actions.
 
+### Supported platforms
+
+How you start the loop is the same everywhere; what differs is which parts run.
+
+| Part | macOS, Linux, WSL | Native Windows |
+| --- | --- | --- |
+| The ten skills, with the host's own agents | Yes | Yes |
+| `scripts/install.py` | Yes | Yes (directory junctions when symbolic links need elevated rights) |
+| Assigning a role to a provider (`scripts/delegate.py`) | Yes | No: the launcher replies `blocked`. Run the loop from WSL |
+| This repository's tests and benchmarks | Yes | No: run them from WSL |
+
+On Windows, use WSL for the last two rows, with Git, Python 3 and the provider's CLI installed and signed in inside WSL. A Git identity must be configured there for the tests. The benchmark runner also needs Node.js and a Chromium-compatible browser; set `ADL_CHROME` to the browser's path when it is not found as `chromium` or `google-chrome`.
+
 ## Quick start after installation
 
 Run these in the **project you want to work on**, not in this skillset repository. Replace `<slug>` with a task ID from that project's backlog.

@@ -28,6 +28,33 @@ class OwedVerificationContract(unittest.TestCase):
         self.assertIn('A task whose owed verification was not recorded is not integrated.', loop)
 
 
+class TaskStatusContract(unittest.TestCase):
+    def test_only_the_audit_closure_marks_a_task_done(self):
+        implement = text('delivery-implement')
+        self.assertIn('Keep the task in progress until an independent audit accepts it', implement)
+        self.assertIn("Never set the task's status to done, accepted, complete or the like", implement)
+        loop = text('delivery-loop')
+        self.assertIn('Only a verified audit closure marks the task done.', loop)
+        self.assertIn("is the pinned entry's own `Status:` field changing to done or accepted", loop)
+        self.assertIn('before the first subsection, and outside code blocks, quotes and comments', loop)
+
+    def test_the_task_is_pinned_before_implementation(self):
+        loop = text('delivery-loop')
+        self.assertIn('A pin is taken only before implementation', loop)
+        self.assertIn('before a native implementer starts, run `delegate.py pin', loop)
+        self.assertIn('ask the user whether to re-dispatch the task or have it audited without the launcher', loop)
+
+
+class PlatformContract(unittest.TestCase):
+    def test_provider_launcher_platforms_are_stated_where_users_and_coordinators_read(self):
+        loop = text('delivery-loop')
+        self.assertIn('The launcher runs on macOS, Linux and WSL.', loop)
+        self.assertIn('On native Windows it launches nothing and replies `blocked`', loop)
+        readme = re.sub(r'\s+', ' ', (SKILLS.parent / 'README.md').read_text())
+        self.assertIn('### Supported platforms', readme)
+        self.assertIn('ADL_CHROME', readme)
+
+
 class CleanupContract(unittest.TestCase):
     def test_cleanup_archives_unexpected_files_and_never_forces_removal(self):
         loop = text('delivery-loop')

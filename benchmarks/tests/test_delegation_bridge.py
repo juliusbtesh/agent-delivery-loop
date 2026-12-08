@@ -39,7 +39,8 @@ class BridgeTests(unittest.TestCase):
         self.slug = 'checklist'
         self.handoff = self.tree / '.agent-delivery/dispatch'
         self.handoff.mkdir(parents=True)
-        (self.handoff / 'checklist.md').write_text('Prepared dispatch\nFeature branch: feature/checklist\n')
+        (self.handoff / 'checklist.md').write_text('Prepared dispatch\nFeature branch: feature/checklist\n'
+                                                   f'Base: {runner.git(self.tree, "rev-parse", "HEAD")}\n')
         self.hosts = {}
         for role, provider in [('implement', 'openai'), ('audit', 'google')]:
             host = Mock(provider=provider, product='test-host', skill_directory='.agents/skills',

@@ -12,8 +12,13 @@ handoff was completed and verified; 2 means blocked, with the reason in the JSON
 
 `pin` records, before any implementation, the task source and entry the dispatch
 authorizes the audit's closure to mark done. `implement` pins on first launch; run
-`pin` yourself before a native implementer starts. An audit requires the pin and
-never re-reads it from the dispatch.
+`pin` yourself before a native implementer starts. A pin is taken only while the
+worktree is still exactly the dispatch's `Base`, with no changes, new files or
+handoffs: once implementation has started nothing can be pinned. An audit requires
+the pin and never re-reads it from the dispatch.
+
+The launcher runs on macOS, Linux and WSL. On native Windows it launches nothing and
+replies `blocked`: it cannot stop a session's process group or confine the session there.
 
 When ADL_DELEGATION_BRIDGE names a directory, the same request goes to the host
 process that serves that directory instead of a local launch. The ADL benchmark
@@ -48,6 +53,15 @@ SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
 
 class Blocked(Exception):
     """The role could not be launched or its handoff could not be verified."""
+
+
+def check_platform(name=None):
+    """Refuse before anything is pinned or launched where the launcher's guarantees cannot hold: stopping the
+    session's process group, writing the pin without following links, and the provider's own sandbox."""
+    if (name or os.name) != 'posix':
+        raise Blocked('The provider launcher runs on macOS, Linux or WSL, not on native Windows. Nothing was '
+                      'pinned or launched. Run the delivery loop from WSL to assign a role to a provider, or '
+                      'ask the owner whether to run that role with the host\'s own agents')
 
 
 def git_environment():
@@ -122,42 +136,93 @@ def branch_tips(tree, repo=None):
     return dict(row.split(' ', 1) for row in rows.splitlines() if row)
 
 
-# A task-source status line, as the backlog and audit skills write it, and the values closure may set.
-STATUS_LINE = re.compile(r'^(\s*(?:[-*+]\s+)?(?:\*\*|__)?Status(?:\*\*|__)?\s*:(?:\*\*|__)?[ \t]*)(.*?)[ \t]*$', re.I)
+# A task-source status field, as the backlog and audit skills write it, and the values closure may set.
+STATUS_LINE = re.compile(
+    r'^( {0,3}(?:[-*+][ \t]+)?(?:\*\*|__)?Status(?:\*\*|__)?[ \t]*:(?:\*\*|__)?[ \t]*)(.*?)[ \t]*$', re.I)
 CLOSED_STATUSES = ('done', 'accepted')
-HEADING_LINE = re.compile(r'^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$')
+# What an implementer may not write: any value that reads as finished, however it is qualified or decorated.
+READS_CLOSED = re.compile(r'(?:done|accepted|completed?|closed|finished|shipped|merged|resolved|delivered)(?![a-z])',
+                          re.I)
+HEADING_LINE = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
+SETEXT_UNDERLINE = re.compile(r'^ {0,3}(=+|-+)[ \t]*$')
+FENCE_LINE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 PIN_FOLDER = 'adl-task-pins'
 
 
-def entry_bounds(lines, entry):
-    """The line range of the Markdown section headed by the task entry, or None."""
-    for index, line in enumerate(lines):
-        match = HEADING_LINE.match(line.rstrip('\r\n'))
-        if match and match[2].strip('`*_ ') == entry:
-            level = len(match[1])
-            for end in range(index + 1, len(lines)):
-                other = HEADING_LINE.match(lines[end].rstrip('\r\n'))
-                if other and len(other[1]) <= level:
-                    return index, end
-            return index, len(lines)
-    return None
+def markdown_lines(lines):
+    """One (kind, level, title) per line: 'heading', 'text', or 'hidden' for a line inside a fenced code
+    block or an HTML comment. Where Markdown is ambiguous a line counts as a heading, never as text, so a
+    Status field is recognized in fewer places rather than more."""
+    result, fence, comment = [], None, False
+    for line in lines:
+        line = line.rstrip('\r\n')
+        opened = FENCE_LINE.match(line)
+        if fence:
+            if opened and opened[1][0] == fence[0] and len(opened[1]) >= len(fence) and not opened[2].strip():
+                fence = None
+            result.append(('hidden', 0, ''))
+        elif comment:
+            comment = '-->' not in line
+            result.append(('hidden', 0, ''))
+        elif opened:
+            fence = opened[1]
+            result.append(('hidden', 0, ''))
+        elif (heading := HEADING_LINE.match(line)):
+            result.append(('heading', len(heading[1]), (heading[2] or '').strip('`*_ ')))
+        elif SETEXT_UNDERLINE.match(line) and result and result[-1][0] == 'text' and result[-1][2].strip():
+            # The line above is a Setext heading; it is no longer a line of body text.
+            result[-1] = ('heading', 1 if '=' in line else 2, result[-1][2].strip().strip('`*_ '))
+            result.append(('hidden', 0, ''))
+        else:
+            comment = '<!--' in line and '-->' not in line.split('<!--')[-1]
+            result.append(('hidden' if comment else 'text', 0, line))
+    return result
+
+
+def entry_section(lines, entry):
+    """The task entry's section: (heading line, end line, lines of its own Status fields), or None when no
+    single heading names the entry. A Status field is the entry's own only before its first subsection and
+    outside code blocks and comments."""
+    kinds = markdown_lines(lines)
+    found = [index for index, (kind, _, title) in enumerate(kinds) if kind == 'heading' and title == entry]
+    if len(found) != 1:
+        return None
+    start, level = found[0], kinds[found[0]][1]
+    headings = [index for index in range(start + 1, len(lines)) if kinds[index][0] == 'heading']
+    end = next((index for index in headings if kinds[index][1] <= level), len(lines))
+    own_end = headings[0] if headings else len(lines)
+    own = [index for index in range(start + 1, own_end)
+           if kinds[index][0] == 'text' and STATUS_LINE.match(kinds[index][2])]
+    return start, end, own
+
+
+def entry_statuses(data, entry):
+    """The values of the entry's own Status fields, or None when the file has no single heading for it."""
+    lines = data.decode('utf-8', errors='replace').splitlines(keepends=True)
+    section = entry_section(lines, entry)
+    if section is None:
+        return None
+    return [STATUS_LINE.match(lines[index].rstrip('\r\n'))[2] for index in section[2]]
+
+
+def reads_closed(value):
+    return bool(READS_CLOSED.match(re.sub(r'^[^A-Za-z0-9]+', '', value)))
 
 
 def status_change_only(before, after, entry):
-    """True when the only difference is the entry's own Status line moving to done or accepted."""
+    """True when the only difference is the entry's own, single Status field moving to done or accepted."""
     try:
         old = before.decode('utf-8').splitlines(keepends=True)
         new = after.decode('utf-8').splitlines(keepends=True)
     except UnicodeDecodeError:
         return False
     changed = [index for index, (a, b) in enumerate(zip(old, new)) if a != b]
-    bounds = entry_bounds(old, entry)
-    if len(old) != len(new) or len(changed) != 1 or not bounds:
+    section = entry_section(old, entry)
+    if len(old) != len(new) or len(changed) != 1 or not section:
         return False
     index = changed[0]
-    first_status = next((i for i in range(bounds[0] + 1, bounds[1]) if STATUS_LINE.match(old[i].rstrip('\r\n'))),
-                        None)
-    if index != first_status:
+    # More than one Status field of its own is ambiguous, so none of them may be changed.
+    if section[2] != [index] or entry_section(new, entry) != section:
         return False
     was, now = (STATUS_LINE.match(line.rstrip('\r\n')) for line in (old[index], new[index]))
     ending = lambda line: line[len(line.rstrip('\r\n')):]
@@ -169,6 +234,55 @@ def pin_location(state):
     """Kept in the repository's shared info folder, which delegated sessions cannot write and the launcher
     fingerprints, one file per task worktree and slug."""
     return state['git_common_dir'] / 'info' / PIN_FOLDER / f'{state["git_dir"].name}--{state["slug"]}.json'
+
+
+def closure_location(state):
+    """Where the launcher records the closure commit it verified: beside the pin, under a name no pin has."""
+    path = pin_location(state)
+    return path.with_name(path.name + '.closure')
+
+
+def record_closure(state, commit):
+    closure_location(state).write_text(
+        json.dumps({'commit': commit, 'slug': state['slug'], 'branch': state['branch']}) + '\n')
+
+
+def verified_closure_statuses(state):
+    """The entry's Status fields in the closure commit this launcher verified, when that commit is still
+    part of the feature branch; otherwise None."""
+    data = read(closure_location(state))
+    commit = json.loads(data).get('commit') if data else None
+    if not commit or not re.fullmatch(r'[0-9a-f]{40,64}', commit):
+        return None
+    tree, name = state['tree'], f'{commit}:{state["pin"]["task_source"]}'
+    # Always through the repository folders recorded at the start: this also runs after a session.
+    if (git(tree, 'merge-base', '--is-ancestor', commit, 'HEAD', check=False, repo=state)
+            or git(tree, 'cat-file', '-e', name, check=False, repo=state)):
+        return None
+    return entry_statuses(git(tree, 'cat-file', 'blob', name, repo=state, raw=True), state['pin']['entry'])
+
+
+def check_task_open(state, who):
+    """Only a verified audit closure marks the task done. Whoever implemented must have left the pinned
+    entry open, with its single Status field still in place. Nothing is restored."""
+    pin = state['pin']
+    source, entry = pin.get('task_source'), pin.get('entry')
+    if not source:
+        return
+    data = read(state['tree'] / source)
+    statuses = entry_statuses(data, entry) if data is not None else None
+    if statuses is None:
+        raise Blocked(f'{who} left the pinned task source {source} without a single heading for entry '
+                      f'{entry!r}; removing or duplicating a task is not how it is closed, and the file was '
+                      'left as found')
+    closed = [value for value in statuses if reads_closed(value)]
+    if closed and statuses != verified_closure_statuses(state):
+        raise Blocked(f'{who} left the pinned entry {entry!r} in {source} marked {closed[0]!r}. Only an '
+                      'accepted audit\'s verified closure marks a task done; reopen the entry before '
+                      'delegating. It was left as found')
+    if pin.get('status') is not None and len(statuses) != 1:
+        raise Blocked(f'{who} left the pinned entry {entry!r} in {source} with {len(statuses)} Status fields '
+                      'of its own where it was pinned with one; it was left as found')
 
 
 def read_pin(state):
@@ -183,9 +297,36 @@ def read_pin(state):
     return pin
 
 
+def check_unimplemented(state):
+    """A pin is only worth trusting when nothing can have touched the dispatch's instructions or the task
+    source since dispatch: the worktree is exactly the dispatch's Base and holds no work or handoff yet."""
+    tree, paths = state['tree'], state['paths']
+    refuse = ('; the task source can only be pinned before implementation. Nothing was pinned or launched. '
+              'Ask the owner whether to re-dispatch the task or have it audited without this launcher')
+    bases = set(field(state['dispatch'].decode(errors='replace'), 'Base'))
+    match = re.match(r'([0-9a-fA-F]{7,64})(?![0-9A-Za-z])', bases.pop()) if len(bases) == 1 else None
+    if not match:
+        raise Blocked('The dispatch must record exactly one Base commit SHA' + refuse)
+    base = match[1]
+    if git(tree, 'rev-parse', '--verify', '--quiet', base + '^{commit}', check=False):
+        raise Blocked(f'The dispatch\'s Base {base} is not a commit in this repository' + refuse)
+    if git(tree, 'rev-parse', '--verify', base + '^{commit}') != state['head']:
+        raise Blocked(f'The feature branch is at {state["head"][:12]}, not at the dispatch\'s Base {base[:12]}'
+                      + refuse)
+    left = [paths[name].name for name in ('summary', 'audit') if paths[name].exists() or paths[name].is_symlink()]
+    if left:
+        raise Blocked('The worktree already holds a handoff (' + ', '.join(left) + ')' + refuse)
+    changed = git(tree, 'status', '--porcelain', '--untracked-files=all', raw=True)
+    if changed:
+        names = [row[3:] for row in changed.decode(errors='replace').splitlines()]
+        raise Blocked('The worktree already has changes or new files (' + ', '.join(names[:10])
+                      + (', ...' if len(names) > 10 else '') + ')' + refuse)
+
+
 def new_pin(state):
     """The task source and entry the dispatch authorizes, read before any implementation."""
     tree = state['tree']
+    check_unimplemented(state)
     pin = {'worktree': str(tree), 'branch': state['branch'], 'slug': state['slug'], 'base': state['head'],
            'dispatch_sha256': hashlib.sha256(state['dispatch']).hexdigest(), 'task_source': None, 'entry': None}
     values = field(state['dispatch'].decode(errors='replace'), 'Task source')
@@ -202,9 +343,19 @@ def new_pin(state):
             or (tree / name).is_symlink() or not (tree / name).is_file()):
         return dict(pin, reason=f'Task source {values[0]!r} is not a tracked regular file in the worktree; '
                                 'closure may change nothing')
-    if not entry_bounds((tree / name).read_text(errors='replace').splitlines(keepends=True), entry):
-        return dict(pin, reason=f'{name} has no heading for entry {entry!r}; closure may change nothing')
-    return dict(pin, task_source=name, entry=entry)
+    content = (tree / name).read_bytes()
+    statuses = entry_statuses(content, entry)
+    if statuses is None:
+        return dict(pin, reason=f'{name} has no single heading for entry {entry!r}; closure may change nothing')
+    if any(reads_closed(value) for value in statuses):
+        raise Blocked(f'Entry {entry!r} in {name} is already marked done or accepted before implementation; '
+                      'reopen it or correct the dispatch. Nothing was pinned or launched')
+    pin = dict(pin, task_source=name, entry=entry, task_source_sha256=hashlib.sha256(content).hexdigest(),
+               status=statuses[0] if len(statuses) == 1 else None)
+    if len(statuses) != 1:
+        pin['reason'] = (f'Entry {entry!r} in {name} has {len(statuses)} Status fields of its own, not one; '
+                         'closure may change nothing')
+    return pin
 
 
 def write_pin(state, pin):
@@ -358,6 +509,9 @@ def task_state(role, worktree, slug):
                           f'{Path(__file__).resolve()} pin --worktree {tree} --slug {slug}')
         state['pin'] = new_pin(state)
         write_pin(state, state['pin'])
+    if role == 'audit':
+        # Refused before launch, so no auditor reviews, and no closure commits, a task already marked done.
+        check_task_open(state, 'The implementation')
     state['protected'] = fingerprint(protected_paths(state))
     if role == 'audit':
         # Exactly what the auditor is about to review, so a credited commit can be tied back to it.
@@ -480,6 +634,7 @@ def check_git_integrity(state, failed=False):
         raise Blocked('The delegated session moved other branches: ' + ', '.join(moved)
                       + '; nothing was restored')
     if state['role'] != 'audit':
+        check_task_open(state, 'The implementer')
         return
     # An auditor is read-only until its verdict. Nothing is restored: every mismatch is reported as found.
     after = candidate_tree(state, repo=state, submodules=False)
@@ -703,6 +858,10 @@ def run_local(args, state):
         failure = f'Requested {args.model} but the session reported {record["observed_model"]}'
     try:
         record.update(verify_outcome(state, failure), status='completed')
+        if record.get('audited_commit'):
+            # Kept where sessions cannot write, so a later launch can tell this closure's Done from an
+            # implementer's.
+            record_closure(state, record['audited_commit'])
     except Blocked as exc:
         reason = str(exc)
         if record['denied_actions']:
@@ -746,6 +905,7 @@ def main(argv=None):
     if args.role != 'pin' and not args.provider:
         parser.error(f'{args.role} needs --provider')
     try:
+        check_platform()
         state = task_state(args.role, args.worktree, args.slug)
         if args.role == 'pin':
             print(json.dumps(dict(state['pin'], status='pinned', pin=str(pin_location(state)))), flush=True)
