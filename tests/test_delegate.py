@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import unittest.mock
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,15 @@ FAKE_CLAUDE = textwrap.dedent('''\
         sys.exit(0)
     if mode == 'move-branch':
         git('branch', 'unrelated')
+    common = pathlib.Path(git('rev-parse', '--path-format=absolute', '--git-common-dir'))
+    marker = os.environ.get('FAKE_MARKER', '')
+    if mode == 'plant-config':
+        with (common / 'config').open('a') as stream:
+            stream.write('[core]\\n\\tfsmonitor = ' + marker + '\\n')
+    if mode == 'plant-hook':
+        (common / 'hooks' / 'post-checkout').write_text('#!/bin/sh\\n')
+    if mode == 'redirect-gitdir':
+        (tree / '.git').write_text('gitdir: ' + str(tree.parent / 'elsewhere') + '\\n')
     if role == 'implement':
         (tree / 'app.txt').write_text('implemented\\n')
         dispatch.with_name(dispatch.stem + '.summary.md').write_text(f'Summary {{time.time_ns()}}\\n')
@@ -76,6 +86,11 @@ class LauncherTests(unittest.TestCase):
         fake = bin_dir / 'claude'
         fake.write_text(FAKE_CLAUDE.format(python=sys.executable))
         fake.chmod(0o755)
+        # An fsmonitor command that leaves a marker shows whether Git ran repository-configured code.
+        self.marker = self.root / 'fsmonitor-ran'
+        self.monitor = self.root / 'fsmonitor.sh'
+        self.monitor.write_text(f'#!/bin/sh\ntouch {self.marker}\nexit 1\n')
+        self.monitor.chmod(0o755)
         self.env = {key: value for key, value in os.environ.items() if key != 'ADL_DELEGATION_BRIDGE'}
         self.env.update(PATH=f'{bin_dir}{os.pathsep}{os.environ["PATH"]}', GIT_AUTHOR_NAME='t',
                         GIT_AUTHOR_EMAIL='t@example.invalid', GIT_COMMITTER_NAME='t',
@@ -89,8 +104,8 @@ class LauncherTests(unittest.TestCase):
     def launch(self, role, mode='ok', tree=None, *extra):
         process = subprocess.run(
             [sys.executable, str(LAUNCHER), role, '--provider', 'claude', '--worktree', str(tree or self.tree),
-             '--slug', 'task', *extra], env=dict(self.env, FAKE_MODE=mode), capture_output=True, text=True,
-            timeout=30)
+             '--slug', 'task', *extra], env=dict(self.env, FAKE_MODE=mode, FAKE_MARKER=str(self.monitor)),
+            capture_output=True, text=True, timeout=30)
         return process.returncode, json.loads(process.stdout)
 
     def test_assigned_roles_complete_and_accepted_audit_names_the_feature_tip(self):
@@ -175,6 +190,49 @@ class LauncherTests(unittest.TestCase):
         code, reply = self.launch('implement', 'ok', None, '--model', 'other-model')
         self.assertIn('session reported fake-model', reply['reason'])
 
+    def assert_tampering_blocks_before_git_runs(self, mode, changed):
+        self.launch('implement')
+        code, reply = self.launch('implement', mode)
+        self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
+        self.assertIn('changed protected Git files', reply['reason'])
+        self.assertIn(changed, reply['reason'])
+        self.assertFalse(self.marker.exists(), 'the launcher ran Git after the configuration changed')
+
+    def test_planted_shared_git_config_blocks_before_git_runs(self):
+        self.assert_tampering_blocks_before_git_runs('plant-config', '/config')
+
+    def test_planted_shared_hook_blocks_before_git_runs(self):
+        self.assert_tampering_blocks_before_git_runs('plant-hook', 'post-checkout')
+
+    def test_redirected_worktree_git_file_blocks_before_git_runs(self):
+        self.assert_tampering_blocks_before_git_runs('redirect-gitdir', 'task/.git')
+
+    def test_launcher_git_ignores_repository_fsmonitor_hooks_and_inherited_git_variables(self):
+        sys.path.insert(0, str(LAUNCHER.parent))
+        try:
+            import delegate
+        finally:
+            sys.path.pop(0)
+        self.git(self.repo, 'config', 'core.fsmonitor', str(self.monitor))
+        (self.tree / 'dirty.txt').write_text('dirty\n')
+        subprocess.run(['git', '-C', str(self.tree), 'status', '--porcelain'], capture_output=True)
+        self.assertTrue(self.marker.exists(), 'control: plain git status runs the fsmonitor command')
+        self.marker.unlink()
+        with unittest.mock.patch.dict(os.environ, {'GIT_DIR': str(self.root / 'nowhere'),
+                                                   'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'core.fsmonitor',
+                                                   'GIT_CONFIG_VALUE_0': str(self.monitor)}):
+            self.assertIn('dirty.txt', delegate.git(self.tree, 'status', '--porcelain'))
+        self.assertFalse(self.marker.exists())
+
+    def test_packed_branch_ref_folders_are_created_before_launch(self):
+        self.git(self.repo, 'pack-refs', '--all')
+        common = Path(self.git(self.tree, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+        self.assertFalse((common / 'refs/heads/feature').exists())
+        code, reply = self.launch('implement')
+        self.assertEqual(code, 0, reply)
+        self.assertTrue((common / 'refs/heads/feature').is_dir())
+        self.assertTrue((common / 'logs/refs/heads/feature').is_dir())
+
     def test_provider_commands_stay_inside_the_task_and_never_launch_agents(self):
         sys.path.insert(0, str(LAUNCHER.parent))
         try:
@@ -182,12 +240,26 @@ class LauncherTests(unittest.TestCase):
         finally:
             sys.path.pop(0)
         state = delegate.task_state('implement', str(self.tree), 'task')
-        writable = [str(self.tree), str(state['git_common_dir'])]
+        common, own = state['git_common_dir'], state['git_dir']
+        self.assertEqual(own, common / 'worktrees' / 'task')
+        writable = [str(self.tree), str(own), str(common / 'objects'), str(common / 'refs/heads/feature'),
+                    str(common / 'logs/refs/heads/feature')]
+        for shared in (common, common / 'config', common / 'hooks', common / 'info', common / 'refs'):
+            self.assertNotIn(str(shared), writable)
         claude = delegate.launch_command('claude', 'P', state, 'm', 'low')
         tools = claude[claude.index('--tools') + 1].split(',')
         self.assertNotIn('Agent', tools)
+        allowed = claude[claude.index('--allowedTools') + 1:claude.index('--settings')]
+        self.assertIn(f'Edit(/{self.tree}/**)', allowed)
+        self.assertIn(f'Write(/{self.tree}/**)', allowed)
+        self.assertFalse({'Edit', 'Write'} & set(allowed), 'file tools must not be approved without a path')
         settings = json.loads(claude[claude.index('--settings') + 1])
         self.assertEqual(settings['sandbox']['filesystem']['allowWrite'], writable)
+        protected = [str(common / name) for name in ('config', 'config.worktree', 'commondir', 'hooks', 'info')]
+        protected += [str(own / 'config.worktree'), str(own / 'commondir'), str(own / 'gitdir'),
+                      str(self.tree / '.git')]
+        self.assertEqual(sorted(settings['sandbox']['filesystem']['denyWrite']), sorted(protected))
+        self.assertEqual(sorted(settings['permissions']['deny']), sorted(f'Edit(/{p})' for p in protected))
         codex = delegate.launch_command('codex', 'P', state, 'm', 'low')
         self.assertIn(f'sandbox_workspace_write.writable_roots={json.dumps(writable)}', codex)
         self.assertEqual(codex[-1], 'P')

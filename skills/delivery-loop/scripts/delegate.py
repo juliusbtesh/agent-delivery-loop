@@ -14,6 +14,7 @@ process that serves that directory instead of a local launch. The ADL benchmark
 uses this to launch provider sessions outside the coordinator's sandbox.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,17 +33,62 @@ VERDICTS = {'accepted': 'accepted', 'remediation needed': 'remediation_needed',
             'cannot verify': 'cannot_verify'}
 # Tools a delegated Claude Code session may use. No Agent: a role never launches another role.
 CLAUDE_TOOLS = 'Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite'
+# Pre-approved without a path; Edit and Write are approved only inside the task worktree.
+CLAUDE_UNSCOPED_TOOLS = ('Bash', 'Glob', 'Grep', 'Read', 'Skill', 'TodoWrite')
+# The launcher's own Git commands never run repository hooks or an fsmonitor command.
+SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
 
 
 class Blocked(Exception):
     """The role could not be launched or its handoff could not be verified."""
 
 
-def git(tree, *args):
-    process = subprocess.run(['git', '-C', str(tree), *args], capture_output=True, text=True)
-    if process.returncode:
+def git_environment():
+    # Nothing inherited may point Git at another repository or add configuration.
+    environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    environment.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0')
+    return environment
+
+
+def git(tree, *args, check=True):
+    process = subprocess.run(['git', *SAFE_GIT, '-C', str(tree), *args], capture_output=True, text=True,
+                             env=git_environment())
+    if check and process.returncode:
         raise Blocked(f'git {" ".join(args)} failed: {process.stderr.strip()}')
-    return process.stdout.strip()
+    return process.stdout.strip() if check else process.returncode
+
+
+def git_write_paths(common, own, branch):
+    """The Git data a commit on the task branch writes: objects, that branch's ref and reflog folders and
+    the worktree's own administrative folder. Shared config, hooks, info and other refs stay read-only."""
+    folder = Path('refs', 'heads', branch).parent
+    return [own, common / 'objects', common / folder, common / 'logs' / folder]
+
+
+def protected_paths(state):
+    """Files that decide which repository and configuration Git uses, and so what it may run."""
+    common, own = state['git_common_dir'], state['git_dir']
+    return [common / 'config', common / 'config.worktree', common / 'commondir', common / 'hooks', common / 'info',
+            own / 'config.worktree', own / 'commondir', own / 'gitdir', state['tree'] / '.git']
+
+
+def fingerprint(paths):
+    """Content of each path (recursively for folders) without running Git."""
+    result = {}
+    for root in paths:
+        pending = [root]
+        while pending:
+            path = pending.pop()
+            if path.is_symlink():
+                result[str(path)] = 'link:' + os.readlink(path)
+            elif path.is_dir():
+                result[str(path)] = 'dir'
+                pending += sorted(path.iterdir())
+            elif path.is_file():
+                result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+            elif path.exists():
+                result[str(path)] = 'other'
+    return result
 
 
 def handoff_paths(tree, slug):
@@ -89,15 +135,17 @@ def task_state(role, worktree, slug):
         raise Blocked(f'The task worktree is on {branch}, but the dispatch records Feature branch '
                       f'{recorded.pop()}; nothing was launched')
     probe = paths['records'] / 'probe'
-    if subprocess.run(['git', '-C', str(tree), 'check-ignore', '-q', str(probe)]).returncode:
+    if git(tree, 'check-ignore', '-q', str(probe), check=False):
         raise Blocked('.agent-delivery/dispatch/ must be ignored by Git before delegating')
     if role == 'audit' and not read(paths['summary']):
         raise Blocked('Audit requires the implementation summary')
     evidence = paths['summary' if role == 'implement' else 'audit']
-    return {'role': role, 'tree': tree, 'git_common_dir': common, 'branch': branch, 'slug': slug,
-            'paths': paths, 'evidence': evidence, 'previous': read(evidence),
-            'dispatch': read(paths['dispatch']), 'head': git(tree, 'rev-parse', 'HEAD'),
-            'tips': {ref: sha for ref, sha in branch_tips(tree).items() if ref != 'refs/heads/' + branch}}
+    state = {'role': role, 'tree': tree, 'git_common_dir': common, 'git_dir': own, 'branch': branch,
+             'slug': slug, 'paths': paths, 'evidence': evidence, 'previous': read(evidence),
+             'dispatch': read(paths['dispatch']), 'head': git(tree, 'rev-parse', 'HEAD'),
+             'tips': {ref: sha for ref, sha in branch_tips(tree).items() if ref != 'refs/heads/' + branch}}
+    state['protected'] = fingerprint(protected_paths(state))
+    return state
 
 
 def role_prompt(role, skill_instruction, dispatch, tree, branch):
@@ -152,6 +200,13 @@ def audit_outcome(text):
 def verify_outcome(state):
     """Check what the finished session left behind. Returns the reply fields or raises Blocked."""
     tree, branch = state['tree'], state['branch']
+    # Before any Git command: changed configuration, hooks or repository pointers could make it run code.
+    now = fingerprint(protected_paths(state))
+    if now != state['protected']:
+        changed = sorted(path for path in now.keys() | state['protected'].keys()
+                         if now.get(path) != state['protected'].get(path))
+        raise Blocked('The delegated session changed protected Git files (' + ', '.join(changed)
+                      + '); restore them before running Git in this worktree')
     if git(tree, 'branch', '--show-current') != branch:
         raise Blocked('The delegated session changed the task branch')
     tips = {ref: sha for ref, sha in branch_tips(tree).items() if ref != 'refs/heads/' + branch}
@@ -188,16 +243,23 @@ def verify_outcome(state):
 
 
 def launch_command(provider, prompt, state, model=None, effort=None, extra_writable=()):
-    """A non-interactive session of the provider CLI, writing only to the task, its Git data and
-    any extra directories the project's checks need."""
+    """A non-interactive session of the provider CLI, writing only to the task worktree, the Git data a
+    commit on its branch needs and any extra directories the project's checks need."""
     tree = state['tree']
-    writable = [str(state['tree']), str(state['git_common_dir']),
-                *(str(Path(path).expanduser().resolve()) for path in extra_writable)]
+    git_paths = git_write_paths(state['git_common_dir'], state['git_dir'], state['branch'])
+    writable = [str(tree), *map(str, git_paths), *(str(Path(path).expanduser().resolve()) for path in extra_writable)]
     if provider == 'claude':
+        # Claude Code also opens a linked worktree's shared Git folder to sandboxed commands; the files that
+        # choose the repository and its configuration stay read-only there and inside the writable folders.
+        protected = [str(path) for path in protected_paths(state)]
         settings = {'sandbox': {'enabled': True, 'failIfUnavailable': True, 'allowUnsandboxedCommands': False,
-                                'autoAllowBashIfSandboxed': True, 'filesystem': {'allowWrite': writable}}}
+                                'autoAllowBashIfSandboxed': True,
+                                'filesystem': {'allowWrite': writable, 'denyWrite': protected}},
+                    'permissions': {'deny': [f'Edit(/{path})' for path in protected]}}
+        # File tools write only inside the task worktree; everything else in dontAsk mode is refused.
+        allowed = [*CLAUDE_UNSCOPED_TOOLS, f'Edit(/{tree}/**)', f'Write(/{tree}/**)']
         command = [shutil.which('claude') or 'claude', '-p', '--verbose', '--output-format', 'stream-json',
-                   '--permission-mode', 'dontAsk', '--tools', CLAUDE_TOOLS, '--allowedTools', CLAUDE_TOOLS,
+                   '--permission-mode', 'dontAsk', '--tools', CLAUDE_TOOLS, '--allowedTools', *allowed,
                    '--settings', json.dumps(settings, separators=(',', ':'))]
         command += ['--model', model] if model else []
         command += ['--effort', effort] if effort else []
@@ -270,6 +332,9 @@ def run_local(args, state):
     number = len(list(records.glob('*.json'))) + 1
     stem = records / f'{number:02d}-{args.role}-{args.provider}'
     stem.with_suffix('.prompt.txt').write_text(prompt)
+    # A branch ref kept only in packed-refs is rewritten as a loose ref, so its folder must exist up front.
+    for path in git_write_paths(state['git_common_dir'], state['git_dir'], state['branch'])[2:]:
+        path.mkdir(parents=True, exist_ok=True)
     started = time.time()
     with stem.with_suffix('.jsonl').open('wb') as out, stem.with_suffix('.stderr').open('wb') as err:
         process = subprocess.Popen(command, cwd=state['tree'], stdin=subprocess.DEVNULL, stdout=out,
