@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 LAUNCHER = Path(__file__).resolve().parents[1] / 'skills/delivery-loop/scripts/delegate.py'
@@ -32,6 +33,9 @@ FAKE_CLAUDE = textwrap.dedent('''\
         sys.exit(0)
     if mode == 'move-branch':
         git('branch', 'unrelated')
+    if mode == 'linger':
+        # A child left running in the session's process group, which writes after the session exits.
+        subprocess.Popen(['sh', '-c', 'sleep 1; echo late > "$0"', str(tree / 'late.txt')])
     common = pathlib.Path(git('rev-parse', '--path-format=absolute', '--git-common-dir'))
     marker = os.environ.get('FAKE_MARKER', '')
     if mode == 'plant-config':
@@ -63,6 +67,15 @@ FAKE_CLAUDE = textwrap.dedent('''\
                              + ''.join('Commit: `' + sha + '`\\n' for sha in named))
     emit({{'type': 'result', 'subtype': 'success', 'is_error': False}})
 ''')
+
+
+def load_launcher():
+    sys.path.insert(0, str(LAUNCHER.parent))
+    try:
+        import delegate
+    finally:
+        sys.path.pop(0)
+    return delegate
 
 
 class LauncherTests(unittest.TestCase):
@@ -184,7 +197,9 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('exited with status 3', reply['reason'])
         code, reply = self.launch('implement', 'move-branch')
-        self.assertIn('moved other branches: refs/heads/unrelated', reply['reason'])
+        self.assertIn('moved other branches: refs/heads/unrelated (created at ', reply['reason'])
+        self.assertIn('nothing was restored', reply['reason'])
+        self.assertTrue(self.git(self.repo, 'rev-parse', '--verify', 'refs/heads/unrelated'))
         code, reply = self.launch('implement', 'denied')
         self.assertIn('denied these actions in its non-interactive session: Read', reply['reason'])
         code, reply = self.launch('implement', 'ok', None, '--model', 'other-model')
@@ -206,6 +221,48 @@ class LauncherTests(unittest.TestCase):
 
     def test_redirected_worktree_git_file_blocks_before_git_runs(self):
         self.assert_tampering_blocks_before_git_runs('redirect-gitdir', 'task/.git')
+
+    def test_processes_left_in_the_session_group_are_stopped_after_a_normal_exit(self):
+        code, reply = self.launch('implement', 'linger')
+        self.assertEqual((code, reply['status']), (0, 'completed'), reply)
+        time.sleep(2)
+        self.assertFalse((self.tree / 'late.txt').exists(), 'a process the session left running kept writing')
+
+    def test_post_session_git_uses_the_repository_recorded_before_launch(self):
+        delegate = load_launcher()
+        state = delegate.task_state('implement', str(self.tree), 'task')
+        head = self.git(self.tree, 'rev-parse', 'HEAD')
+        decoy = self.root / 'decoy'
+        (decoy / 'refs').mkdir(parents=True)
+        (decoy / 'config').write_text('[adl]\n\tplanted = yes\n')
+        (self.tree / '.git').write_text(f'gitdir: {decoy}\n')
+        # A redirected .git file is not followed.
+        self.assertEqual(delegate.git(self.tree, 'rev-parse', 'HEAD', repo=state), head)
+        self.assertIn('refs/heads/feature/task', delegate.branch_tips(self.tree, repo=state))
+        with self.assertRaises(delegate.Blocked):
+            delegate.git(self.tree, 'rev-parse', 'HEAD')  # unpinned Git follows it
+        # A redirected commondir can still steer ref lookups, which the protected-file checks catch,
+        # but configuration (and so anything Git could run) comes only from the recorded shared folder.
+        (state['git_dir'] / 'commondir').write_text(str(decoy) + '\n')
+        self.assertEqual(delegate.git(self.tree, 'config', '--get', 'adl.planted', check=False, repo=state), 1)
+
+    def test_protected_files_are_checked_again_after_the_last_git_command(self):
+        delegate = load_launcher()
+        state = delegate.task_state('implement', str(self.tree), 'task')
+        (self.dispatch.parent / 'task.summary.md').write_text('Summary\n')
+        real = delegate.git
+        common = state['git_common_dir']
+
+        def git_that_plants_config(tree, *args, **kwargs):
+            if args[:2] == ('branch', '--show-current'):  # passes the first check, then changes config
+                with (common / 'config').open('a') as stream:
+                    stream.write('[core]\n\tfsmonitor = ' + str(self.monitor) + '\n')
+            return real(tree, *args, **kwargs)
+
+        with unittest.mock.patch.object(delegate, 'git', git_that_plants_config):
+            with self.assertRaisesRegex(delegate.Blocked, 'changed protected Git files'):
+                delegate.verify_outcome(state)
+        self.assertFalse(self.marker.exists())
 
     def test_launcher_git_ignores_repository_fsmonitor_hooks_and_inherited_git_variables(self):
         sys.path.insert(0, str(LAUNCHER.parent))

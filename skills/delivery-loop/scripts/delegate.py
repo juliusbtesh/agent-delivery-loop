@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -50,9 +51,15 @@ def git_environment():
     return environment
 
 
-def git(tree, *args, check=True):
+def git(tree, *args, check=True, repo=None):
+    """Run Git in the task worktree. After a session, pass the pre-launch state as repo: Git then uses the
+    repository folders recorded before launch and never follows the worktree's .git file or commondir."""
+    environment = git_environment()
+    if repo:
+        environment.update(GIT_DIR=str(repo['git_dir']), GIT_COMMON_DIR=str(repo['git_common_dir']),
+                           GIT_WORK_TREE=str(repo['tree']))
     process = subprocess.run(['git', *SAFE_GIT, '-C', str(tree), *args], capture_output=True, text=True,
-                             env=git_environment())
+                             env=environment)
     if check and process.returncode:
         raise Blocked(f'git {" ".join(args)} failed: {process.stderr.strip()}')
     return process.stdout.strip() if check else process.returncode
@@ -102,8 +109,8 @@ def read(path):
     return path.read_bytes() if path.is_file() and not path.is_symlink() else None
 
 
-def branch_tips(tree):
-    rows = git(tree, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')
+def branch_tips(tree, repo=None):
+    rows = git(tree, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', repo=repo)
     return dict(row.split(' ', 1) for row in rows.splitlines() if row)
 
 
@@ -197,26 +204,50 @@ def audit_outcome(text):
     return verdict, tuple(sorted(commits))
 
 
-def verify_outcome(state):
-    """Check what the finished session left behind. Returns the reply fields or raises Blocked."""
-    tree, branch = state['tree'], state['branch']
-    # Before any Git command: changed configuration, hooks or repository pointers could make it run code.
+def check_protected(state):
     now = fingerprint(protected_paths(state))
     if now != state['protected']:
         changed = sorted(path for path in now.keys() | state['protected'].keys()
                          if now.get(path) != state['protected'].get(path))
         raise Blocked('The delegated session changed protected Git files (' + ', '.join(changed)
                       + '); restore them before running Git in this worktree')
-    if git(tree, 'branch', '--show-current') != branch:
+
+
+def verify_outcome(state):
+    """Check what the finished session left behind. Returns the reply fields or raises Blocked."""
+    # Before any Git command: changed configuration, hooks or repository pointers could make it run code.
+    check_protected(state)
+    try:
+        return verified_handoff(state)
+    finally:
+        # And after the last one, so a change made while the checks ran is not missed.
+        check_protected(state)
+
+
+def verified_handoff(state):
+    tree, branch = state['tree'], state['branch']
+
+    def pinned(*args):
+        return git(tree, *args, repo=state)
+
+    if pinned('branch', '--show-current') != branch:
         raise Blocked('The delegated session changed the task branch')
-    tips = {ref: sha for ref, sha in branch_tips(tree).items() if ref != 'refs/heads/' + branch}
+    tips = {ref: sha for ref, sha in branch_tips(tree, repo=state).items() if ref != 'refs/heads/' + branch}
     if tips != state['tips']:
-        moved = sorted(ref for ref in tips.keys() | state['tips'].keys() if tips.get(ref) != state['tips'].get(ref))
-        raise Blocked('The delegated session moved other branches: ' + ', '.join(moved))
+        # Reported, not repaired: the owner decides what to restore.
+        moved = []
+        for ref in sorted(tips.keys() | state['tips'].keys()):
+            before, after = state['tips'].get(ref), tips.get(ref)
+            if before != after:
+                moved.append(f'{ref} (created at {after[:12]})' if before is None else
+                             f'{ref} (deleted, was {before[:12]})' if after is None else
+                             f'{ref} ({before[:12]} -> {after[:12]})')
+        raise Blocked('The delegated session moved other branches: ' + ', '.join(moved)
+                      + '; nothing was restored')
     outcome = read(state['evidence'])
     if not outcome or outcome == state['previous']:
         raise Blocked(f'{state["role"]} did not leave a fresh handoff at {state["evidence"]}')
-    reply = {'handoff': str(state['evidence']), 'head': git(tree, 'rev-parse', 'HEAD')}
+    reply = {'handoff': str(state['evidence']), 'head': pinned('rev-parse', 'HEAD')}
     if state['role'] == 'implement':
         return reply
     verdict, commits = audit_outcome(outcome.decode(errors='replace'))
@@ -227,13 +258,13 @@ def verify_outcome(state):
         raise Blocked('Remediation needed, but the auditor did not write the next round into the dispatch')
     if verdict == 'accepted' and commits:
         head = reply['head']
-        resolved = {git(tree, 'rev-parse', '--verify', commit + '^{commit}') for commit in commits}
+        resolved = {pinned('rev-parse', '--verify', commit + '^{commit}') for commit in commits}
         if len(resolved) > 1:
             raise Blocked('The accepted audit record names conflicting commits (' + ', '.join(commits)
                           + '); reconcile the audit record before crediting it')
         if resolved.pop() != head:
             raise Blocked('The accepted audit names a commit other than the feature branch tip')
-        if git(tree, 'status', '--porcelain'):
+        if pinned('status', '--porcelain'):
             raise Blocked('The accepted and committed worktree still has uncommitted changes')
         reply['audited_commit'] = head
     elif verdict == 'accepted':
@@ -321,6 +352,16 @@ def observed_session(provider, log, role):
             'denied_actions': sorted(set(filter(None, denied)))}
 
 
+def end_process_group(pid):
+    """Kill every process still in the session's process group. A process that left the group is not reached
+    and stays under the provider's sandbox: one that called setsid or daemonized, or a background job started
+    through Claude Code's Bash tool, which runs each command in its own process group."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run_local(args, state):
     prompt = role_prompt(args.role, skill_instruction(args.provider, args.role),
                          state['paths']['dispatch'], state['tree'], state['branch'])
@@ -342,9 +383,12 @@ def run_local(args, state):
         try:
             code = process.wait(timeout=args.timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, 9)
+            end_process_group(process.pid)
             process.wait()
             code = None
+        else:
+            # Whatever the session left running in its process group stops before the checks begin.
+            end_process_group(process.pid)
     record = {'role': args.role, 'provider': args.provider, 'requested_model': args.model,
               'requested_effort': args.effort, 'worktree': str(state['tree']), 'branch': state['branch'],
               'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': round(time.time() - started, 1),
