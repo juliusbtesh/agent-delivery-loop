@@ -40,6 +40,17 @@ class DashboardTests(unittest.TestCase):
         self.assertNotEqual(sol['cohort'], changed_fixture_route['cohort'])
         self.assertNotEqual(sol['harness']['routing_sha256'], terra['harness']['routing_sha256'])
 
+    def test_proposed_change_runs_group_by_their_snapshot_and_stay_out_of_comparisons(self):
+        common = {'scenario': 'responsive-checklist', 'rubric_version': '9.0.0', 'adl_revision': 'same-revision',
+                  'base_routing_sha256': 'shared-route', 'result': 'passed', 'adl_dirty': True}
+        first = dashboard.view(common | {'proposed_changes': {'sha256': 'a' * 64}}, 'local', 'a', {})
+        second = dashboard.view(common | {'proposed_changes': {'sha256': 'b' * 64}}, 'local', 'b', {})
+        clean = dashboard.view(dict(common, adl_dirty=False, comparison_ready=True), 'local', 'c', {})
+        self.assertIn('proposed aaaaaaaa', first['cohort'])
+        self.assertNotEqual(first['cohort'], second['cohort'])
+        self.assertNotEqual(first['cohort'], clean['cohort'])
+        self.assertIn('proposed changes', json.dumps(first))
+
     def test_execution_quality_is_separate_from_the_delivery_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

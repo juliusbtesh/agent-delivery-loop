@@ -13,6 +13,10 @@ VERDICT = re.compile(r'^(?:[-*]\s+)?(?:(?:verdict|status|outcome|result)\s*:\s*)
 STATUSES = {'accepted': 'accepted', 'remediation needed': 'remediation_needed',
             'needs remediation': 'remediation_needed', 'cannot verify': 'cannot_verify',
             'rejected': 'rejected'}
+# A provider's final reply can open "Audit round 1 complete:" or
+# "Audit of `slug` (Round 1) is complete:" before the verdict.
+AUDIT_COMPLETE = (r'audit(?:\s+of\s+[^:：\n]{1,120}?)?(?:\s+\(?round\s+\d+\)?)?'
+                  r'\s+(?:is\s+)?complete[:：]\s*')
 
 
 # A short SHA is valid, but its token must end at a real separator.
@@ -55,9 +59,9 @@ def audit_verdict(text):
         opening = undecorate(LIST_PREFIX.sub('', heading['title'] if heading else opening))
         # Older handoffs place a bare verdict immediately under the audit title.
         if index == 0 and heading and re.match(r'^(?:independent )?audit\b', opening, re.I):
-            if not re.match(r'^audit round \d+ complete[:：]', opening, re.I):
+            if not re.match('^' + AUDIT_COMPLETE, opening, re.I):
                 continue
-        opening = re.sub(r'^audit round \d+ complete[:：]\s*', '', opening, flags=re.I)
+        opening = re.sub('^' + AUDIT_COMPLETE, '', opening, flags=re.I)
         opening = display_spaces(opening).replace('**', '').replace('__', '')
         match = VERDICT.match(opening)
         if match:
@@ -81,7 +85,7 @@ def audit_candidate(message):
         plain = LIST_PREFIX.sub('', heading['title'] if heading else line.strip())
         for sentence in re.split(r'(?<=[.!?])\s+', plain):
             match = re.match(
-                r'^(?:audit round \d+ complete[:：]\s*)?'
+                r'^(?:' + AUDIT_COMPLETE + r')?'
                 r'(?:[`*_]*(?:verdict|outcome|result|status)[`*_]*[:：][`*_]*\s*)?'
                 r'[`*_]*accepted[`*_]*\s*(?:\(\s*|,\s*committed as\s+|commit\s+)'
                 + SHA_TOKEN, display_quotes(sentence), re.I)

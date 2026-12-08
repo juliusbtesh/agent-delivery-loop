@@ -116,9 +116,12 @@ def view(report, source, key, evidence):
     cohort = ' · '.join(part for part in (
         report.get('scenario'), f"rubric {report['rubric_version']}" if report.get('rubric_version') else None,
         f'routing {routing}' if routing else None, f'ADL {revision}' if revision else None,
-        'uncommitted' if dirty else None) if part) or 'Ungrouped'
+        (f"proposed {report['proposed_changes']['sha256'][:8]}" if report.get('proposed_changes')
+         else 'uncommitted' if dirty else None)) if part) or 'Ungrouped'
     if source == 'examples' or report.get('comparison_ready'):
         why_not = None
+    elif report.get('proposed_changes'):
+        why_not = 'Measures uncommitted proposed changes; compare it with the clean baseline by hand'
     elif dirty:
         why_not = 'ADL had uncommitted changes, so the run cannot be reproduced'
     elif report.get('result') != 'passed':

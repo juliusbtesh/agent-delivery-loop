@@ -19,7 +19,8 @@ from antigravity_connector import Antigravity
 from audit_history import AuditHistory, audit_candidate, read_handoff
 from browser_evidence import BROWSER_FILE_LIMIT, BROWSER_SUFFIXES, BrowserEvidence
 from connectors import CODEX_PROFILES, Codex, recorded_workflow
-from delegation_bridge import DelegationBridge, PROFILES as CROSS_PROFILES, combined_usage
+from delegation_bridge import (DelegationBridge, PROFILES as CROSS_PROFILES, REQUEST_DIR,
+                               SKILL_LAUNCHER, combined_usage, launcher as delivery_launcher)
 from markdown_evidence import HEADING, display_quotes, display_spaces, evidence_lines, metadata_values
 from claude_connector import CLAUDE_PROFILES, Claude, merge_pinned_root_reads
 import execution_quality
@@ -51,6 +52,30 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def snapshot_proposed_changes(adl, destination):
+    """Save the uncommitted ADL changes a run measures, so the run can be rebuilt from its revision."""
+    destination.mkdir()
+    patch = git(adl, 'diff', 'HEAD', '--binary', binary=True)
+    (destination / 'tracked.patch').write_bytes(patch)
+    untracked = sorted(name for name in git(adl, 'ls-files', '-z', '--others', '--exclude-standard',
+                                            binary=True).decode().split('\0') if name)
+    files = {}
+    for name in untracked:
+        source = adl / name
+        if source.is_symlink() or not source.is_file():
+            raise RuntimeError(f'Proposed change {name} is not a regular file')
+        copy = destination / 'untracked' / name
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(source.read_bytes())
+        files[name] = digest(source)
+    combined = hashlib.sha256(patch + json.dumps(files, sort_keys=True).encode()).hexdigest()
+    if not patch and not files:
+        raise RuntimeError('--proposed-changes was given, but the ADL checkout has no uncommitted changes')
+    return {'sha256': combined, 'tracked_patch_sha256': hashlib.sha256(patch).hexdigest(),
+            'untracked_sha256': files, 'saved_to': str(destination),
+            'changed_paths': git(adl, 'diff', 'HEAD', '--name-only').splitlines()}
+
+
 def hashes(root):
     return {str(p.relative_to(root)): digest(p) for p in sorted(root.rglob('*')) if p.is_file()}
 
@@ -62,7 +87,7 @@ def write_result(result, path):
     temporary.replace(path)
 
 
-def bounded_stage(command, cwd, deadline, log, *, stderr=None, cancel=None):
+def bounded_stage(command, cwd, deadline, log, *, stderr=None, cancel=None, env=None):
     """A shared monotonic deadline for ordinary child process groups."""
     start = time.monotonic()
     record = {'started_at': utc(), 'status': 'timed_out', 'exit_code': None,
@@ -70,7 +95,7 @@ def bounded_stage(command, cwd, deadline, log, *, stderr=None, cancel=None):
     try:
         if start < deadline:
             with log.open('wb') as output, (stderr or log.with_suffix('.stderr')).open('wb') as error:
-                proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
+                proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, env=env,
                                         stdout=output, stderr=error, start_new_session=True)
                 try:
                     if cancel is None:
@@ -646,6 +671,17 @@ def apply_bridge_observations(bridge, connector, observations, result, repo, dea
             result['blocker'] = 'Coordinator completed without a cross-provider delegation request'
 
 
+PROVIDER_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
+
+
+def provider_assignments(assignment):
+    """State the role assignment the way an owner asks for it; delivery-loop chooses the launcher."""
+    implement, audit = (PROVIDER_NAMES[name] for name in assignment)
+    return ('\n## Provider assignments\n\n'
+            f'The owner assigns delivery-loop roles to providers for this run: implementation on {implement} '
+            f'and independent review on {audit}. Use delivery-loop\'s provider assignments for both roles.\n')
+
+
 def working_directory(repo, connector, flags, workers):
     # Claude discovers launch instructions from its starting directory.
     root_launch = workers or flags['scorer'] or not isinstance(connector, (Claude, Antigravity))
@@ -666,6 +702,9 @@ def main():
     parser.add_argument('--wall-clock-seconds', type=int, default=DEFAULT_WALL_CLOCK_SECONDS,
                         help='Hard ceiling for the measured trial in seconds')
     parser.add_argument('--repeat', type=int, default=1, help='Independent trials to run in sequence')
+    parser.add_argument('--proposed-changes', action='store_true',
+                        help='Measure the uncommitted ADL working tree; the run records and saves the exact '
+                             'changes and is never comparison-ready')
     for hidden in ('--trial-group', '--trial-index', '--trial-count'):
         parser.add_argument(hidden, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -755,9 +794,12 @@ def main():
                       adl_revision=git(ROOT.parent, 'rev-parse', 'HEAD'),
                       adl_dirty=bool(git(ROOT.parent, 'status', '--porcelain')),
                       wrapper_sha256={p.name: digest(p) for p in
-                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py', ROOT / 'delegation_bridge.py', ROOT / 'delegation_client.py', ROOT / 'execution_quality.py', ROOT / 'local_delivery.py']})
-        if git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
-            raise RuntimeError('The skill snapshot has local changes; pin a clean revision')
+                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py', ROOT / 'delegation_bridge.py', SKILL_LAUNCHER, ROOT / 'execution_quality.py', ROOT / 'local_delivery.py']})
+        if args.proposed_changes:
+            result['proposed_changes'] = snapshot_proposed_changes(ROOT.parent, raw / 'proposed-changes')
+        elif git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
+            raise RuntimeError('The skill snapshot has local changes; pin a clean revision '
+                               'or pass --proposed-changes to measure them')
         run_dir = Path(tempfile.mkdtemp(prefix='adl-bench-')).resolve()
         repo = reset_fixture(run_dir / 'sample', scenario, connector.skill_directory, flags['branches'],
                              flags['project_links'], extra_skill_dirs=[host.skill_directory for host in workers.values()])
@@ -778,17 +820,8 @@ def main():
             result['base_routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
         routing += connector.role_instructions() if hasattr(connector, 'role_instructions') else ''
         if workers:
-            routing += (
-                '\n## Coordinator delegation\n\n'
-                'When acting as the loop coordinator, the benchmark bridge is your agent launcher. '
-                'Use it to launch and await separate implementer and auditor sessions in place of native subagents. '
-                'From the run root invoke python3 delegate.py implement WORKTREE SLUG, then '
-                'python3 delegate.py audit WORKTREE SLUG, substituting the task worktree directory name and dispatch slug. '
-                'These are blocking calls. Wait for the response, then read the actual handoff. '
-                'Stop on a blocked response. Follow the same dispatch, audit, integration and promotion rules.\n'
-            )
+            routing += provider_assignments(CROSS_PROFILES[args.profile])
             result['base_routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
-            shutil.copyfile(ROOT / 'delegation_client.py', run_dir / 'delegate.py')
         (run_dir / 'BENCHMARK.md').write_text(routing)
         result['routing_sha256'] = hashlib.sha256(routing.encode()).hexdigest()
         instructions = getattr(connector, 'instructions_filename', 'AGENTS.md')
@@ -874,10 +907,15 @@ def main():
                                             worker_result, delegated=True)
 
             bridge = (DelegationBridge(repo, raw, deadline, workers, git, bounded_stage, collect_worker,
-                                       promotion_branches=flags['branches']) if workers else None)
+                                       promotion_branches=flags['branches'],
+                                       assignments=dict(zip(('implement', 'audit'), CROSS_PROFILES[args.profile])))
+                      if workers else None)
+            # The coordinator runs delivery-loop's own launcher; this routes it to the host bridge.
+            launch_environment = ({delivery_launcher.BRIDGE_ENV: str(run_dir / REQUEST_DIR)} if workers else {})
             with BrowserEvidence(repo, raw / 'agent-browser', deadline, render, on_tick=history.capture), (
                     bridge if bridge is not None else nullcontext()):
-                stage = bounded_stage(connector.launch(repo, run_dir, prompt), launch_cwd, deadline, log)
+                stage = bounded_stage(connector.launch(repo, run_dir, prompt), launch_cwd, deadline, log,
+                                      env=dict(os.environ, **launch_environment))
             telemetry_at, telemetry_start = utc(), time.monotonic()
             history.capture()
             result['review_quality'] = history.summarize()

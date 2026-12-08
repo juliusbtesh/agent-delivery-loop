@@ -55,6 +55,19 @@ class VerdictParsingTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertIsNone(named_audit_commit(body))
 
+    def test_completion_sentence_before_the_verdict(self):
+        # Antigravity's final reply in benchmark runs 20261208T060633Z-4543b187 and 20261208T060912Z-c53d18da.
+        sha = '5558c43fe7395502d46f9640ef6a1054ae141da4'
+        reply = ('Audit of `checklist-reliability` (Round 1) is complete: **Accepted**.\n\n'
+                 f'- **Feature commit:** `{sha}` on `feature/checklist-reliability` (`app.js`, `index.html`)\n'
+                 '- **Verification (observed):** 15/15 checks passed.\n')
+        self.assertEqual(audit_candidate(reply), sha)
+        self.assertEqual(audit_candidate(reply.replace(' (`app.js`, `index.html`)', '')), sha)
+        self.assertIsNone(audit_candidate(reply.replace('**Accepted**', '**Rejected**')))
+        self.assertIsNone(audit_candidate(reply.replace(f'`{sha}`', 'pending')))
+        self.assertIsNone(audit_candidate(reply + f'- **Commit:** `{"b" * 40}`\n'))
+        self.assertEqual(audit_candidate('Audit round 1 complete: **Accepted** (`cfaeb67`).'), 'cfaeb67')
+
     def test_a_historical_commit_mention_is_not_current_acceptance(self):
         historical = 'Verdict: Accepted\n## History\nPreviously accepted commit 66a001e survived earlier tests.'
         self.assertIsNone(audit_candidate(historical))

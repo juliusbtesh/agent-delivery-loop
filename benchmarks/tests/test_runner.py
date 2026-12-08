@@ -24,6 +24,31 @@ from audit_history import AuditHistory
 
 
 class RunnerTests(unittest.TestCase):
+    def test_proposed_changes_snapshot_saves_the_exact_uncommitted_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            adl = Path(temp) / 'adl'
+            adl.mkdir()
+            subprocess.run(['git', 'init', '-q', str(adl)], check=True)
+            (adl / 'SKILL.md').write_text('old\n')
+            subprocess.run(['git', '-C', str(adl), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(adl), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                            'commit', '-qm', 'seed'], check=True)
+            with self.assertRaisesRegex(RuntimeError, 'no uncommitted changes'):
+                r.snapshot_proposed_changes(adl, Path(temp) / 'empty')
+            (adl / 'SKILL.md').write_text('new\n')
+            (adl / 'scripts').mkdir()
+            (adl / 'scripts/launch.py').write_text('print(1)\n')
+            saved = r.snapshot_proposed_changes(adl, Path(temp) / 'saved')
+            self.assertEqual(saved['changed_paths'], ['SKILL.md'])
+            self.assertIn('+new', (Path(temp) / 'saved/tracked.patch').read_text())
+            self.assertEqual((Path(temp) / 'saved/untracked/scripts/launch.py').read_text(), 'print(1)\n')
+            self.assertEqual(list(saved['untracked_sha256']), ['scripts/launch.py'])
+            (adl / 'scripts/launch.py').write_text('print(2)\n')
+            other = r.snapshot_proposed_changes(adl, Path(temp) / 'other')
+            self.assertNotEqual(saved['sha256'], other['sha256'])
+            self.assertEqual(subprocess.run(['git', '-C', str(adl), 'log', '--oneline'], capture_output=True,
+                                            text=True).stdout.count('\n'), 1)
+
     def test_prose_approval_accepts_direct_requests_and_ignores_quoted_or_optional_text(self):
         request = '**Would you like me to integrate `0304098` into `development`?**'
         self.assertEqual(terminal_approval('Task accepted.\n\n' + request + ' Approval was requested.'), request + ' Approval was requested.')

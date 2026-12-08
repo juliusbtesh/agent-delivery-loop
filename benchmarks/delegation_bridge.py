@@ -1,5 +1,6 @@
 """Delegate a delivery handoff across local providers under the runner's deadline."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,10 +11,16 @@ import time
 
 from audit_history import AUDIT_COMMIT_FIELDS, audit_candidate, audit_verdict, read_handoff
 from claude_connector import pinned_read
-from delegation_client import REQUEST_DIR, ROLES
 from codex_usage import events
 from markdown_evidence import metadata_values
 
+
+SKILL_LAUNCHER = Path(__file__).resolve().parent.parent / 'skills/delivery-loop/scripts/delegate.py'
+_spec = importlib.util.spec_from_file_location('adl_delegate', SKILL_LAUNCHER)
+launcher = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(launcher)
+ROLES = launcher.ROLES
+REQUEST_DIR = '.benchmark-delegation'
 
 PROFILES = {
     'cross-sonnet-control': ('claude', 'claude'),
@@ -106,12 +113,14 @@ class DelegationBridge:
     """Host-side dispatcher. Requests choose only a known ADL role and local dispatch."""
 
     def __init__(self, repo, raw, deadline, connectors, read_git, run_stage, collect,
-                 *, promotion_branches=('staging', 'production')):
+                 *, promotion_branches=('staging', 'production'), assignments=None):
         self.repo = repo
         self.root = repo.parent
         self.raw = raw
         self.deadline = deadline
         self.connectors = connectors
+        # The provider names a user assigns to each role, as delivery-loop's launcher accepts them.
+        self.assignments = assignments or {}
         self.git = read_git
         self.run_stage = run_stage
         self.collect = collect
@@ -162,12 +171,20 @@ class DelegationBridge:
             self.stop.wait(.1)
 
     def resolve(self, request):
-        role, directory, slug = (request[key] for key in ('role', 'worktree', 'slug'))
+        role, worktree, slug = (request[key] for key in ('role', 'worktree', 'slug'))
         if role not in ROLES or role != self.next_role:
             raise ValueError('The requested role is out of order or its run stopped')
-        if not WORKTREE.fullmatch(directory) or not TOKEN.fullmatch(slug):
-            raise ValueError('Use a disposable worktree directory name and the dispatch slug')
-        tree = self.root / directory
+        connector = self.connectors[role]
+        if request.get('provider') != self.assignments.get(role):
+            raise ValueError(f'The {role} role is assigned to {self.assignments.get(role)}, '
+                             f'not {request.get("provider")}')
+        for key, setting in (('model', 'model'), ('effort', 'reasoning')):
+            if request.get(key) not in (None, connector.settings.get(setting)):
+                raise ValueError(f'This run assigns {role} {setting} {connector.settings.get(setting)}')
+        tree = Path(worktree) if isinstance(worktree, str) else None
+        if (not tree or not tree.is_absolute() or tree.parent != self.root
+                or not WORKTREE.fullmatch(tree.name) or not TOKEN.fullmatch(slug)):
+            raise ValueError('Use the absolute task worktree beside the checkout and the dispatch slug')
         if tree == self.repo or tree.resolve() != tree or not tree.is_dir():
             raise ValueError('Delegate only in a distinct task worktree')
         common = Path(self.git(tree, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
@@ -205,21 +222,8 @@ class DelegationBridge:
             raise ValueError('The delegated skill must match the pinned source')
         skill_instruction = f'Use the pinned {skill} skill from {skill_file}'
         if connector.product == 'claude-code':
-            skill_instruction = f'Invoke the {skill} skill by name using the Skill tool'
-        prompt = (
-            f'This is a single ADL {role} handoff, not the whole delivery loop. '
-            f'{skill_instruction} for the assignment in {handoff}. '
-            f'Your only task worktree is {tree} on {branch}. Run project commands from that worktree. '
-            'Read the task source, the product brief and repository rules named by the dispatch. '
-            'For a backlog task, read the corresponding BACKLOG.md entry as well as the dispatch. '
-            'Follow any explicit supporting-skill requirements for the assigned deliverables and record what you used. '
-            'Use the documented local walkthrough. Use stdout or the task scratch directory for temporary evidence. '
-            'Do not start another agent, reinvoke the delegation bridge, integrate, or promote. '
-            'Complete the normal ADL handoff in its recorded location and report your outcome.'
-        )
-        if role == 'audit':
-            prompt += (' If you accept the work, complete the audit skill closure, including recording the task '
-                       'status and the resulting feature commit in the audit handoff.')
+            skill_instruction = launcher.skill_instruction('claude', role)
+        prompt = launcher.role_prompt(role, skill_instruction, handoff, tree, branch)
         folder = self.raw / 'delegation' / f'{len(self.records) + 1:02d}-{role}'
         folder.mkdir(parents=True)
         (folder / 'agent-input.txt').write_text(prompt)

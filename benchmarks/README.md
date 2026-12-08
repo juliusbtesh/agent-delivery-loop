@@ -89,6 +89,8 @@ Beyond timing, tokens and gates, every run records, product-neutrally:
 
 The dashboard shows these under **Harness and interruptions** and **Skill coverage** in the run details. It compares runs only inside one comparison group (scenario, rubric, shared routing hash and ADL revision) and marks any run on uncommitted ADL files as not comparable. Commit skill and wrapper changes before a measured run.
 
+To measure proposed skill or wrapper changes before committing them, run the clean baseline from the committed revision, then add `--proposed-changes` to the same command from the changed checkout. That run records the revision, a hash of the uncommitted changes, the changed paths, and saves the tracked patch and copies of untracked files beside its report under `proposed-changes/`, so the measured tree can be rebuilt. It is never comparison-ready; the dashboard gives each snapshot its own group, so compare it with the baseline report by hand. Without the flag the runner still refuses uncommitted skill changes.
+
 Each run, rehearsal and preflight leaves tens of megabytes of browser captures under the ignored `.local/` folder. Delete runs you no longer need; the dashboard only reads what is there.
 
 ## Adding a product
@@ -133,7 +135,7 @@ The responsive checklist and appointment booking enable cross-provider profiles 
 
 Use `--product claude --profile cross-sonnet-hydrogen` with the standard runner. Sonnet 5.5 Medium coordinates and implements, and Hydrogen Low audits. `cross-sonnet-control` uses Sonnet in all three roles through the same bridge. `cross-sol-hydrogen` switches implementation to GPT-6.2 Sol Low. `cross-hydrogen-hydrogen` uses fresh Hydrogen Low sessions for both implementation and audit.
 
-The coordinator prepares the normal dispatch, then requests each delegated role through a workspace-local client. The host launches fresh provider sessions under the existing shared deadline and preserves the normal summary and audit files. The auditor must leave evidence for the exact commit integrated into development. Each role's native usage and handoff are retained in the local run report. No role is credited from a presumed model identity or from a coordinator's summary.
+The routing states the provider assignment the way an owner would (“implementation on Claude Code and independent review on Antigravity”), and the coordinator follows `delivery-loop`'s provider assignments: it runs the skill's own `scripts/delegate.py`, the same command a user's run uses. In the benchmark, `ADL_DELEGATION_BRIDGE` routes that command to the host, which refuses a role sent to a provider or model the profile did not assign, then launches fresh provider sessions outside the coordinator's sandbox under the existing shared deadline and preserves the normal summary and audit files. The auditor must leave evidence for the exact commit integrated into development. Each role's native usage and handoff are retained in the local run report. No role is credited from a presumed model identity or from a coordinator's summary.
 
 ## Local reports and usage
 
