@@ -62,7 +62,7 @@ For visible changes, the audit can attach screenshots of the running build. Resp
 
 To require a human visual review, put the gate in the project workflow or the task dispatch. For example, “Show the audited empty and populated views at our mobile, tablet, and desktop breakpoints. Wait for my visual approval before committing.” The audit reports the technical verdict and evidence while the task remains open. The normal closure path applies when no visual gate was selected.
 
-Keep evidence in the project’s designated location or, by default, under `.agent-delivery/dispatch/<task-slug>/evidence/round-<n>/` in the task worktree. Link clearly named captures from the handoff. Keep raw evidence local, commit selected artifacts only when the project calls for it, and preserve evidence still referenced before worktree cleanup; `delivery-loop` does this for the task's handoffs and evidence folder.
+Keep evidence in the project’s designated location or, by default, under `.agent-delivery/dispatch/<task-slug>/evidence/round-<n>/` in the task worktree. Link clearly named captures from the handoff. Keep raw evidence local, commit selected artifacts only when the project calls for it, and preserve evidence still referenced before worktree cleanup; `delivery-loop` does this for the task's handoffs, its provider delegation records (`<slug>.delegation/`) and its evidence folder, and verifies the copies before it removes the worktree.
 
 ## Familiar commands
 

@@ -3,11 +3,17 @@
 
     python3 delegate.py implement --provider codex --worktree ../my-task --slug my-task
     python3 delegate.py audit --provider claude --worktree ../my-task --slug my-task
+    python3 delegate.py pin --worktree ../my-task --slug my-task
 
 The call starts a fresh, non-interactive session of the provider's own CLI in the
 task worktree, tells it to load the role's skill for the dispatch, waits for it to
 finish, checks the handoff it left and prints one JSON line. Exit status 0 means the
 handoff was completed and verified; 2 means blocked, with the reason in the JSON.
+
+`pin` records, before any implementation, the task source and entry the dispatch
+authorizes the audit's closure to mark done. `implement` pins on first launch; run
+`pin` yourself before a native implementer starts. An audit requires the pin and
+never re-reads it from the dispatch.
 
 When ADL_DELEGATION_BRIDGE names a directory, the same request goes to the host
 process that serves that directory instead of a local launch. The ADL benchmark
@@ -51,18 +57,20 @@ def git_environment():
     return environment
 
 
-def git(tree, *args, check=True, repo=None):
+def git(tree, *args, check=True, repo=None, raw=False):
     """Run Git in the task worktree. After a session, pass the pre-launch state as repo: Git then uses the
-    repository folders recorded before launch and never follows the worktree's .git file or commondir."""
+    repository folders recorded before launch and never follows the worktree's .git file or commondir.
+    raw returns the exact output bytes."""
     environment = git_environment()
     if repo:
         environment.update(GIT_DIR=str(repo['git_dir']), GIT_COMMON_DIR=str(repo['git_common_dir']),
                            GIT_WORK_TREE=str(repo['tree']))
-    process = subprocess.run(['git', *SAFE_GIT, '-C', str(tree), *args], capture_output=True, text=True,
-                             env=environment)
+    process = subprocess.run(['git', *SAFE_GIT, '-C', str(tree), *args], capture_output=True, env=environment)
     if check and process.returncode:
-        raise Blocked(f'git {" ".join(args)} failed: {process.stderr.strip()}')
-    return process.stdout.strip() if check else process.returncode
+        raise Blocked(f'git {" ".join(args)} failed: {process.stderr.decode(errors="replace").strip()}')
+    if not check:
+        return process.returncode
+    return process.stdout if raw else process.stdout.decode(errors='surrogateescape').strip()
 
 
 def git_write_paths(common, own, branch):
@@ -114,9 +122,197 @@ def branch_tips(tree, repo=None):
     return dict(row.split(' ', 1) for row in rows.splitlines() if row)
 
 
+# A task-source status line, as the backlog and audit skills write it, and the values closure may set.
+STATUS_LINE = re.compile(r'^(\s*(?:[-*+]\s+)?(?:\*\*|__)?Status(?:\*\*|__)?\s*:(?:\*\*|__)?[ \t]*)(.*?)[ \t]*$', re.I)
+CLOSED_STATUSES = ('done', 'accepted')
+HEADING_LINE = re.compile(r'^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$')
+PIN_FOLDER = 'adl-task-pins'
+
+
+def entry_bounds(lines, entry):
+    """The line range of the Markdown section headed by the task entry, or None."""
+    for index, line in enumerate(lines):
+        match = HEADING_LINE.match(line.rstrip('\r\n'))
+        if match and match[2].strip('`*_ ') == entry:
+            level = len(match[1])
+            for end in range(index + 1, len(lines)):
+                other = HEADING_LINE.match(lines[end].rstrip('\r\n'))
+                if other and len(other[1]) <= level:
+                    return index, end
+            return index, len(lines)
+    return None
+
+
+def status_change_only(before, after, entry):
+    """True when the only difference is the entry's own Status line moving to done or accepted."""
+    try:
+        old = before.decode('utf-8').splitlines(keepends=True)
+        new = after.decode('utf-8').splitlines(keepends=True)
+    except UnicodeDecodeError:
+        return False
+    changed = [index for index, (a, b) in enumerate(zip(old, new)) if a != b]
+    bounds = entry_bounds(old, entry)
+    if len(old) != len(new) or len(changed) != 1 or not bounds:
+        return False
+    index = changed[0]
+    first_status = next((i for i in range(bounds[0] + 1, bounds[1]) if STATUS_LINE.match(old[i].rstrip('\r\n'))),
+                        None)
+    if index != first_status:
+        return False
+    was, now = (STATUS_LINE.match(line.rstrip('\r\n')) for line in (old[index], new[index]))
+    ending = lambda line: line[len(line.rstrip('\r\n')):]
+    return bool(now and was[1] == now[1] and ending(old[index]) == ending(new[index])
+                and now[2].strip('`*_ ').lower() in CLOSED_STATUSES)
+
+
+def pin_location(state):
+    """Kept in the repository's shared info folder, which delegated sessions cannot write and the launcher
+    fingerprints, one file per task worktree and slug."""
+    return state['git_common_dir'] / 'info' / PIN_FOLDER / f'{state["git_dir"].name}--{state["slug"]}.json'
+
+
+def read_pin(state):
+    path = pin_location(state)
+    data = read(path)
+    if data is None:
+        return None
+    pin = json.loads(data)
+    if (pin.get('worktree'), pin.get('branch'), pin.get('slug')) != (str(state['tree']), state['branch'],
+                                                                      state['slug']):
+        raise Blocked(f'The task-source pin at {path} belongs to another task; remove it before delegating')
+    return pin
+
+
+def new_pin(state):
+    """The task source and entry the dispatch authorizes, read before any implementation."""
+    tree = state['tree']
+    pin = {'worktree': str(tree), 'branch': state['branch'], 'slug': state['slug'], 'base': state['head'],
+           'dispatch_sha256': hashlib.sha256(state['dispatch']).hexdigest(), 'task_source': None, 'entry': None}
+    values = field(state['dispatch'].decode(errors='replace'), 'Task source')
+    if len(values) != 1:
+        return dict(pin, reason='The dispatch records no single Task source; closure may change nothing')
+    match = re.match(r'`?([^\s`#;,()]+?)`?(?:#([^\s`;,()]+))?(?=$|[\s`;,()])', values[0])
+    name = match[1] if match else ''
+    entry = (match[2] if match and match[2] else state['slug'])
+    parts = Path(name).parts
+    inside = bool(name) and not Path(name).is_absolute() and '..' not in parts and parts[0] not in (
+        '.git', '.agent-delivery')
+    staged = git(tree, 'ls-files', '-s', '--', name).split() if inside else []
+    if (not inside or len(staged) < 4 or staged[0] not in ('100644', '100755') or staged[3] != name
+            or (tree / name).is_symlink() or not (tree / name).is_file()):
+        return dict(pin, reason=f'Task source {values[0]!r} is not a tracked regular file in the worktree; '
+                                'closure may change nothing')
+    if not entry_bounds((tree / name).read_text(errors='replace').splitlines(keepends=True), entry):
+        return dict(pin, reason=f'{name} has no heading for entry {entry!r}; closure may change nothing')
+    return dict(pin, task_source=name, entry=entry)
+
+
+def write_pin(state, pin):
+    path = pin_location(state)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        raise Blocked(f'A task-source pin appeared at {path} while pinning; check it before delegating') from None
+    with os.fdopen(handle, 'w') as stream:
+        json.dump(pin, stream, indent=2)
+        stream.write('\n')
+
+
+def object_id(state, kind, data=None, path=None):
+    """The Git object ID of a blob, computed here so no repository filter or command runs."""
+    digest = hashlib.new(state['object_format'])
+    if path is not None:
+        digest.update(f'{kind} {path.stat().st_size}\0'.encode())
+        with path.open('rb') as stream:
+            for block in iter(lambda: stream.read(1 << 20), b''):
+                digest.update(block)
+    else:
+        digest.update(f'{kind} {len(data)}\0'.encode() + data)
+    return digest.hexdigest()
+
+
+def candidate_tree(state, repo=None, submodules=True):
+    """{path: (mode, object ID)}: the tree a commit of exactly the worktree's tracked and untracked,
+    non-ignored files would record. Submodule pointers are the checked-out commit, or the staged one when
+    the submodule is not checked out; with submodules=False they are left unknown (None)."""
+    tree = state['tree']
+    staged = {}
+    for row in git(tree, 'ls-files', '-z', '--stage', repo=repo).split('\0'):
+        if row:
+            meta, name = row.split('\t', 1)
+            mode, oid = meta.split()[:2]
+            staged[name] = (mode, oid)
+    listed = git(tree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', repo=repo)
+    result = {}
+    for name in sorted(set(listed.split('\0')) - {''}):
+        path = tree / name
+        if not path.parent.resolve().is_relative_to(tree):
+            raise Blocked(f'Candidate path {name} lies outside the task worktree')
+        index_mode = staged.get(name, ('',))[0]
+        if index_mode == '160000':
+            if not submodules:
+                result[name] = ('160000', None)
+            elif (path / '.git').exists():
+                result[name] = ('160000', git(path, 'rev-parse', 'HEAD'))
+            else:
+                result[name] = staged[name]
+        elif path.is_symlink():
+            result[name] = ('120000', object_id(state, 'blob', os.fsencode(os.readlink(path))))
+        elif path.is_file():
+            executable = (path.stat().st_mode & 0o100 if state['file_mode']
+                          else index_mode == '100755')
+            result[name] = ('100755' if executable else '100644', object_id(state, 'blob', path=path))
+        elif path.exists():
+            raise Blocked(f'Candidate path {name} is neither a file, a link nor a submodule')
+    return result
+
+
+def commit_tree(state, commit):
+    """{path: (mode, object ID)} of a commit's full tree, read from the repository recorded before launch."""
+    rows = pinned_git(state, 'ls-tree', '-r', '-z', '--full-tree', commit)
+    result = {}
+    for row in rows.split('\0'):
+        if row:
+            meta, name = row.split('\t', 1)
+            mode, _, oid = meta.split()
+            result[name] = (mode, oid)
+    return result
+
+
+# Files that test and tool runs commonly leave behind. They are not reported as unexpected new files.
+CACHE_FOLDERS = {'__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.hypothesis', '.tox', '.nox',
+                 '.cache', '.parcel-cache', '.turbo', '.next', '.nyc_output', '.gradle', '.eslintcache'}
+CACHE_FILES = re.compile(r'.*\.py[co]$|\.coverage(?:\..*)?$|.*\.tsbuildinfo$|\.eslintcache$')
+
+
+def ordinary_cache(path):
+    parts = Path(path).parts
+    return bool(set(parts[:-1]) & CACHE_FOLDERS) or parts[-1] in CACHE_FOLDERS or bool(
+        CACHE_FILES.fullmatch(parts[-1]))
+
+
+def unexpected_files(before, after):
+    """New, non-ignored files the session left that the reviewed candidate did not have, other than caches."""
+    return sorted(path for path in after.keys() - before.keys() if not ordinary_cache(path))
+
+
+def differences(expected, actual, keys=None):
+    return sorted(path for path in (keys if keys is not None else expected.keys() | actual.keys())
+                  if expected.get(path) != actual.get(path))
+
+
+def bookkeeping_allowed(state, path, after_mode, after_content):
+    """Whether a difference at path is the pinned entry's expected status change."""
+    before = state['candidate'].get(path)
+    return (path == state['pin']['task_source'] and before and before[0] in ('100644', '100755')
+            and after_mode == before[0] and after_content is not None
+            and status_change_only(state['task_source_content'], after_content, state['pin']['entry']))
+
+
 def task_state(role, worktree, slug):
     """Check that the role is being sent to a task worktree with a current dispatch."""
-    if role not in ROLES:
+    if role not in (*ROLES, 'pin'):
         raise Blocked(f'Unknown role {role!r}')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}', slug):
         raise Blocked('Use the dispatch slug, for example my-task')
@@ -151,7 +347,23 @@ def task_state(role, worktree, slug):
              'slug': slug, 'paths': paths, 'evidence': evidence, 'previous': read(evidence),
              'dispatch': read(paths['dispatch']), 'head': git(tree, 'rev-parse', 'HEAD'),
              'tips': {ref: sha for ref, sha in branch_tips(tree).items() if ref != 'refs/heads/' + branch}}
+    state['object_format'] = git(tree, 'rev-parse', '--show-object-format')
+    state['file_mode'] = git(tree, 'config', '--bool', '--default', 'true', '--get', 'core.filemode') == 'true'
+    # The task source and entry closure may update are pinned before implementation, from the dispatch the
+    # coordinator wrote, and never re-read from a dispatch a session could have edited since.
+    state['pin'] = read_pin(state)
+    if state['pin'] is None:
+        if role == 'audit':
+            raise Blocked('No task-source pin for this task. Pin it before implementation with: python3 '
+                          f'{Path(__file__).resolve()} pin --worktree {tree} --slug {slug}')
+        state['pin'] = new_pin(state)
+        write_pin(state, state['pin'])
     state['protected'] = fingerprint(protected_paths(state))
+    if role == 'audit':
+        # Exactly what the auditor is about to review, so a credited commit can be tied back to it.
+        state['candidate'] = candidate_tree(state)
+        source = state['pin']['task_source']
+        state['task_source_content'] = read(tree / source) if source else None
     return state
 
 
@@ -204,6 +416,15 @@ def audit_outcome(text):
     return verdict, tuple(sorted(commits))
 
 
+def owed_verification(text):
+    """The follow-ups an accepted audit records as `Owed verification:` lines, for the coordinator to add to the
+    task source after closure. [] when the record says None; None when it says nothing either way."""
+    values = field(text, 'Owed verification')
+    if not values:
+        return None
+    return [value for value in values if value.strip('.` ').lower() not in ('none', 'n/a')]
+
+
 def check_protected(state):
     now = fingerprint(protected_paths(state))
     if now != state['protected']:
@@ -213,26 +434,40 @@ def check_protected(state):
                       + '); restore them before running Git in this worktree')
 
 
-def verify_outcome(state):
-    """Check what the finished session left behind. Returns the reply fields or raises Blocked."""
-    # Before any Git command: changed configuration, hooks or repository pointers could make it run code.
-    check_protected(state)
+def verify_outcome(state, failure=None):
+    """Check what the finished session left behind. Returns the reply fields or raises Blocked.
+
+    A session that failed or timed out still gets the Git integrity checks; its own failure stays the
+    reason, followed by anything those checks found."""
     try:
-        return verified_handoff(state)
-    finally:
-        # And after the last one, so a change made while the checks ran is not missed.
+        # Before any Git command: changed configuration, hooks or repository pointers could make it run code.
         check_protected(state)
+        try:
+            check_git_integrity(state, failed=failure is not None)
+            reply = None if failure else verified_handoff(state)
+        finally:
+            # And after the last one, so a change made while the checks ran is not missed.
+            check_protected(state)
+    except Blocked as exc:
+        if failure:
+            raise Blocked(f'{failure}. The integrity check after the session also found: {exc}') from None
+        raise
+    if failure:
+        raise Blocked(failure)
+    return reply
 
 
-def verified_handoff(state):
-    tree, branch = state['tree'], state['branch']
+def pinned_git(state, *args):
+    return git(state['tree'], *args, repo=state)
 
-    def pinned(*args):
-        return git(tree, *args, repo=state)
 
-    if pinned('branch', '--show-current') != branch:
+def check_git_integrity(state, failed=False):
+    """Branches, and for an audit the reviewed candidate, as the session left them."""
+    branch = state['branch']
+    if pinned_git(state, 'branch', '--show-current') != branch:
         raise Blocked('The delegated session changed the task branch')
-    tips = {ref: sha for ref, sha in branch_tips(tree, repo=state).items() if ref != 'refs/heads/' + branch}
+    tips = {ref: sha for ref, sha in branch_tips(state['tree'], repo=state).items()
+            if ref != 'refs/heads/' + branch}
     if tips != state['tips']:
         # Reported, not repaired: the owner decides what to restore.
         moved = []
@@ -244,31 +479,96 @@ def verified_handoff(state):
                              f'{ref} ({before[:12]} -> {after[:12]})')
         raise Blocked('The delegated session moved other branches: ' + ', '.join(moved)
                       + '; nothing was restored')
+    if state['role'] != 'audit':
+        return
+    # An auditor is read-only until its verdict. Nothing is restored: every mismatch is reported as found.
+    after = candidate_tree(state, repo=state, submodules=False)
+    before = {path: (mode, None if mode == '160000' else oid) for path, (mode, oid) in state['candidate'].items()}
+    state['unexpected_files'] = unexpected_files(before, after)
+    source = state['pin']['task_source']
+    changed = differences(before, after, keys=before.keys())
+    state['task_source_changed'] = source in changed
+    others = [path for path in changed if path != source]
+    if others:
+        raise Blocked('The audit changed the implementation it reviewed: ' + ', '.join(others))
+    if state['task_source_changed']:
+        if failed:
+            raise Blocked(f'The pinned task source {source} changed although the session did not complete; '
+                          'it must stay byte-for-byte unchanged and was left as found')
+        if not bookkeeping_allowed(state, source, (after.get(source) or (None,))[0], read(state['tree'] / source)):
+            raise Blocked(f'The audit changed the pinned task source {source} beyond the entry\'s status '
+                          'moving to done or accepted; it was left as found')
+    if failed and (head := pinned_git(state, 'rev-parse', 'HEAD')) != state['head']:
+        raise Blocked(f'The audit moved the feature branch from {state["head"][:12]} to {head[:12]}')
+
+
+def closure_commit(state, head):
+    """The tip an accepted audit may credit: the reviewed state itself, or one closure commit on top of it.
+    Either way the commit's own tree must be exactly the reviewed candidate, paths, modes, contents and
+    submodule pointers alike, apart from the pinned entry's status change."""
+    if head != state['head']:
+        parents = pinned_git(state, 'rev-list', '--parents', '-n', '1', head).split()
+        if parents != [head, state['head']]:
+            raise Blocked(f'The accepted audit left the feature branch at {head[:12]}, which is not a single '
+                          f'closure commit on the reviewed state {state["head"][:12]}')
+    committed = commit_tree(state, head)
+    changed = []
+    for path in differences(state['candidate'], committed):
+        mode, oid = committed.get(path, (None, None))
+        content = (git(state['tree'], 'cat-file', 'blob', oid, repo=state, raw=True)
+                   if mode in ('100644', '100755') else None)
+        if not bookkeeping_allowed(state, path, mode, content):
+            changed.append(path)
+    if changed:
+        raise Blocked(f'The credited commit {head[:12]} differs from the reviewed candidate: ' + ', '.join(changed))
+    if pinned_git(state, 'status', '--porcelain', '--untracked-files=no'):
+        raise Blocked('The accepted and committed worktree still has uncommitted changes to tracked files')
+    return head
+
+
+def verified_handoff(state):
     outcome = read(state['evidence'])
     if not outcome or outcome == state['previous']:
         raise Blocked(f'{state["role"]} did not leave a fresh handoff at {state["evidence"]}')
-    reply = {'handoff': str(state['evidence']), 'head': pinned('rev-parse', 'HEAD')}
+    head = pinned_git(state, 'rev-parse', 'HEAD')
+    reply = {'handoff': str(state['evidence']), 'head': head}
     if state['role'] == 'implement':
         return reply
     verdict, commits = audit_outcome(outcome.decode(errors='replace'))
     if verdict is None:
         raise Blocked('The audit record has no single Verdict of Accepted, Remediation needed or Cannot verify')
     reply['verdict'] = verdict
-    if verdict == 'remediation_needed' and read(state['paths']['dispatch']) == state['dispatch']:
-        raise Blocked('Remediation needed, but the auditor did not write the next round into the dispatch')
-    if verdict == 'accepted' and commits:
-        head = reply['head']
-        resolved = {pinned('rev-parse', '--verify', commit + '^{commit}') for commit in commits}
+
+    def source_unchanged(outcome):
+        # Done or Accepted is written only by a verified closure; any other outcome leaves the entry as it was.
+        if state['task_source_changed']:
+            raise Blocked(f'{outcome} changed the pinned task source {state["pin"]["task_source"]}; without a '
+                          'verified closure it must stay byte-for-byte unchanged, and it was left as found')
+
+    if verdict != 'accepted':
+        source_unchanged(f'A {verdict.replace("_", " ")} audit')
+        if head != state['head']:
+            raise Blocked(f'A {verdict.replace("_", " ")} audit moved the feature branch from '
+                          f'{state["head"][:12]} to {head[:12]}')
+        if verdict == 'remediation_needed' and read(state['paths']['dispatch']) == state['dispatch']:
+            raise Blocked('Remediation needed, but the auditor did not write the next round into the dispatch')
+        return reply
+    # Reported for the coordinator, who records these in the task source; the closure itself may not.
+    reply['owed_verification'] = owed_verification(outcome.decode(errors='replace'))
+    if commits:
+        resolved = {pinned_git(state, 'rev-parse', '--verify', commit + '^{commit}') for commit in commits}
         if len(resolved) > 1:
             raise Blocked('The accepted audit record names conflicting commits (' + ', '.join(commits)
                           + '); reconcile the audit record before crediting it')
         if resolved.pop() != head:
             raise Blocked('The accepted audit names a commit other than the feature branch tip')
-        if pinned('status', '--porcelain'):
-            raise Blocked('The accepted and committed worktree still has uncommitted changes')
-        reply['audited_commit'] = head
-    elif verdict == 'accepted':
+        reply['audited_commit'] = closure_commit(state, head)
+    elif head != state['head']:
+        # The record omits the SHA, but the only new commit is the verified closure of the reviewed candidate.
+        reply['audited_commit'] = closure_commit(state, head)
+    else:
         # Closure was deferred, for example for owner visual approval or an opt-out.
+        source_unchanged('An accepted audit with deferred closure')
         reply['audited_commit'] = None
     return reply
 
@@ -394,20 +694,24 @@ def run_local(args, state):
               'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': round(time.time() - started, 1),
               'log': str(stem.with_suffix('.jsonl')),
               **observed_session(args.provider, stem.with_suffix('.jsonl'), args.role)}
+    failure = None
+    if code is None:
+        failure = f'The {args.provider} session timed out after {args.timeout} seconds'
+    elif code != 0:
+        failure = f'The {args.provider} session exited with status {code}; see {stem}.stderr'
+    elif args.model and record['observed_model'] and record['observed_model'] != args.model:
+        failure = f'Requested {args.model} but the session reported {record["observed_model"]}'
     try:
-        if code is None:
-            raise Blocked(f'The {args.provider} session timed out after {args.timeout} seconds')
-        if code != 0:
-            raise Blocked(f'The {args.provider} session exited with status {code}; see {stem}.stderr')
-        if args.model and record['observed_model'] and record['observed_model'] != args.model:
-            raise Blocked(f'Requested {args.model} but the session reported {record["observed_model"]}')
-        record.update(verify_outcome(state), status='completed')
+        record.update(verify_outcome(state, failure), status='completed')
     except Blocked as exc:
         reason = str(exc)
         if record['denied_actions']:
             reason += ('. The provider denied these actions in its non-interactive session: '
                        + ', '.join(record['denied_actions']))
         record.update(status='blocked', reason=reason)
+    if 'unexpected_files' in state:
+        # Reported on its own, whatever the outcome; ordinary caches are left out and nothing blocks on it.
+        record['unexpected_files'] = state['unexpected_files']
     stem.with_suffix('.json').write_text(json.dumps(record, indent=2) + '\n')
     return record
 
@@ -429,8 +733,8 @@ def run_bridge(args, state, directory):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('role', choices=ROLES)
-    parser.add_argument('--provider', required=True, choices=PROVIDERS)
+    parser.add_argument('role', choices=(*ROLES, 'pin'))
+    parser.add_argument('--provider', choices=PROVIDERS, help='Required for implement and audit')
     parser.add_argument('--worktree', required=True, help='The task worktree recorded in the dispatch')
     parser.add_argument('--slug', required=True, help='The dispatch slug')
     parser.add_argument('--model', help='Model for the provider session; the CLI default when omitted')
@@ -439,8 +743,13 @@ def main(argv=None):
     parser.add_argument('--allow-write', action='append', default=[], metavar='DIR',
                         help='Another directory the project\'s checks must write to (repeatable)')
     args = parser.parse_args(argv)
+    if args.role != 'pin' and not args.provider:
+        parser.error(f'{args.role} needs --provider')
     try:
         state = task_state(args.role, args.worktree, args.slug)
+        if args.role == 'pin':
+            print(json.dumps(dict(state['pin'], status='pinned', pin=str(pin_location(state)))), flush=True)
+            return 0
         bridge = os.environ.get(BRIDGE_ENV)
         result = run_bridge(args, state, bridge) if bridge else run_local(args, state)
     except Blocked as exc:
