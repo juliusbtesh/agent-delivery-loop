@@ -614,7 +614,17 @@ def collect_observations(connector, log, stage, repo, flags, deadline, result, *
 def apply_bridge_observations(bridge, connector, observations, result, repo, deadline):
     from codex_usage import timestamp
 
-    records = bridge.records
+    # Recheck the receipt against the record being scored, including the tip
+    # and evidence digest. Never count an unconfirmed session as independent.
+    receipt_fields = ('launch_id', 'role', 'slug', 'round', 'worktree', 'branch', 'candidate', 'handoff_sha256',
+                      'verdict', 'closure', 'audited_commit')
+    records = []
+    for item in bridge.records:
+        acknowledged = (item.get('acknowledgement') == {key: item.get(key) for key in receipt_fields}
+                        and item.get('candidate') and item.get('slug') and item.get('round')
+                        and (not item.get('audited_commit') or item.get('audit_sha256') == item.get('handoff_sha256')))
+        records.append(dict(item, acknowledged=bool(acknowledged),
+                            verified=bool(item.get('verified') and acknowledged and not item.get('blocker'))))
     root = {'role': 'coordinator', 'provider': connector.provider, 'product': connector.product,
             'observed_model': observations.get('model_id'), 'usage': result['usage']}
     result['usage'] = combined_usage([root, *records])
@@ -635,7 +645,13 @@ def apply_bridge_observations(bridge, connector, observations, result, repo, dea
         if item.get('verified'):
             trace.extend(item['calls'])
     trace.sort(key=lambda call: timestamp(call['at']))
-    approved = records[-1].get('audited_commit') if records else None
+
+    def committed_audit(item):
+        return (item['role'] == 'audit' and item.get('verified')
+                and item.get('verdict') == 'accepted' and item.get('closure') == 'committed'
+                and item.get('audited_commit'))
+
+    approved = committed_audit(records[-1]) if records else None
     integration = git(repo, 'rev-list', '--parents', '-n', '1', 'development', deadline=deadline).split()
     roles_verified = (root['observed_model'] == connector.settings['model']
                       and {item['role'] for item in records} == {'implement', 'audit'}
@@ -646,7 +662,13 @@ def apply_bridge_observations(bridge, connector, observations, result, repo, dea
     result['bridge_integration_verified'] = verified
     result['bridge_handoffs'] = [{key: item.get(key) for key in (
         'role', 'provider', 'product', 'requested_settings', 'observed_model', 'session', 'audited_commit',
-        'verdict', 'blocker', 'stage', 'verified')} for item in records]
+        'verdict', 'closure', 'blocker', 'stage', 'verified', 'acknowledged')} for item in records]
+    for handoff in result['bridge_handoffs']:
+        if not committed_audit(handoff):
+            handoff['audited_commit'] = None
+            deferred = handoff['verified'] and handoff['closure'] in ('pending_visual', 'no_commit')
+            if handoff['verdict'] == 'accepted' and not deferred:
+                handoff.update(verdict=None, verified=False)
     interruptions = [observations.get('interruptions'), *(item.get('interruptions') for item in records)]
     combined = None
     if all(item is not None for item in interruptions):
@@ -662,6 +684,7 @@ def apply_bridge_observations(bridge, connector, observations, result, repo, dea
         approval_requested=observations['approval_requested'] or any(
             (item.get('interruptions') or {}).get('approvals') for item in records),
     )
+    observations.pop('bridge_audit_proof', None)
     if verified:
         observations['bridge_audit_proof'] = {key: records[-1][key]
                                              for key in ('audited_commit', 'audit_sha256', 'slug')}
@@ -907,7 +930,7 @@ def main():
                                             worker_result, delegated=True)
 
             bridge = (DelegationBridge(repo, raw, deadline, workers, git, bounded_stage, collect_worker,
-                                       promotion_branches=flags['branches'],
+                                       promotion_branches=flags['branches'], expected_task=flags['task_slug'],
                                        assignments=dict(zip(('implement', 'audit'), CROSS_PROFILES[args.profile])))
                       if workers else None)
             # The coordinator runs delivery-loop's own launcher; this routes it to the host bridge.

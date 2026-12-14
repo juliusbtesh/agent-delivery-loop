@@ -2,6 +2,7 @@
   "browser": true,
   "branches": [],
   "project_links": true,
+  "task_slug": "booking-lifecycle",
   "cross_provider": true,
   "browser_module": "walkthrough.mjs",
   "scorer": "scorer.py"

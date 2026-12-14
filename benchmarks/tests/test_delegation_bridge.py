@@ -36,17 +36,20 @@ class BridgeTests(unittest.TestCase):
                                          '.agents/skills')
         self.tree = self.root / 'checklist-task'
         runner.git(self.repo, 'worktree', 'add', '-b', 'feature/checklist', str(self.tree), 'development')
-        self.slug = 'checklist'
+        self.slug = runner.scenario_flags(runner.SCENARIOS / 'responsive-checklist')['task_slug']
         self.handoff = self.tree / '.agent-delivery/dispatch'
         self.handoff.mkdir(parents=True)
-        (self.handoff / 'checklist.md').write_text('Prepared dispatch\nFeature branch: feature/checklist\n'
-                                                   f'Base: {runner.git(self.tree, "rev-parse", "HEAD")}\n')
+        (self.handoff / (self.slug + '.md')).write_text(
+            f'# Dispatch: {self.slug} — Round 1\nFeature branch: feature/checklist\nTask source: BACKLOG.md#{self.slug}\n'
+            f'Base: {runner.git(self.tree, "rev-parse", "HEAD")}\n')
         self.hosts = {}
         for role, provider in [('implement', 'openai'), ('audit', 'google')]:
             host = Mock(provider=provider, product='test-host', skill_directory='.agents/skills',
                         settings={'model': role + '-model'})
             host.launch.return_value = [role]
             self.hosts[role] = host
+        self.outcome = 'committed'
+        self.audit_round = 1
         self.mutate = False
         self.record_commit = True
         self.audit_reply = None  # format(commit=..., branch=...) for a provider's final reply
@@ -54,18 +57,34 @@ class BridgeTests(unittest.TestCase):
         self.assignments = {'implement': 'codex', 'audit': 'antigravity'}
         self.bridge = DelegationBridge(self.repo, self.root / 'raw', time.monotonic() + 20,
                                        self.hosts, runner.git, self.run_stage, self.collect,
-                                       assignments=self.assignments)
+                                       assignments=self.assignments, expected_task=self.slug)
 
     def run_stage(self, command, cwd, deadline, log, *, cancel):
         role, = command
         self.assertEqual(cwd, self.root)
         self.assertIs(cancel, self.bridge.stop)
         log.write_text(role)
+        prompt = self.hosts[role].launch.call_args.args[-1]
+        identity = ''.join(line + '\n' for line in prompt.splitlines() if line.startswith(('Handoff ID:', 'Candidate:')))
+        backlog = self.tree / 'BACKLOG.md'
         if role == 'implement':
+            self.assertNotIn('Status:', backlog.read_text())
+            backlog.write_text(backlog.read_text().replace(f'## {self.slug}', f'## {self.slug}\nStatus: in progress'))
             (self.tree / 'app.js').write_text('// candidate\n')
             (self.tree / 'README.md').write_text('Open index.html.')
-            (self.handoff / (self.slug + '.summary.md')).write_text('New implementation summary\n')
+            (self.handoff / (self.slug + '.summary.md')).write_text(
+                f'# Implementation summary: {self.slug} — Round 1\nBase: {runner.git(self.tree, "rev-parse", "HEAD")}\n' + identity)
+        elif self.outcome in ('pending_visual', 'no_commit'):
+            closure = 'pending visual approval' if self.outcome == 'pending_visual' else 'no-commit'
+            self.assertIn('Closure: ' + closure, prompt)
+            (self.handoff / (self.slug + '.audit.md')).write_text(
+                f'# Audit: {self.slug} — Round 1\n' + identity + f'Verdict: Accepted\nClosure: {closure}\n')
         else:
+            if self.outcome == 'late':
+                time.sleep(1.4)
+            if self.outcome != 'open':
+                backlog.write_text(backlog.read_text().replace('Status: in progress', 'Status: done'))
+            runner.git(self.tree, 'add', 'BACKLOG.md')
             if self.mutate:
                 (self.tree / 'app.js').write_text('// substituted candidate\n')
             runner.git(self.tree, 'add', 'app.js', 'README.md')
@@ -76,7 +95,7 @@ class BridgeTests(unittest.TestCase):
                 with log.open('a') as stream:
                     stream.write('\n' + json.dumps({'event': 'result', 'result': {'response': reply}}) + '\n')
             text = f'Verdict: Accepted\nCommit: {commit}\n' if self.record_commit else 'Verdict: Accepted\n'
-            (self.handoff / (self.slug + '.audit.md')).write_text(text)
+            (self.handoff / (self.slug + '.audit.md')).write_text(f'# Audit: {self.slug} — Round {self.audit_round}\n' + identity + text)
         return {'status': 'passed', 'started_at': '2026-12-06T01:00:00+00:00'}
 
     def collect(self, host, log, stage, result):
@@ -123,32 +142,192 @@ class BridgeTests(unittest.TestCase):
         with self.bridge:
             for role in ('implement', 'audit'):
                 reply = subprocess.run([sys.executable, str(launcher), role, '--provider', self.assignments[role],
-                                        '--worktree', str(self.tree), '--slug', 'checklist'],
+                                        '--worktree', str(self.tree), '--slug', self.slug],
                                        text=True, timeout=8, env=environment, capture_output=True)
                 self.assertEqual(json.loads(reply.stdout)['status'], 'completed', reply.stdout)
         self.assertEqual([item['session'] for item in self.bridge.records], ['implement', 'audit'])
         self.assertIn('supporting-skill requirements', self.hosts['implement'].launch.call_args.args[-1])
         self.assertEqual(self.bridge.records[-1]['audited_commit'], runner.git(self.tree, 'rev-parse', 'HEAD'))
 
-    def test_booking_handoff_scoring_and_usage_without_promotion_refs(self):
+    def launch_role(self, role, *extra):
+        cli = runner.ROOT.parent / 'skills/delivery-loop/scripts/delegate.py'
+        process = subprocess.run([sys.executable, str(cli), role, '--provider', self.assignments[role],
+                                  '--worktree', str(self.tree), '--slug', self.slug, *extra],
+                                 env=dict(os.environ, ADL_DELEGATION_BRIDGE=str(self.root / '.benchmark-delegation')),
+                                 text=True, timeout=12, capture_output=True)
+        return process.returncode, json.loads(process.stdout)
+
+    def score_bridge(self):
+        coordinator = Claude('claude-sonnet-5-5')
+        observations = {'model_id': coordinator.settings['model'], 'approval_requested': False}
+        result = {'usage': {'coverage': 'complete', 'totals': {'output': 5}}}
+        runner.apply_bridge_observations(self.bridge, coordinator, observations, result, self.repo,
+                                         time.monotonic() + 5)
+        self.assertEqual(result['bridge_integration_verified'], 'bridge_audit_proof' in observations)
+        return result['bridge_integration_verified'], (result['bridge_handoffs'] or [{}])[-1]
+
+    def test_source_identity_benchmark_requires_expected_closed_entry(self):
+        for slug in ('checklist-reliability', 'booking-lifecycle'):
+            for case in ('absent', 'conflict', 'blank', 'missing', 'wrong-file', 'wrong-slug', 'partial', 'open'):
+                with self.subTest(slug=slug, case=case):
+                    self.setUp()
+                    if slug == 'booking-lifecycle':
+                        self.prepare_booking()
+                    self.slug = 'different-task' if case == 'wrong-slug' else slug
+                    self.outcome = 'committed' if case == 'partial' else 'open'
+                    if case == 'wrong-file':
+                        (self.tree / 'OTHER.md').write_text(f'## {slug}\nStatus: ready\n')
+                        runner.git(self.tree, 'add', 'OTHER.md')
+                        runner.git(self.tree, 'commit', '-m', 'Add a second valid task source')
+                    branch = runner.git(self.tree, 'branch', '--show-current')
+                    base = runner.git(self.tree, 'rev-parse', 'HEAD')
+                    target = f'Task source: BACKLOG.md#{slug}\n'
+                    declaration = {'absent': '', 'conflict': target + 'Task source: BACKLOG.md#other\n',
+                                   'blank': 'Task source:\n', 'missing': 'Task source: BACKLOG.md#other\n',
+                                   'partial': target + '**Task** source: BACKLOG.md#other\n',
+                                   'wrong-file': f'Task source: OTHER.md#{slug}\n',
+                                   'wrong-slug': target, 'open': target}[case]
+                    (self.handoff / (self.slug + '.md')).write_text(
+                        f'# Dispatch: {self.slug} — Round 1\nFeature branch: {branch}\nBase: {base}\n' + declaration)
+                    with self.bridge:
+                        code, reply = self.launch_role('implement')
+                        if case == 'open':
+                            self.assertEqual(code, 0, reply)
+                        else:
+                            self.assertEqual(code, 2, reply)
+                            self.hosts['implement'].launch.assert_not_called()
+                        if code == 0:
+                            code, reply = self.launch_role('audit')
+                    self.assertNotIn('audited_commit', reply)
+                    self.assertEqual(code, 2, reply)
+                    self.assertFalse(any(item.get('audited_commit') for item in self.bridge.records))
+                    self.assertFalse(self.score_bridge()[0])
+
+    def test_launcher_outcome_matrix(self):
+        for case in ('committed', 'late', 'rejected', 'pending_visual', 'no_commit'):
+            with self.subTest(case=case):
+                self.setUp()
+                self.slug = 'checklist-reliability'
+                self.outcome = case
+                self.audit_round = 8 if case == 'rejected' else 1
+                base = runner.git(self.tree, 'rev-parse', 'HEAD')
+                gate = 'Owner visual approval: required\n' if case == 'pending_visual' else ''
+                (self.handoff / (self.slug + '.md')).write_text(
+                    f'# Dispatch: {self.slug} — Round 1\nFeature branch: feature/checklist\nBase: {base}\n'
+                    f'Task source: BACKLOG.md#{self.slug}\n' + gate)
+                with self.bridge:
+                    code, implementation = self.launch_role('implement')
+                    self.assertEqual(code, 0, implementation)
+                    source = (self.tree / 'BACKLOG.md').read_bytes()
+                    self.assertIn(b'Status: in progress', source)
+                    flags = {'late': ['--timeout', '1'], 'no_commit': ['--no-commit']}.get(case, [])
+                    code, result = self.launch_role('audit', *flags)
+                    if case == 'late':
+                        self.assertIn('timed out', result['reason'])
+                        time.sleep(1.3)  # Let the valid late artifact reach the host.
+                head = runner.git(self.tree, 'rev-parse', 'HEAD')
+                if case in ('no_commit', 'pending_visual'):
+                    self.assertEqual((head, (self.tree / 'BACKLOG.md').read_bytes()), (base, source))
+                else:
+                    self.assertNotEqual(head, base)
+                    self.assertIn('Status: done', runner.git(self.tree, 'show', 'HEAD:BACKLOG.md'))
+                    # Even a matching disposable merge must not rescue a blocked audit.
+                    runner.git(self.repo, 'merge', '--no-ff', head, '-m', 'Exercise integration scoring')
+                credited, scored = self.score_bridge()
+                record = self.bridge.records[-1]
+                blocked = case in ('late', 'rejected')
+                self.assertEqual(code, 2 if blocked else 0, result)
+                for item in (result, record, scored):
+                    self.assertEqual(item.get('audited_commit'), head if case == 'committed' else None, item)
+                    self.assertEqual(item.get('verdict'), None if blocked else 'accepted', item)
+                    if not blocked:
+                        self.assertEqual(item['closure'], case)
+                self.assertEqual(record['verified'], not blocked)
+                self.assertEqual(credited, case == 'committed')
+                if case == 'committed':
+                    self.assertTrue(record.get('acknowledgement'))
+                    self.assertEqual((record['slug'], record['round'], record['candidate']),
+                                     (self.slug, 1, implementation['candidate']))
+                    for key in ('candidate', 'round', 'slug', 'audited_commit', 'acknowledgement'):
+                        previous = record[key]
+                        record[key] = None
+                        credited, scored = self.score_bridge()
+                        self.assertFalse(credited, key)
+                        self.assertIsNone(scored.get('audited_commit'))
+                        record[key] = previous
+
+    def test_launcher_rejects_mismatched_provisional_reply(self):
+        publish = self.bridge.reply
+        def mismatch(base, result):
+            if result.get('identity', {}).get('role') == 'audit':
+                result = dict(result, identity=dict(result['identity'], round=9))
+            publish(base, result)
+        self.bridge.reply = mismatch
+        with self.bridge:
+            self.assertEqual(self.launch_role('implement')[0], 0)
+            code, reply = self.launch_role('audit')
+            self.assertEqual(code, 2, reply)
+            self.assertIn('disagree', reply['reason'])
+        self.assertFalse(self.bridge.records[-1]['verified'])
+        self.assertIsNone(self.bridge.records[-1].get('audited_commit'))
+        self.assertFalse(self.score_bridge()[0])
+
+    def test_revision_bridge_drops_rejected_audit(self):
+        self.audit_round = 8
+        launcher = runner.ROOT.parent / 'skills/delivery-loop/scripts/delegate.py'
+        environment = dict(os.environ, ADL_DELEGATION_BRIDGE=str(self.root / '.benchmark-delegation'))
+        with self.bridge:
+            for role, expected in [('implement', 0), ('audit', 2)]:
+                reply = subprocess.run([sys.executable, str(launcher), role, '--provider', self.assignments[role],
+                                        '--worktree', str(self.tree), '--slug', self.slug],
+                                       text=True, timeout=8, env=environment, capture_output=True)
+                self.assertEqual(reply.returncode, expected, reply.stdout)
+        record = self.bridge.records[-1]
+        self.assertFalse(record['verified'], record)
+        self.assertNotEqual(record.get('verdict'), 'accepted')
+        self.assertIsNone(record.get('audited_commit'))
+
+    def test_revision_runner_requires_terminal_committed_acceptance(self):
+        self.request('implement')
+        accepted = self.request('audit')
+        runner.git(self.repo, 'merge', '--no-ff', accepted['audited_commit'], '-m', 'Integrate checklist')
+        coordinator = Claude('claude-sonnet-5-5')
+        observations = {'model_id': coordinator.settings['model'], 'approval_requested': False}
+        for verdict, closure, expected in [('accepted', 'committed', True), ('cannot_verify', 'committed', False),
+                                           ('accepted', 'blocked', False)]:
+            self.bridge.records[-1].update(verdict=verdict, closure=closure)
+            result = {'usage': {'coverage': 'complete', 'totals': {'output': 5}}}
+            runner.apply_bridge_observations(self.bridge, coordinator, observations, result, self.repo,
+                                             time.monotonic() + 5)
+            self.assertEqual(result['bridge_integration_verified'], expected)
+            self.assertEqual('bridge_audit_proof' in observations, expected)
+            self.assertEqual(bool(result['bridge_handoffs'][-1]['audited_commit']), expected)
+
+    def prepare_booking(self):
         self.root = self.root / 'booking-run'
         self.root.mkdir()
         scenario = runner.SCENARIOS / 'appointment-booking'
         flags = runner.scenario_flags(scenario)
         self.assertTrue(flags['cross_provider'])
         self.repo = runner.reset_fixture(self.root/'sample', scenario, '.agents/skills', branches=flags['branches'])
-        self.slug = 'booking-lifecycle'
+        self.slug = flags['task_slug']
         self.tree = self.root / self.slug
         runner.git(self.repo, 'worktree', 'add', '-b', 'feature/booking', str(self.tree), 'development')
         self.handoff = self.tree / '.agent-delivery/dispatch'
         self.handoff.mkdir(parents=True)
-        (self.handoff / (self.slug + '.md')).write_text('Prepared booking dispatch\n')
+        (self.handoff / (self.slug + '.md')).write_text(
+            f'# Dispatch: {self.slug} — Round 1\nFeature branch: feature/booking\nTask source: BACKLOG.md#{self.slug}\n'
+            f'Base: {runner.git(self.tree, "rev-parse", "HEAD")}\n')
         self.record_commit = False
         deadline = time.monotonic() + 20
         raw = self.root / 'raw'
         self.bridge = DelegationBridge(self.repo, raw, deadline, self.hosts, runner.git,
                                        self.run_stage, self.collect, promotion_branches=flags['branches'],
-                                       assignments=self.assignments)
+                                       assignments=self.assignments, expected_task=self.slug)
+        return scenario, flags, deadline, raw
+
+    def test_booking_handoff_scoring_and_usage_without_promotion_refs(self):
+        scenario, flags, deadline, raw = self.prepare_booking()
         seed = runner.git(self.repo, 'rev-parse', 'HEAD')
         self.assertEqual(self.request('implement')['status'], 'completed')
         accepted = self.request('audit')

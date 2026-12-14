@@ -1,6 +1,7 @@
 """delivery-loop's provider launcher, exercised with a stand-in provider CLI (no inference)."""
 import json
 import os
+import shutil
 from pathlib import Path
 import unittest.mock
 import subprocess
@@ -26,6 +27,9 @@ FAKE_CLAUDE = textwrap.dedent('''\
         {{'type': 'tool_use', 'name': 'Skill', 'input': {{'skill': 'delivery-' + role}}}}]}}}})
     tree = dispatch.parents[2]
     git = lambda *a: subprocess.run(['git', '-C', str(tree), *a], check=True, capture_output=True, text=True).stdout.strip()
+    current = re.search(r'Round (\\d+)', dispatch.read_text())[1]
+    base_sha = re.search(r'Base: `([a-f0-9]+)', dispatch.read_text())[1]
+    identity = ''.join(line + '\\n' for line in prompt.splitlines() if line.startswith(('Handoff ID:', 'Candidate:')))
     if mode == 'fail':
         sys.exit(3)
     if mode in ('fail-move', 'hang-move'):
@@ -63,7 +67,12 @@ FAKE_CLAUDE = textwrap.dedent('''\
         if mode in edits:
             backlog = tree / 'BACKLOG.md'
             backlog.write_text(backlog.read_text().replace(*edits[mode], 1))
-        dispatch.with_name(dispatch.stem + '.summary.md').write_text(f'Summary {{time.time_ns()}}\\n')
+        summary = dispatch.with_name(dispatch.stem + '.summary.md')
+        if mode == 'replay':
+            summary.write_text(summary.read_text() + '  \\n')
+        else:
+            number = '9' if mode == 'stale' else current
+            summary.write_text(f'# Implementation summary: task — Round {{number}}\\nBase: {{base_sha}}\\n' + identity)
     else:
         audit = dispatch.with_name(dispatch.stem + '.audit.md')
         if mode.startswith('mark-done'):
@@ -79,13 +88,41 @@ FAKE_CLAUDE = textwrap.dedent('''\
                      'mark-done-deferred': 'deferred'}}[mode]
         if mode == 'cannot-verify':
             audit.write_text('# Audit\\nVerdict: Cannot verify\\n')
-        elif mode == 'remediate' or mode == 'remediate-silent':
+        elif mode in ('remediate', 'remediate-silent', 'restyle'):
             audit.write_text(f'# Audit {{time.time_ns()}}\\nVerdict: Remediation needed\\n')
+            if mode == 'restyle':
+                dispatch.write_text(dispatch.read_text().replace('Round 1', 'Round 2')
+                                    .replace('`BACKLOG.md#task`', '`BACKLOG.md` **`#task`**') + 'Fix controls\\n')
             if mode == 'remediate':
-                dispatch.write_text(dispatch.read_text() + 'Round 2: fix it\\n')
+                dispatch.write_text(dispatch.read_text().replace('Round 1', 'Round 2') + 'Fix it\\n')
+        elif mode in ('no-commit', 'blocked'):
+            audit.write_text(f'# Audit {{time.time_ns()}}\\nVerdict: Accepted\\nClosure: ' + mode + '\\n')
+        elif mode == 'lock':
+            audit.write_text('Verdict: Accepted — closure deferred (Git index lock)\\nCommit: none yet\\n')
         elif mode == 'deferred':
             audit.write_text('# Audit\\nVerdict: Accepted (technical) — awaiting owner visual approval\\n'
                              'Commit: none yet (closure deferred)\\n')
+        elif mode == 'reflow':
+            audit.write_text('Verdict: Remediation needed\\n')
+            dispatch.write_text(dispatch.read_text().replace('Round 1', 'Round 2').replace('the controls', 'the\\ncontrols'))
+        elif mode in ('retarget', 'status-only', 'retarget-fix'):
+            audit.write_text('Verdict: Remediation needed\\n')
+            updated = dispatch.read_text().replace('Round 1', 'Round 2')
+            if mode == 'status-only':
+                updated += 'Status: remediation required\\n'
+            else:
+                updated = updated.replace('#task', '#other')
+                if mode == 'retarget-fix':
+                    updated += 'Fix app.txt and rerun tests\\n'
+            dispatch.write_text(updated)
+        elif mode in ('whitespace', 'skip-round', 'header-only'):
+            audit.write_text('# Audit\\nVerdict: Remediation needed\\n')
+            updated = dispatch.read_text()
+            if mode == 'skip-round':
+                updated = updated.replace('Round 1', 'Round 3') + 'Fix tests\\n'
+            elif mode == 'header-only':
+                updated = updated.replace('Round 1', 'Round 2')
+            dispatch.write_text(updated + '  \\n')
         elif mode == 'cannot-verify-commit':
             git('add', 'app.txt')
             git('commit', '-qm', 'Commit without accepting')
@@ -135,6 +172,19 @@ FAKE_CLAUDE = textwrap.dedent('''\
                     'bookkeeping-owed-none': 'Owed verification: None\\n'}}.get(mode, '')
             audit.write_text('# Audit\\n**Verdict:** Accepted\\n'
                              + ''.join('Commit: `' + sha + '`\\n' for sha in named) + owed)
+        slug = 'wrong' if mode == 'wrong-task' else 'task'
+        if mode == 'wrong-candidate':
+            identity = identity.replace('Candidate: ', 'Candidate: stale')
+        body = audit.read_text()
+        audit.write_text(f'# Audit: {{slug}} — Round {{current}}\\n' + identity + re.sub(r'^# Audit.*?\\n', '', body))
+        if mode == 'fenced':
+            audit.write_text(audit.read_text().replace('**Verdict:** Accepted', '```md\\nVerdict: Accepted\\n```'))
+        if mode in ('not-required', 'empty-audit'):
+            audit.write_text(audit.read_text() + 'Owner visual approval: ' +
+                             ('not required' if mode == 'not-required' else '') + '\\n')
+        if mode in ('pending-commit', 'claimed'):
+            audit.write_text(audit.read_text() + ('Closure: pending visual approval\\n' if mode == 'pending-commit'
+                                                  else 'Owner visual approval: approved\\n'))
     emit({{'type': 'result', 'subtype': 'success', 'is_error': False}})
 ''')
 
@@ -195,6 +245,227 @@ class LauncherTests(unittest.TestCase):
              '--slug', 'task', *extra], env=dict(self.env, FAKE_MODE=mode, FAKE_MARKER=str(self.monitor)),
             capture_output=True, text=True, timeout=30)
         return process.returncode, json.loads(process.stdout)
+
+    def test_identity_stale_summary_and_replay(self):
+        self.assertEqual(self.launch('implement', 'stale')[0], 2)
+        self.assertEqual(self.launch('implement')[0], 0)
+        self.assertEqual(self.launch('implement', 'replay')[0], 2)
+        self.assertEqual(self.launch('audit')[0], 2)
+
+    def test_identity_candidate_changed_after_summary(self):
+        self.launch('implement')
+        (self.tree / 'app.txt').write_text('different')
+        self.assertEqual(self.launch('audit')[0], 2)
+        self.assertFalse(list((self.dispatch.parent / 'task.delegation').glob('*-audit-*')))
+
+    def test_identity_wrong_audit_and_invalid_rounds(self):
+        for mode in ('wrong-task', 'wrong-candidate', 'whitespace', 'skip-round', 'header-only'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.launch('implement')
+                code, reply = self.launch('audit', mode)
+                self.assertEqual(code, 2, reply)
+                self.assertNotIn('audited_commit', reply)
+
+    def test_identity_remediation_preserves_context_and_rejects_prior_summary(self):
+        self.launch('implement')
+        summary = self.dispatch.parent / 'task.summary.md'
+        original = summary.read_bytes()
+        self.assertEqual(self.launch('audit', 'remediate')[0], 0)
+        self.assertEqual(self.launch('audit', 'cannot-verify')[0], 2)
+        self.assertEqual(self.launch('implement')[0], 0)
+        self.assertEqual(self.launch('audit')[0], 0)
+        records = self.dispatch.parent / 'task.delegation'
+        self.assertEqual((records / '01-implement-claude.summary.md').read_bytes(), original)
+        self.assertIn('Remediation needed', (records / '02-audit-claude.audit.md').read_text())
+
+    def test_remediation_pin_versions(self):
+        for version in ('7a59931', '0000424', 'e7f2160', 'current'):
+            with self.subTest(version=version):
+                self.setUp()
+                self.dispatched_with_backlog()
+                self.write_dispatch('Task source: `BACKLOG.md`#task\n')
+                self.assertEqual(self.pin()[0], 0)
+                path = next(self.pin_folder().glob('*.json'))
+                pin = json.loads(path.read_text())
+                # Retain exactly the fields present in each historical pin format.
+                if version != 'current':
+                    del pin['source_kind']
+                if version == 'e7f2160':
+                    pin['source_fields'] = ['BACKLOG.md`#task']
+                if version == '7a59931':
+                    del pin['round'], pin['visual_gate']
+                path.write_text(json.dumps(pin))
+                original = path.read_bytes()
+                self.assertEqual(self.launch('implement')[0], 0)
+                code, result = self.launch('audit', 'remediate')
+                self.assertEqual(code, 0, result)
+                self.assertEqual(self.launch('implement')[0], 0)
+                code, result = self.launch('audit', 'bookkeeping')
+                self.assertEqual(code, 0, result)
+                self.assertEqual(self.git(self.tree, 'show', 'HEAD:BACKLOG.md'),
+                                 self.BACKLOG.replace('ready', 'done', 1).strip())
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_legacy_pin_requires_proven_identity(self):
+        for mode in ('missing', 'retarget'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.dispatched_with_backlog()
+                self.pin()
+                path = next(self.pin_folder().glob('*.json'))
+                pin = json.loads(path.read_text())
+                del pin['source_kind']
+                if mode == 'missing':
+                    pin['entry'] = None
+                else:
+                    self.dispatch.write_text(self.dispatch.read_text().replace('#task', '#other'))
+                path.write_text(json.dumps(pin))
+                code, result = self.launch('implement')
+                self.assertEqual(code, 2, result)
+                self.assertIn('legacy pin', result['reason'])
+                self.assertFalse((self.tree / 'app.txt').exists())
+
+    def test_revision_native_implementation_with_delegated_audits(self):
+        code, pin = self.pin()
+        self.assertEqual(code, 0)
+        for number, mode in [(1, 'remediate'), (2, 'ok')]:
+            (self.tree / 'app.txt').write_text(f'implementation {number}\n')
+            (self.dispatch.parent / 'task.summary.md').write_text(
+                f"# Implementation summary: task — Round {number}\nBase: {pin['base']}\n")
+            code, reply = self.launch('audit', mode)
+            self.assertEqual(code, 0, reply)
+        self.assertEqual(reply['closure'], 'committed')
+
+    def test_revision_native_audit_with_delegated_implementations(self):
+        code, first = self.launch('implement')
+        self.assertEqual(code, 0)
+        (self.dispatch.parent / 'task.audit.md').write_text(
+            '# Audit: task — Round 1\nVerdict: Remediation needed\nFix app.txt and rerun tests.\n')
+        self.dispatch.write_text(self.dispatch.read_text().replace('Round 1', 'Round 2')
+                                 + 'Fix app.txt and rerun tests.\n')
+        (self.dispatch.parent / 'task.summary.md').unlink()
+        code, reply = self.launch('implement')
+        self.assertEqual(code, 0, reply)
+        self.assertIn('Round 2', Path(reply['handoff']).read_text())
+
+    def test_revision_failed_provider_cannot_switch_to_native_evidence(self):
+        self.launch('implement')
+        self.assertEqual(self.launch('audit', 'remediate')[0], 0)
+        self.assertEqual(self.launch('implement', 'fail')[0], 2)
+        base = self.git(self.tree, 'rev-parse', 'HEAD')
+        (self.dispatch.parent / 'task.summary.md').write_text(
+            f'# Implementation summary: task — Round 2\nBase: {base}\n')
+        self.assertEqual(self.launch('audit')[0], 2)
+
+    def test_revision_native_remediation_requires_current_evidence(self):
+        self.launch('implement')
+        audit = self.dispatch.parent / 'task.audit.md'
+        self.dispatch.write_text(self.dispatch.read_text().replace('Round 1', 'Round 2') + 'Fix app.txt\n')
+        for heading, fields in [('task — Round 2', ''), ('other — Round 1', ''),
+                                ('task — Round 1', 'Candidate: stale\n'), ('task — Round 1', 'Handoff ID: old\n')]:
+            audit.write_text(f'# Audit: {heading}\nVerdict: Remediation needed\n{fields}')
+            self.assertEqual(self.launch('implement')[0], 2)
+        audit.write_text('# Audit: task — Round 1\nVerdict: Remediation needed\n')
+        (self.tree / 'app.txt').write_text('changed after implementation')
+        self.assertEqual(self.launch('implement')[0], 2)
+
+    def test_revision_metadata(self):
+        for mode, expected in [('blank', 2), ('empty-audit', 2), ('fenced', 2), ('lock', 2), ('not-required', 0)]:
+            with self.subTest(mode=mode):
+                self.setUp()
+                if mode == 'blank':
+                    self.write_dispatch('Owner visual approval:\n')
+                self.launch('implement')
+                code, result = self.launch('audit', mode)
+                self.assertEqual(code, expected, result)
+                if mode == 'lock':
+                    self.assertEqual((result['verdict'], result['closure']), ('accepted', 'blocked'))
+                if mode == 'not-required':
+                    self.assertEqual(result['closure'], 'committed')
+
+    def test_revision_rejects_retarget_and_metadata_only_remediation(self):
+        for mode in ('retarget', 'retarget-fix', 'status-only'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.implemented_with_backlog()
+                code, reply = self.launch('audit', mode)
+                self.assertEqual(code, 2, reply)
+                self.assertEqual(self.launch('implement')[0], 2)
+
+    def test_revision_reflow_does_not_add_correction_instructions(self):
+        self.write_dispatch('Check the controls and report results.\n')
+        self.assertEqual(self.launch('implement')[0], 0)
+        self.assertEqual(self.launch('audit', 'reflow')[0], 2)
+
+    def test_revision_commit_requires_pinned_entry_closed(self):
+        self.implemented_with_backlog()
+        code, reply = self.launch('audit')
+        self.assertEqual(code, 2, reply)
+        self.assertNotIn('audited_commit', reply)
+        self.assertFalse(list(self.pin_folder().glob('*.closure')))
+
+    def test_walkthrough_scope_for_both_roles(self):
+        for instruction, expected in (
+                ('Walkthrough: skip — internal docs only', 'Skip the live walkthrough'),
+                ('Live walkthrough: focused — inspect settings and cancel', 'Run a focused walkthrough'),
+                ('Walkthrough mode: full journey — play, lose, retry and win', 'Run the full journey'),
+                ('Older dispatch without a mode', 'Use the documented local walkthrough')):
+            with self.subTest(dispatch=instruction):
+                self.setUp()
+                self.write_dispatch(instruction + '\n')
+                for number, role in enumerate(('implement', 'audit'), 1):
+                    code, reply = self.launch(role)
+                    self.assertEqual(code, 0, reply)
+                    prompt = (self.dispatch.parent / f'task.delegation/{number:02}-{role}-claude.prompt.txt').read_text()
+                    self.assertIn(expected, prompt)
+                    if instruction.startswith('Walkthrough: skip'):
+                        self.assertNotIn('Use the documented local walkthrough', prompt)
+
+    def test_pending_commit_is_never_credited(self):
+        self.launch('implement')
+        code, result = self.launch('audit', 'pending-commit')
+        self.assertEqual(code, 2, result)
+        self.assertNotIn('audited_commit', result)
+
+    def test_gate_cannot_be_cleared_by_provider(self):
+        self.write_dispatch('Owner visual approval: required\n')
+        self.launch('implement')
+        self.write_dispatch()
+        code, result = self.launch('audit', 'claimed')
+        self.assertEqual(code, 2, result)
+        self.assertFalse(list(self.pin_folder().glob('*.closure')))
+
+    def test_visual_resume_requires_exact_pending_candidate(self):
+        self.write_dispatch('Owner visual approval: required\n')
+        self.launch('implement')
+        code, pending = self.launch('audit', 'deferred')
+        self.assertEqual((code, pending.get('closure')), (0, 'pending_visual'), pending)
+        approval = ('--approve-visual', pending['candidate'])
+        app = self.tree / 'app.txt'
+        app.write_text('new candidate')
+        self.assertEqual(self.launch('audit', 'ok', None, *approval)[0], 2)
+        app.write_text('implemented\n')
+        self.assertEqual(self.launch('audit', 'ok', None, '--approve-visual', '0' * 64)[0], 2)
+        code, result = self.launch('audit', 'ok', None, *approval)
+        self.assertEqual((code, result['closure']), (0, 'committed'), result)
+        self.assertEqual(result['audited_commit'], self.git(self.tree, 'rev-parse', 'HEAD'))
+
+    def test_no_commit_requires_authority_and_leaves_task_open(self):
+        head = self.implemented_with_backlog()
+        self.assertEqual(self.launch('audit', 'no-commit')[0], 2)
+        self.launch('implement')
+        code, result = self.launch('audit', 'no-commit', None, '--no-commit')
+        self.assertEqual((code, result['closure'], result['audited_commit']), (0, 'no_commit', None))
+        self.assertEqual(self.git(self.tree, 'rev-parse', 'HEAD'), head)
+        self.assertEqual((self.tree / 'BACKLOG.md').read_text(), self.BACKLOG)
+        self.assertFalse(list(self.pin_folder().glob('*.closure')))
+        self.assertEqual(self.launch('audit', 'bookkeeping', None, '--no-commit')[0], 2)
+
+    def test_blocked_closure_keeps_technical_verdict(self):
+        self.launch('implement')
+        code, result = self.launch('audit', 'blocked')
+        self.assertEqual((code, result.get('verdict'), result.get('closure')), (2, 'accepted', 'blocked'))
 
     def test_assigned_roles_complete_and_accepted_audit_names_the_feature_tip(self):
         code, reply = self.launch('implement')
@@ -320,17 +591,148 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual((code, reply['status']), (2, 'blocked'), reply)
         self.assertIn('cannot verify audit moved the feature branch', reply['reason'])
 
-    def test_task_source_is_pinned_before_implementation_and_dispatch_edits_are_ignored(self):
+    def test_source_identity_rejects_dispatch_retarget_or_removal(self):
         self.implemented_with_backlog()
-        code, pinned = self.pin()
-        self.assertEqual((code, pinned['task_source'], pinned['entry']), (0, 'BACKLOG.md', 'task'), pinned)
-        # A later dispatch edit, by any session, does not widen what closure may change.
-        self.dispatch.write_text(self.dispatch.read_text().replace('BACKLOG.md#task', 'app.txt#task'))
-        code, again = self.pin()
-        self.assertEqual((again['task_source'], again['dispatch_sha256']),
-                         ('BACKLOG.md', pinned['dispatch_sha256']))
+        path = next(self.pin_folder().glob('*.json'))
+        original = path.read_bytes()
+        for target in ('app.txt#task', 'BACKLOG.md#other', None, 'BACKLOG.md#task, BACKLOG.md#other'):
+            with self.subTest(target=target):
+                self.write_dispatch(f'Task source: {target}\n' if target else '')
+                self.assertEqual(self.launch('audit', 'bookkeeping')[0], 2)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertFalse(list((self.dispatch.parent / 'task.delegation').glob('*-audit-*')))
+
+    def test_source_identity_invalid_declarations_never_pin(self):
+        self.dispatched_with_backlog()
+        (self.tree / 'linked.md').symlink_to('BACKLOG.md')
+        self.git(self.tree, 'add', 'linked.md')
+        self.git(self.tree, 'commit', '-qm', 'Link')
+        for target in ('', '.', 'BACKLOG.md#', 'BACKLOG.md##task', 'BACKLOG.md#task, BACKLOG.md#other',
+                       'BACKLOG.md#task and BACKLOG.md#other', 'BACKLOG.md#task (BACKLOG.md#other)',
+                       'BACKLOG.md#task\nTask source: BACKLOG.md#task', 'BACKLOG.md\nTask source: BACKLOG.md#other',
+                       '`BACKLOG.md`**#task**, **BACKLOG.md#other**', '`BACKLOG.md`**#task*',
+                       'BACKLOG.md#missing', 'missing.md', 'linked.md', '`BACKLOG.md#task'):
+            with self.subTest(target=target):
+                self.write_dispatch(f'Task source: {target}\n')
+                code, reply = self.pin()
+                self.assertEqual(code, 2, reply)
+                self.assertFalse(list(self.pin_folder().glob('*.json')))
+
+    def test_source_identity_duplicate_heading(self):
+        self.dispatched_with_backlog(self.BACKLOG + '## task\n')
+        self.assertEqual(self.launch('implement')[0], 2)
+        self.assertFalse(list(self.pin_folder().glob('*.json')))
+
+    def test_source_identity_loaded_pin_fields_must_agree(self):
+        self.dispatched_with_backlog()
+        self.pin()
+        path = next(self.pin_folder().glob('*.json'))
+        pin = json.loads(path.read_text())
+        for changes in (dict(task_source=None, entry=None), dict(entry='other'), dict(source_fields=[]),
+                        dict(source_fields=['BACKLOG.md#task', 'BACKLOG.md#other'])):
+            with self.subTest(changes=changes):
+                saved = dict(pin, **changes)
+                if 'source_fields' in changes:
+                    del saved['source_kind']
+                path.write_text(json.dumps(saved))
+                before = path.read_bytes()
+                self.assertEqual(self.launch('implement')[0], 2)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertFalse((self.tree / 'app.txt').exists())
+
+    def test_source_identity_fresh_process_closeout(self):
+        for declaration in ('Task source: BACKLOG.md', '**Task source:**`BACKLOG.md#other`',
+                            '**Task source:**BACKLOG.md#other',
+                            'Task source: `BACKLOG.md`**#other**', '**Task source: BACKLOG.md#other**',
+                            'Task source: **`BACKLOG.md`** `#task`', 'Task source: `BACKLOG.md` **`#task`**',
+                            'Task source: BACKLOG.md#other (task notes)',
+                            '- **Task source:** `BACKLOG.md#other`', 'Task source: `BACKLOG.md`#other',
+                            'Task source: `BACKLOG.md`#`other`', 'Task source: `BACKLOG.md` `#other`',
+                            'Task source: BACKLOG.md `#other`', 'Task source: BACKLOG.md`#other`',
+                            '**Task** source: BACKLOG.md#other', 'Task **source:** **BACKLOG.md#other**',
+                            '- __Task__ source: __`BACKLOG.md#other`__'):
+            with self.subTest(declaration=declaration):
+                self.setUp()
+                self.dispatched_with_backlog()
+                self.write_dispatch(declaration + '\n')
+                entry = 'other' if 'other' in declaration else 'task'
+                code, pin = self.pin()
+                self.assertEqual((code, pin.get('task_source'), pin.get('entry')), (0, 'BACKLOG.md', entry), pin)
+                path = Path(pin['pin'])
+                before = path.read_bytes()
+                code, result = self.launch('implement')
+                self.assertEqual(code, 0, result)
+                code, result = self.launch('audit', 'bookkeeping-other' if entry == 'other' else 'bookkeeping')
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result['audited_commit'], self.git(self.tree, 'rev-parse', 'HEAD'))
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_source_identity_partial_label_conflicts_and_open_entry(self):
+        self.dispatched_with_backlog()
+        for label in ('**Task** source:', 'Task __source__:', '*Task* source:'):
+            self.write_dispatch('Task source: BACKLOG.md#task\n' + label + ' BACKLOG.md#other\n')
+            self.assertEqual(self.pin()[0], 2, label)
+        self.write_dispatch('Task source: BACKLOG.md#task\n**Task source: BACKLOG.md#other**\n')
+        self.assertEqual(self.pin()[0], 2)
+        self.write_dispatch('Task **source**: `BACKLOG.md`**#task**\n')
+        self.assertEqual(self.launch('implement')[0], 0)
+        self.assertEqual(self.launch('audit')[0], 2)
+
+    def test_missing_executable_preserves_receipt_and_retry(self):
+        self.implemented_with_backlog()
+        receipt = next(self.pin_folder().glob('*.round'))
+        original = receipt.read_bytes()
+        git_only = self.root / 'git-only'
+        git_only.mkdir()
+        (git_only / 'git').symlink_to(shutil.which('git'))
+        with unittest.mock.patch.dict(self.env, PATH=str(git_only)):
+            for role in ('audit', 'implement'):
+                with self.subTest(role=role):
+                    code, reply = self.launch(role)
+                    self.assertEqual(code, 2, reply)
+                    self.assertIn('not installed', reply['reason'])
+                    self.assertEqual(receipt.read_bytes(), original)
         code, reply = self.launch('audit', 'bookkeeping')
-        self.assertEqual((code, reply['status']), (0, 'completed'), reply)
+        self.assertEqual(code, 0, reply)
+        self.assertEqual(reply['closure'], 'committed')
+
+    def test_source_identity_legacy_wrapped_fragment_and_annotation(self):
+        self.dispatched_with_backlog()
+        self.write_dispatch('Task source: `BACKLOG.md#other` (task notes)\n')
+        self.pin()
+        path = next(self.pin_folder().glob('*.json'))
+        pin = json.loads(path.read_text())
+        del pin['source_kind']
+        for value in ('BACKLOG.md#other` (task notes)', 'BACKLOG.md`#`other', 'BACKLOG.md` `#other',
+                      'BACKLOG.md`#other`', '**BACKLOG.md#other**'):
+            with self.subTest(saved=value):
+                pin['source_fields'] = [value]
+                path.write_text(json.dumps(pin))
+                original = path.read_bytes()
+                self.write_dispatch('**Task source: BACKLOG.md#other**\n')
+                code, reply = self.pin()
+                self.assertEqual(code, 0, reply)
+                self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.launch('implement')[0], 0)
+        self.assertEqual(self.launch('audit', 'bookkeeping-other')[0], 0)
+
+    def test_source_identity_remediation_formatting(self):
+        for native in (True, False):
+            with self.subTest(native=native):
+                self.setUp()
+                self.implemented_with_backlog()
+                if native:
+                    (self.dispatch.parent / 'task.audit.md').write_text(
+                        '# Audit: task — Round 1\nVerdict: Remediation needed\n')
+                    updated = self.dispatch.read_text().replace('Round 1', 'Round 2') + 'Fix controls\n'
+                    self.dispatch.write_text(updated.replace('`BACKLOG.md#task`', 'BACKLOG.md#other'))
+                    self.assertEqual(self.launch('implement')[0], 2)
+                    self.dispatch.write_text(updated.replace('`BACKLOG.md#task`', '**`BACKLOG.md`** `#task`'))
+                else:
+                    code, result = self.launch('audit', 'restyle')
+                    self.assertEqual(code, 0, result)
+                self.assertEqual(self.launch('implement')[0], 0)
+                self.assertEqual(self.launch('audit', 'bookkeeping')[0], 0)
 
     def test_audit_without_a_pin_is_refused_before_launch(self):
         (self.dispatch.parent / 'task.summary.md').write_text('Summary from a native implementer\n')
@@ -354,7 +756,8 @@ class LauncherTests(unittest.TestCase):
                          (0, 'pinned', 'BACKLOG.md', 'task'), pinned)
         self.assertEqual(pinned['base'], self.git(self.tree, 'rev-parse', 'HEAD'))
         (self.tree / 'app.txt').write_text('implemented natively\n')
-        (self.dispatch.parent / 'task.summary.md').write_text('Summary from a native implementer\n')
+        (self.dispatch.parent / 'task.summary.md').write_text(
+            f"# Implementation summary: task — Round 1\nBase: {pinned['base']}\n")
         code, reply = self.launch('audit', 'bookkeeping')
         self.assertEqual((code, reply['status'], reply['verdict']), (0, 'completed', 'accepted'), reply)
 
@@ -455,16 +858,14 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("marked 'done'", reply['reason'])
 
     def test_pin_refuses_files_that_are_not_tracked_regular_task_files(self):
-        delegate = load_launcher()
         (self.tree / 'local').mkdir()
         (self.tree / 'local/notes.md').write_text('## task\nStatus: ready\n')  # untracked, despite .md
         (self.repo / '.git/info/exclude').write_text('local/\n')
         for source in ('local/notes.md#task', '.gitignore#task', '../outside.md#task', '.agent-delivery/x.md'):
             with self.subTest(source=source):
                 self.write_dispatch(f'Task source: {source}\n')
-                state = delegate.task_state('pin', str(self.tree), 'task')
-                self.assertIsNone(state['pin']['task_source'])
-                delegate.pin_location(state).unlink()
+                self.assertEqual(self.pin()[0], 2)
+                self.assertFalse(list(self.pin_folder().glob('*.json')))
 
     def test_a_session_cannot_rewrite_the_pin(self):
         self.implemented_with_backlog()

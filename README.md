@@ -148,6 +148,8 @@ For an ordered chain, ask: “Use `$delivery-loop` for `<first-slug>`, then `<se
 
 To run a role on another provider, assign it when you start the loop: “Use `$delivery-loop` for `<slug>`; implement with Codex and review with Claude Code.” The loop launches each assigned role as a fresh non-interactive session of that provider's CLI (`claude`, `codex` or Antigravity's `agy`) through [`scripts/delegate.py`](skills/delivery-loop/scripts/delegate.py), waits for it and checks its handoff before continuing. The CLI must be installed and signed in. Roles you do not assign use the host's own agents, as before. See [provider assignments](skills/delivery-loop/SKILL.md#provider-assignments).
 
+Older tasks can resume when the Markdown formatting of `Task source` changes, provided it still points unambiguously to the same pinned file and entry. If launch preflight fails, the launcher keeps the last valid delegation receipt.
+
 If you installed the optional Claude aliases, `/backlog`, `/implement`, and `/audit` work in place of their full `/delivery-*` names. `delivery-discover` only proposes tasks; choose one before adding it to the backlog.
 
 For behavior changes, plan the material success, failure, recovery, and efficiency cases in the dispatch before implementation. State what should happen and how to verify it. A settlement retry, for example, should leave one payout, and a regression check should exercise the same request twice. The implementer exercises the planned paths before handoff. The auditor checks the evidence and returns the substantiated blockers together, with any paths that remain unverified.

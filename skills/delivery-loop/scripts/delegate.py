@@ -51,7 +51,7 @@ CLAUDE_UNSCOPED_TOOLS = ('Bash', 'Glob', 'Grep', 'Read', 'Skill', 'TodoWrite')
 SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
 
 
-class Blocked(Exception):
+class Blocked(ValueError):
     """The role could not be launched or its handoff could not be verified."""
 
 
@@ -266,9 +266,10 @@ def check_task_open(state, who):
     """Only a verified audit closure marks the task done. Whoever implemented must have left the pinned
     entry open, with its single Status field still in place. Nothing is restored."""
     pin = state['pin']
-    source, entry = pin.get('task_source'), pin.get('entry')
-    if not source:
+    target = pinned_source(pin)
+    if target is None:
         return
+    source, entry = target
     data = read(state['tree'] / source)
     statuses = entry_statuses(data, entry) if data is not None else None
     if statuses is None:
@@ -285,15 +286,87 @@ def check_task_open(state, who):
                       'of its own where it was pinned with one; it was left as found')
 
 
+def source_markup(text):
+    """Remove paired emphasis across the declaration, preserving code spans and intraword underscores."""
+    return re.sub(r'`[^`]*`|(?<!\w)(\*{1,2}|_{1,2})(?=\S)(.+?)(?<=\S)(?:(?<=\W)\1|\1(?!\w))',
+                  lambda match: match[2] if match[1] else match[0], text)
+
+
+def task_source(values, slug, *, saved=False):
+    """Resolve one entire declaration. Only an absent field means no task source."""
+    if values == []:
+        return None
+    if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], str):
+        raise Blocked('Expected exactly one Task source declaration')
+    value = source_markup(values[0]) if saved else values[0]
+    token = r'[^\s`*#;,()]+'
+    # Allow a single trailing note, never another target or an arbitrary suffix.
+    pattern = re.compile(
+        rf'(?P<target>`{token}#{token}`|(?:{token}|`{token}`)'
+        rf'(?:#(?:{token}|`{token}`)|\s*`#{token}`)?)'
+        r'(?:\s+\([^()#`;,]+\))?')
+    candidates = [value]
+    if saved and '`' in value:
+        # Older writers stripped outer backticks. All valid readings must
+        # resolve to one target, which read_pin compares to the protected pair.
+        candidates.extend(('`' + value, value + '`', '`' + value + '`'))
+    targets = {''.join(match['target'].replace('`', '').split()) for candidate in candidates
+               if (match := pattern.fullmatch(candidate))}
+    if len(targets) != 1:
+        raise Blocked('Blank, malformed or ambiguous Task source. Use path or path#entry')
+    name, _, entry = targets.pop().partition('#')
+    path = Path(name)
+    if (not path.parts or path.is_absolute() or '..' in path.parts or path.parts[0] in ('.git', '.agent-delivery')):
+        raise Blocked(f'Task source {name!r} must be a relative file inside the worktree')
+    return str(path), entry or slug
+
+
+def dispatch_source(text, slug):
+    values = []
+    for line in metadata_lines(text):
+        label, colon, value = source_markup(line).partition(':')
+        if colon and label.strip().casefold() == 'task source':
+            values.append(value.strip())
+        elif colon and label.strip().replace('*', '').replace('_', '').casefold() == 'task source':
+            raise Blocked('Malformed emphasis in Task source declaration')
+    return task_source(values, slug)
+
+
+def pinned_source(pin):
+    source, entry = pin['task_source'], pin['entry']
+    return None if source is None and entry is None else (source, entry)
+
+
 def read_pin(state):
     path = pin_location(state)
     data = read(path)
     if data is None:
         return None
-    pin = json.loads(data)
+    try:
+        pin = json.loads(data)
+    except ValueError as exc:
+        raise Blocked(f'Invalid task-source pin at {path}') from exc
+    if not isinstance(pin, dict):
+        raise Blocked(f'Invalid task-source pin at {path}')
     if (pin.get('worktree'), pin.get('branch'), pin.get('slug')) != (str(state['tree']), state['branch'],
                                                                       state['slug']):
         raise Blocked(f'The task-source pin at {path} belongs to another task; remove it before delegating')
+    if 'task_source' not in pin or 'entry' not in pin:
+        raise Blocked('Task-source pin lacks a resolved path or entry')
+    target = pinned_source(pin)
+    declared = dispatch_source(state['dispatch'].decode(errors='replace'), state['slug'])
+    if 'source_kind' in pin:
+        expected = 'absent' if target is None else 'resolved'
+        if pin['source_kind'] != expected or 'source_fields' in pin:
+            raise Blocked('Inconsistent task-source pin')
+    elif 'source_fields' not in pin:
+        if target is None or target != declared:
+            raise Blocked('Cannot establish the original task source and entry from the legacy pin and dispatch')
+        pin.setdefault('round', 1)
+    elif task_source(pin['source_fields'], state['slug'], saved=True) != target:
+        raise Blocked('Saved Task source declaration disagrees with the pinned path and entry')
+    if declared != target:
+        raise Blocked('Dispatch Task source differs from the pinned path and entry')
     return pin
 
 
@@ -323,30 +396,90 @@ def check_unimplemented(state):
                       + (', ...' if len(names) > 10 else '') + ')' + refuse)
 
 
+def visual_gate(dispatch):
+    values = field(dispatch.decode(errors='replace'), '(?:Pre-commit |Owner )?visual approval')
+    if not values:
+        return False
+    if len(values) != 1 or values[0].lower() not in ('required', 'pending', 'not required'):
+        raise Blocked('Specify Owner visual approval: required or not required')
+    return values[0].lower() != 'not required'
+
+
+def pending_path(state):
+    return Path(str(pin_location(state)) + '.pending')
+
+
+def handoff_round(data, kind, slug):
+    lines = (data or b'').decode(errors='replace').splitlines()
+    headings = [title for kind, level, title in markdown_lines(lines)
+                if level == 1 and re.match(r'(Dispatch|Implementation summary|Audit):', title, re.I)]
+    match = re.fullmatch(rf'# {kind}: {re.escape(slug)} [—–-] Round ([1-9][0-9]{{0,8}})',
+                         lines[0].strip()) if lines else None
+    if not match or len(headings) != 1:
+        raise Blocked(f'Expected one # {kind}: {slug} — Round <N> heading')
+    return int(match[1])
+
+
+def candidate_id(state, head, snapshot, summary_hash):
+    payload = [str(state['tree']), state['branch'], state['slug'], state['round'], head,
+               snapshot, summary_hash]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def check_summary(state, data):
+    if handoff_round(data, 'Implementation summary', state['slug']) != state['round']:
+        raise Blocked('Implementation summary is for a different round')
+    text = data.decode(errors='replace')
+    bases = field(text, 'Base')
+    if (len(bases) != 1 or not re.fullmatch('[0-9a-f]{7,64}', bases[0])
+            or pinned_git(state, 'rev-parse', '--verify', bases[0] + '^{commit}') != state['pin']['base']):
+        raise Blocked('Implementation summary must identify the pinned Base')
+    for key, expected in [('Branch', state['branch']), ('Worktree', str(state['tree']))]:
+        if field(text, key) not in ([], [expected]):
+            raise Blocked(f'Wrong implementation summary {key}')
+
+
+def prepare_closure(state, approve_visual=None, no_commit=False):
+    # Only the invoking coordinator can supply the owner's decision.
+    summary = state['summary']
+    check_summary(state, summary)
+    candidate = candidate_id(state, state['head'], state['candidate'], hashlib.sha256(summary).hexdigest())
+    receipt = state['receipt']
+    if receipt and not receipt.get('awaiting_summary'):
+        if receipt.get('candidate') != candidate:
+            raise Blocked('Stale implementation summary or changed candidate. Refresh implementation evidence')
+    elif field(summary.decode(errors='replace'), 'Handoff ID'):
+        raise Blocked('No verified implementation receipt for this summary')
+    pending = read(pending_path(state))
+    if approve_visual and (approve_visual != candidate or pending != candidate.encode()):
+        raise Blocked('Visual approval does not match a pending audited candidate')
+    gated = visual_gate(state['dispatch']) or state['pin'].get('visual_gate') or pending is not None
+    state.update(candidate_id=candidate, approved=bool(approve_visual),
+                 pending=bool(gated and not approve_visual), no_commit=no_commit)
+
+
 def new_pin(state):
     """The task source and entry the dispatch authorizes, read before any implementation."""
     tree = state['tree']
     check_unimplemented(state)
     pin = {'worktree': str(tree), 'branch': state['branch'], 'slug': state['slug'], 'base': state['head'],
+           'visual_gate': visual_gate(state['dispatch']),
+           'round': handoff_round(state['dispatch'], 'Dispatch', state['slug']),
            'dispatch_sha256': hashlib.sha256(state['dispatch']).hexdigest(), 'task_source': None, 'entry': None}
-    values = field(state['dispatch'].decode(errors='replace'), 'Task source')
-    if len(values) != 1:
-        return dict(pin, reason='The dispatch records no single Task source; closure may change nothing')
-    match = re.match(r'`?([^\s`#;,()]+?)`?(?:#([^\s`;,()]+))?(?=$|[\s`;,()])', values[0])
-    name = match[1] if match else ''
-    entry = (match[2] if match and match[2] else state['slug'])
-    parts = Path(name).parts
-    inside = bool(name) and not Path(name).is_absolute() and '..' not in parts and parts[0] not in (
-        '.git', '.agent-delivery')
-    staged = git(tree, 'ls-files', '-s', '--', name).split() if inside else []
-    if (not inside or len(staged) < 4 or staged[0] not in ('100644', '100755') or staged[3] != name
-            or (tree / name).is_symlink() or not (tree / name).is_file()):
-        return dict(pin, reason=f'Task source {values[0]!r} is not a tracked regular file in the worktree; '
-                                'closure may change nothing')
-    content = (tree / name).read_bytes()
+    target = dispatch_source(state['dispatch'].decode(errors='replace'), state['slug'])
+    pin['source_kind'] = 'absent' if target is None else 'resolved'
+    if target is None:
+        return pin
+    name, entry = target
+    staged = git(tree, '--literal-pathspecs', 'ls-files', '-s', '--', name).split()
+    path = tree / name
+    if (len(staged) != 4 or staged[0] not in ('100644', '100755') or staged[3] != name
+            or path.resolve() != path or not path.is_file()):
+        raise Blocked(f'Task source {name!r} must be a tracked regular file in the worktree')
+    content = path.read_bytes()
     statuses = entry_statuses(content, entry)
     if statuses is None:
-        return dict(pin, reason=f'{name} has no single heading for entry {entry!r}; closure may change nothing')
+        raise Blocked(f'Task source {name} must have a single heading for entry {entry!r}')
     if any(reads_closed(value) for value in statuses):
         raise Blocked(f'Entry {entry!r} in {name} is already marked done or accepted before implementation; '
                       'reopen it or correct the dispatch. Nothing was pinned or launched')
@@ -461,6 +594,55 @@ def bookkeeping_allowed(state, path, after_mode, after_content):
             and status_change_only(state['task_source_content'], after_content, state['pin']['entry']))
 
 
+def correction_lines(text):
+    """Ignore headings, examples, formatting and dispatch bookkeeping."""
+    for kind, _, line in markdown_lines(text.splitlines()):
+        if kind != 'text' or re.match(r'^(?: {4}|\t| *>)', line):
+            continue
+        value = re.sub(r'^\s*(?:[-*+]\s+)?', '', line).replace('**', '').replace('__', '')
+        if re.match(r'(?:status|round|base|feature branch|parent branch|integration branch|worktree'
+                    r'|worktree setup|pre-existing changes|task source|(?:owner |pre-commit )?visual approval'
+                    r'|(?:live )?walkthrough(?: mode| coverage)?)\s*:', value, re.I):
+            continue
+        if re.search(r'\w', value):
+            yield value
+
+
+def check_remediation(state, previous, updated, number):
+    old, new = previous.decode(errors='replace'), (updated or b'').decode(errors='replace')
+    # Rewrapping, deleting or repeating existing prose supplies no correction.
+    prior = ''.join(''.join(correction_lines(old)).split()).casefold()
+    added = any(len(re.findall(r'\w+', line)) >= 2 and ''.join(line.split()).casefold() not in prior
+                for line in correction_lines(new))
+    if (handoff_round(updated, 'Dispatch', state['slug']) != number + 1
+            or field(new, 'Feature branch') != [state['branch']]
+            or field(new, 'Base') != field(old, 'Base')
+            or dispatch_source(old, state['slug']) != pinned_source(state['pin'])
+            or dispatch_source(new, state['slug']) != pinned_source(state['pin'])
+            or not added):
+        raise Blocked('Remediation must write the next round with the same task and substantive corrections')
+
+
+def check_native_remediation(state, receipt, number):
+    """Only a native audit of the last verified implementation can advance without a delegated audit receipt."""
+    data = read(state['paths']['audit'])
+    text = (data or b'').decode(errors='replace')
+    if (state['role'] != 'implement' or not receipt.get('candidate') or receipt.get('audit_started')
+            or (data and hashlib.sha256(data).hexdigest() == receipt.get('prior_audit'))
+            or number != receipt['round'] + 1 or not receipt.get('dispatch')
+            or handoff_round(data, 'Audit', state['slug']) != receipt['round']
+            or field(text, 'Handoff ID') or field(text, 'Commit') or field(text, 'Closure')
+            or field(text, 'Candidate') not in ([], [receipt['candidate']])
+            or [v.lower().rstrip('.') for v in field(text, 'Verdict')] != ['remediation needed']):
+        raise Blocked('Dispatch does not match the expected round')
+    check_remediation(state, receipt['dispatch'].encode(), state['dispatch'], receipt['round'])
+    prior = dict(state, round=receipt['round'])
+    summary = read(state['paths']['summary'])
+    if ((summary is not None and hashlib.sha256(summary).hexdigest() != receipt['summary_hash'])
+            or candidate_id(prior, state['head'], candidate_tree(state), receipt['summary_hash']) != receipt['candidate']):
+        raise Blocked('Native remediation does not match the previous implementation')
+
+
 def task_state(role, worktree, slug):
     """Check that the role is being sent to a task worktree with a current dispatch."""
     if role not in (*ROLES, 'pin'):
@@ -512,6 +694,14 @@ def task_state(role, worktree, slug):
     if role == 'audit':
         # Refused before launch, so no auditor reviews, and no closure commits, a task already marked done.
         check_task_open(state, 'The implementation')
+    if role != 'pin':
+        number = handoff_round(state['dispatch'], 'Dispatch', slug)
+        receipt_path = Path(str(pin_location(state)) + '.round')
+        receipt = json.loads(read(receipt_path) or b'{}')
+        if number != receipt.get('round', state['pin'].get('round', number)):
+            check_native_remediation(state, receipt, number)
+        state.update(round=number, receipt=receipt, receipt_path=receipt_path,
+                     launch_id=uuid4().hex, summary=read(paths['summary']))
     state['protected'] = fingerprint(protected_paths(state))
     if role == 'audit':
         # Exactly what the auditor is about to review, so a credited commit can be tied back to it.
@@ -521,8 +711,22 @@ def task_state(role, worktree, slug):
     return state
 
 
-def role_prompt(role, skill_instruction, dispatch, tree, branch):
+def walkthrough_instruction(dispatch):
+    modes = field(dispatch.decode(errors='replace'), '(?:Live )?Walkthrough(?: mode| coverage)?')
+    if len(modes) == 1:
+        mode = re.split(r'\s*[:;,—–(]|\s+-\s+', modes[0].lower(), maxsplit=1)[0].strip(' .')
+        if mode == 'skip':
+            return 'Skip the live walkthrough and record the dispatch reason. Keep other required checks.'
+        if mode == 'focused':
+            return 'Run a focused walkthrough of the affected controls, transitions and recovery in the dispatch.'
+        if mode in ('full', 'full journey'):
+            return 'Run the full journey end to end, including the dispatch’s recovery and replay paths.'
+    return 'Use the documented local walkthrough.'
+
+
+def role_prompt(role, skill_instruction, dispatch, tree, branch, state=None):
     """The handoff instruction a delegated session receives, wherever it is launched."""
+    walkthrough = walkthrough_instruction(state['dispatch'] if state else read(dispatch) or b'')
     prompt = (
         f'This is a single ADL {role} handoff, not the whole delivery loop. '
         f'{skill_instruction} for the assignment in {dispatch}. '
@@ -530,14 +734,29 @@ def role_prompt(role, skill_instruction, dispatch, tree, branch):
         'Read the task source, the product brief and repository rules named by the dispatch. '
         'For a backlog task, read the corresponding BACKLOG.md entry as well as the dispatch. '
         'Follow any explicit supporting-skill requirements for the assigned deliverables and record what you used. '
-        'Use the documented local walkthrough. Use stdout or the task scratch directory for temporary evidence. '
+        f'{walkthrough} Use stdout or the task scratch directory for temporary evidence. '
         'Do not start another agent, reinvoke the delegation launcher, integrate, or promote. '
         'Complete the normal ADL handoff in its recorded location and report your outcome.'
     )
     if role == 'audit':
-        prompt += (' If you accept the work, complete the audit skill closure, including recording the task '
-                   'status and the resulting feature commit in the audit handoff.')
+        if state and state['pending']:
+            prompt += ' Await owner visual approval. Leave HEAD and task source unchanged. Write Closure: pending visual approval.'
+        elif state and state['no_commit']:
+            prompt += ' Authorized opt-out. Leave HEAD and task source unchanged. Write Closure: no-commit.'
+        else:
+            if state and state['approved']:
+                prompt += ' The owner approved this exact candidate visually.'
+            prompt += ' On acceptance follow the audit closure rules. Record Closure: committed and the SHA only after closure.'
+    if state:
+        prompt += identity_prompt(state['launch_id'], state.get('candidate_id'))
     return prompt
+
+
+def identity_prompt(launch_id, candidate):
+    if not re.fullmatch('[a-f0-9]{32}', launch_id) or (candidate and not re.fullmatch('[a-f0-9]{64}', candidate)):
+        raise ValueError('Invalid launch identity')
+    return (' Use the exact skill heading with slug and round. Copy these lines once below it:\n'
+            f'Handoff ID: {launch_id}\n' + (f'Candidate: {candidate}\n' if candidate else ''))
 
 
 def skill_instruction(provider, role):
@@ -547,12 +766,19 @@ def skill_instruction(provider, role):
     return f'Load and follow the {skill} skill'
 
 
+def metadata_lines(text):
+    lines = text.splitlines()
+    for line, (kind, _, _) in zip(lines, markdown_lines(lines)):
+        if kind != 'hidden' and not re.match(r'^(?: {4}|\t)', line):
+            yield re.sub(r'^\s*(?:[-*+]\s+)?', '', line)
+
+
 def field(text, name):
     """The value of a `Name:` line as delivery-audit writes it, ignoring Markdown emphasis."""
     values = []
-    for line in text.splitlines():
-        line = re.sub(r'^\s*(?:[-*+]\s+)?', '', line).replace('**', '').replace('__', '')
-        match = re.match(rf'{name}\s*:\s*(.+)$', line, re.I)
+    for line in metadata_lines(text):
+        line = line.replace('**', '').replace('__', '')
+        match = re.match(rf'{name}\s*:\s*(.*)$', line, re.I)
         if match:
             values.append(match[1].strip().strip('`*_ ').strip())
     return values
@@ -676,6 +902,14 @@ def closure_commit(state, head):
             changed.append(path)
     if changed:
         raise Blocked(f'The credited commit {head[:12]} differs from the reviewed candidate: ' + ', '.join(changed))
+    target = pinned_source(state['pin'])
+    if target is not None:
+        source, entry = target
+        blob = git(state['tree'], 'cat-file', 'blob', f'{head}:{source}', repo=state, raw=True)
+        statuses = entry_statuses(blob, entry)
+        if (not statuses or len(statuses) != 1 or statuses[0].strip('`*_ ').lower() not in CLOSED_STATUSES
+                or read(state['tree'] / source) != blob):
+            raise Blocked(f'The pinned entry in {source} must be done or accepted in the commit and worktree')
     if pinned_git(state, 'status', '--porcelain', '--untracked-files=no'):
         raise Blocked('The accepted and committed worktree still has uncommitted changes to tracked files')
     return head
@@ -687,12 +921,30 @@ def verified_handoff(state):
         raise Blocked(f'{state["role"]} did not leave a fresh handoff at {state["evidence"]}')
     head = pinned_git(state, 'rev-parse', 'HEAD')
     reply = {'handoff': str(state['evidence']), 'head': head}
+    text = outcome.decode(errors='replace')
+    if field(text, 'Handoff ID') != [state['launch_id']]:
+        raise Blocked('Missing or replayed handoff ID')
+    dispatch = read(state['paths']['dispatch'])
+    state['outcome'] = outcome
     if state['role'] == 'implement':
+        if dispatch != state['dispatch']:
+            raise Blocked('Implementation changed the dispatch')
+        check_summary(state, outcome)
+        reply['candidate'] = candidate_id(state, head, candidate_tree(state, repo=state),
+                                          hashlib.sha256(outcome).hexdigest())
         return reply
-    verdict, commits = audit_outcome(outcome.decode(errors='replace'))
-    if verdict is None:
+    if (handoff_round(outcome, 'Audit', state['slug']) != state['round']
+            or field(text, 'Candidate') != [state['candidate_id']]):
+        raise Blocked('Audit does not identify this round and candidate')
+    verdict, commits = audit_outcome(text)
+    if verdict != 'remediation_needed' and dispatch != state['dispatch']:
+        raise Blocked('Only remediation may update the dispatch')
+    summary = read(state['paths']['summary'])
+    if summary != state['summary'] and not (verdict == 'remediation_needed' and summary is None):
+        raise Blocked('Audit changed its implementation summary')
+    if verdict is None or len(field(text, 'Verdict')) != 1:
         raise Blocked('The audit record has no single Verdict of Accepted, Remediation needed or Cannot verify')
-    reply['verdict'] = verdict
+    reply['verdict'] = state['verdict'] = verdict
 
     def source_unchanged(outcome):
         # Done or Accepted is written only by a verified closure; any other outcome leaves the entry as it was.
@@ -705,11 +957,43 @@ def verified_handoff(state):
         if head != state['head']:
             raise Blocked(f'A {verdict.replace("_", " ")} audit moved the feature branch from '
                           f'{state["head"][:12]} to {head[:12]}')
-        if verdict == 'remediation_needed' and read(state['paths']['dispatch']) == state['dispatch']:
-            raise Blocked('Remediation needed, but the auditor did not write the next round into the dispatch')
+        if verdict == 'remediation_needed':
+            check_remediation(state, state['dispatch'], dispatch, state['round'])
         return reply
     # Reported for the coordinator, who records these in the task source; the closure itself may not.
-    reply['owed_verification'] = owed_verification(outcome.decode(errors='replace'))
+    reply['owed_verification'] = owed_verification(text)
+    closures = [value.lower() for value in field(text, 'Closure')]
+    verdicts = field(text, 'Verdict')
+    named = field(text, 'Commit')
+    if (len(closures) > 1 or
+            any(not re.fullmatch(r'[a-f0-9]{7,64}|none(?: yet)?(?: \([^)]*\))?', v, re.I) for v in named)
+            or (commits and any(v.lower().startswith('none') for v in named))):
+        raise Blocked('Ambiguous accepted audit verdict or commit')
+    closure = closures[0] if closures else None
+    visual = field(text, '(?:Pre-commit |Owner )?visual approval')
+    if len(visual) > 1 or (visual and visual[0].lower() not in ('required', 'pending', 'not required', 'approved')):
+        raise Blocked('Ambiguous owner visual approval')
+    approval = visual[0].lower() if visual else None
+    if approval == 'approved' and not state['approved']:
+        raise Blocked('A provider cannot grant visual approval')
+    waiting = approval in ('pending', 'required') or bool(re.search(
+        r'\b(?:awaiting|pending) (?:owner )?visual approval\b', ' '.join(verdicts + named), re.I))
+    if (waiting or closure == 'pending visual approval') and approval in ('not required', 'approved'):
+        raise Blocked('Conflicting visual approval metadata')
+    if closure == 'pending visual approval' or waiting or state['pending'] or state['no_commit']:
+        source_unchanged('An accepted audit with deferred closure')
+        if head != state['head'] or commits:
+            raise Blocked('Deferred closure cannot move HEAD or credit a commit')
+        if closure == 'pending visual approval' or waiting:
+            if closure not in (None, 'pending visual approval'):
+                raise Blocked('Conflicting closure instructions')
+            return dict(reply, closure='pending_visual', audited_commit=None)
+        if state['no_commit'] and not state['pending'] and closure == 'no-commit':
+            return dict(reply, closure='no_commit', audited_commit=None)
+        raise Blocked('Missing required pending visual or authorized no-commit closure')
+    if (closure not in (None, 'committed') or not re.fullmatch('accepted[.]?', verdicts[0], re.I)
+            or (named and not commits)):
+        raise Blocked('Accepted but closure blocked or unauthorized')
     if commits:
         resolved = {pinned_git(state, 'rev-parse', '--verify', commit + '^{commit}') for commit in commits}
         if len(resolved) > 1:
@@ -722,9 +1006,9 @@ def verified_handoff(state):
         # The record omits the SHA, but the only new commit is the verified closure of the reviewed candidate.
         reply['audited_commit'] = closure_commit(state, head)
     else:
-        # Closure was deferred, for example for owner visual approval or an opt-out.
         source_unchanged('An accepted audit with deferred closure')
-        reply['audited_commit'] = None
+        raise Blocked('Accepted but no verified closure')
+    reply['closure'] = 'committed'
     return reply
 
 
@@ -817,11 +1101,44 @@ def end_process_group(pid):
         pass
 
 
+def save_verified(state, record):
+    # Only after both protected-file checks. A new round needs its own summary.
+    if state['role'] == 'implement':
+        receipt = {'round': state['round'], 'candidate': record['candidate'],
+                   'dispatch': state['dispatch'].decode(errors='replace'),
+                   'summary_hash': hashlib.sha256(state['outcome']).hexdigest(),
+                   'prior_audit': hashlib.sha256(read(state['paths']['audit']) or b'').hexdigest()}
+    elif record['verdict'] == 'remediation_needed':
+        receipt = {'round': state['round'] + 1, 'awaiting_summary': True}
+    else:
+        record['candidate'] = state['candidate_id']
+        if record.get('closure') == 'pending_visual':
+            pending_path(state).write_bytes(state['candidate_id'].encode())
+        elif state['approved'] and record.get('closure') in ('committed', 'no_commit'):
+            pending_path(state).unlink()
+        if record.get('audited_commit'):
+            record_closure(state, record['audited_commit'])
+        return
+    state['receipt_path'].write_text(json.dumps(receipt))
+
+
+def mark_attempt(state):
+    """Invalidate prior evidence only once the session is ready to start."""
+    if state['role'] == 'implement':
+        receipt = {'round': state['round']}
+    elif state['receipt'].get('candidate'):
+        receipt = dict(state['receipt'], audit_started=True)
+    else:
+        return
+    state['receipt_path'].write_text(json.dumps(receipt))
+    state['protected'] = fingerprint(protected_paths(state))
+
+
 def run_local(args, state):
     prompt = role_prompt(args.role, skill_instruction(args.provider, args.role),
-                         state['paths']['dispatch'], state['tree'], state['branch'])
+                         state['paths']['dispatch'], state['tree'], state['branch'], state)
     command = launch_command(args.provider, prompt, state, args.model, args.effort, args.allow_write)
-    if not shutil.which(command[0]) and not Path(command[0]).is_file():
+    if not shutil.which(command[0]):
         raise Blocked(f'The {args.provider} CLI ({command[0]}) is not installed or not on PATH')
     records = state['paths']['records']
     records.mkdir(parents=True, exist_ok=True)
@@ -833,6 +1150,7 @@ def run_local(args, state):
         path.mkdir(parents=True, exist_ok=True)
     started = time.time()
     with stem.with_suffix('.jsonl').open('wb') as out, stem.with_suffix('.stderr').open('wb') as err:
+        mark_attempt(state)
         process = subprocess.Popen(command, cwd=state['tree'], stdin=subprocess.DEVNULL, stdout=out,
                                    stderr=err, start_new_session=True)
         try:
@@ -858,11 +1176,15 @@ def run_local(args, state):
         failure = f'Requested {args.model} but the session reported {record["observed_model"]}'
     try:
         record.update(verify_outcome(state, failure), status='completed')
-        if record.get('audited_commit'):
-            # Kept where sessions cannot write, so a later launch can tell this closure's Done from an
-            # implementer's.
-            record_closure(state, record['audited_commit'])
+        suffix = '.summary.md' if args.role == 'implement' else '.audit.md'
+        stem.with_suffix(suffix).write_bytes(state['outcome'])
+        stem.with_suffix('.dispatch.md').write_bytes(state['dispatch'])
+        if args.role == 'audit':
+            stem.with_suffix('.summary.md').write_bytes(state['summary'])
+        save_verified(state, record)
     except Blocked as exc:
+        if state.get('verdict') == 'accepted':
+            record.update(verdict='accepted', closure='blocked')
         reason = str(exc)
         if record['denied_actions']:
             reason += ('. The provider denied these actions in its non-interactive session: '
@@ -875,19 +1197,45 @@ def run_local(args, state):
     return record
 
 
+def bridge_acknowledgement(state, verified):
+    """Both sides independently identify the exact launch, evidence and outcome."""
+    return {'launch_id': state['launch_id'], 'role': state['role'], 'slug': state['slug'],
+            'round': state['round'], 'worktree': str(state['tree']), 'branch': state['branch'],
+            'candidate': state.get('candidate_id') or verified['candidate'],
+            'handoff_sha256': hashlib.sha256(state['outcome']).hexdigest(),
+            'verdict': verified.get('verdict'), 'closure': verified.get('closure'),
+            'audited_commit': verified.get('audited_commit')}
+
+
 def run_bridge(args, state, directory):
     directory = Path(directory)
     token = uuid4().hex
-    pending, request, reply = (directory / (token + suffix) for suffix in ('.pending', '.json', '.reply'))
-    pending.write_text(json.dumps({'role': args.role, 'provider': args.provider, 'model': args.model,
-                                   'effort': args.effort, 'worktree': str(state['tree']), 'slug': args.slug}))
-    pending.replace(request)
+    pending, request, reply, ack = (directory / (token + suffix)
+                                    for suffix in ('.pending', '.json', '.reply', '.ack'))
     deadline = time.monotonic() + args.timeout
-    while not reply.is_file():
-        if time.monotonic() >= deadline:
-            return {'status': 'blocked', 'reason': 'Delegation reply timed out'}
-        time.sleep(.1)
-    return json.loads(reply.read_text())
+    pending.write_text(json.dumps({'role': args.role, 'provider': args.provider, 'model': args.model,
+                                   'effort': args.effort, 'worktree': str(state['tree']), 'slug': args.slug,
+                                   'launch_id': state['launch_id'], 'candidate': state.get('candidate_id'),
+                                   'no_commit': args.no_commit}))
+    mark_attempt(state)
+    pending.replace(request)
+    while time.monotonic() < deadline:
+        if reply.is_file():
+            result = json.loads(reply.read_text())
+            if result.get('status') != 'provisional':
+                raise Blocked(result.get('reason') or 'Bridge rejected the handoff')
+            verified = verify_outcome(state)
+            identity = bridge_acknowledgement(state, verified)
+            if result.get('identity') != identity:
+                raise Blocked('Launcher and bridge disagree on the verified handoff')
+            if time.monotonic() >= deadline:
+                break
+            save_verified(state, verified)
+            pending.write_text(json.dumps(identity))
+            pending.replace(ack)
+            return dict(verified, status='completed', role=args.role, provider=args.provider)
+        time.sleep(.05)
+    raise Blocked('Delegation reply timed out')
 
 
 def main(argv=None):
@@ -901,16 +1249,24 @@ def main(argv=None):
     parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT, help='Seconds to wait for the session')
     parser.add_argument('--allow-write', action='append', default=[], metavar='DIR',
                         help='Another directory the project\'s checks must write to (repeatable)')
+    parser.add_argument('--approve-visual', metavar='CANDIDATE', help='Owner approved this pending candidate')
+    parser.add_argument('--no-commit', action='store_true', help='Owner or project explicitly opted out of commit')
     args = parser.parse_args(argv)
     if args.role != 'pin' and not args.provider:
         parser.error(f'{args.role} needs --provider')
     try:
         check_platform()
+        if args.role != 'audit' and (args.approve_visual or args.no_commit):
+            raise Blocked('Closure decisions apply only to audit')
         state = task_state(args.role, args.worktree, args.slug)
         if args.role == 'pin':
             print(json.dumps(dict(state['pin'], status='pinned', pin=str(pin_location(state)))), flush=True)
             return 0
         bridge = os.environ.get(BRIDGE_ENV)
+        if args.role == 'audit':
+            prepare_closure(state, args.approve_visual, args.no_commit)
+            if bridge and args.approve_visual:
+                raise Blocked('Benchmark bridge cannot grant visual approval')
         result = run_bridge(args, state, bridge) if bridge else run_local(args, state)
     except Blocked as exc:
         result = {'status': 'blocked', 'role': args.role, 'provider': args.provider, 'reason': str(exc)}

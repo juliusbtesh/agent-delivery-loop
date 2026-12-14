@@ -113,7 +113,7 @@ class DelegationBridge:
     """Host-side dispatcher. Requests choose only a known ADL role and local dispatch."""
 
     def __init__(self, repo, raw, deadline, connectors, read_git, run_stage, collect,
-                 *, promotion_branches=('staging', 'production'), assignments=None):
+                 *, promotion_branches=('staging', 'production'), assignments=None, expected_task=None):
         self.repo = repo
         self.root = repo.parent
         self.raw = raw
@@ -129,6 +129,7 @@ class DelegationBridge:
         self.thread = Thread(target=self.serve)
         self.seen = set()
         self.records = []
+        self.expected_task = expected_task
         self.task = None
         self.next_role = 'implement'
 
@@ -144,6 +145,30 @@ class DelegationBridge:
         self.thread.join()
         os.close(self.fd)
 
+    def reply(self, base, result):
+        pending, reply = base + '.response', base + '.reply'
+        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                               mode=0o600, dir_fd=self.fd), 'w') as stream:
+            json.dump(result, stream)
+        os.replace(pending, reply, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+
+    def confirm(self, base, identity):
+        # A valid artifact is provisional until the caller has verified it and
+        # saved its receipt. Check once even on shutdown to drain a timely ack.
+        self.reply(base, {'status': 'provisional', 'identity': identity})
+        while True:
+            stopping = self.stop.is_set() or time.monotonic() >= self.deadline
+            try:
+                with os.fdopen(os.open(base + '.ack', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                       dir_fd=self.fd)) as stream:
+                    if json.loads(stream.read(4096)) != identity:
+                        raise ValueError('Mismatched launcher acknowledgement')
+                    return
+            except FileNotFoundError:
+                if stopping:
+                    raise ValueError('Missing launcher acknowledgement') from None
+                self.stop.wait(.05)
+
     def serve(self):
         while not self.stop.is_set() and time.monotonic() < self.deadline:
             for name in sorted(os.listdir(self.fd)):
@@ -152,23 +177,20 @@ class DelegationBridge:
                 if not re.fullmatch(r'[0-9a-f]{32}\.json', name) or name in self.seen:
                     continue
                 self.seen.add(name)
+                base = name.removesuffix('.json')
                 try:
                     with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                                           dir_fd=self.fd)) as stream:
                         request = json.loads(stream.read(2048))
-                    result = self.dispatch(request)
+                    if not re.fullmatch('[0-9a-f]{32}', request['launch_id']):
+                        raise ValueError('Invalid launcher identity')
+                    self.dispatch(request, base)
                 except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
-                    result = {'status': 'blocked', 'reason': str(exc)}
-                base = name.removesuffix('.json')
-                pending, reply = base + '.response', base + '.reply'
-                try:
-                    with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                          mode=0o600, dir_fd=self.fd), 'w') as stream:
-                        json.dump(result, stream)
-                    os.replace(pending, reply, src_dir_fd=self.fd, dst_dir_fd=self.fd)
-                except OSError:
-                    continue
-            self.stop.wait(.1)
+                    try:
+                        self.reply(base, {'status': 'blocked', 'reason': str(exc)})
+                    except OSError:
+                        continue
+            self.stop.wait(.05)
 
     def resolve(self, request):
         role, worktree, slug = (request[key] for key in ('role', 'worktree', 'slug'))
@@ -199,7 +221,7 @@ class DelegationBridge:
             raise ValueError('A current scoped dispatch is required')
         return role, task, handoff
 
-    def dispatch(self, request):
+    def dispatch(self, request, base=None):
         role, self.task, handoff = self.resolve(request)
         tree, branch, slug = self.task
         self.next_role = None  # Transport failures and unverifiable outcomes are terminal.
@@ -223,7 +245,21 @@ class DelegationBridge:
         skill_instruction = f'Use the pinned {skill} skill from {skill_file}'
         if connector.product == 'claude-code':
             skill_instruction = launcher.skill_instruction('claude', role)
-        prompt = launcher.role_prompt(role, skill_instruction, handoff, tree, branch)
+        # Verify on the host before giving the benchmark any credit. The calling
+        # launcher may reject a reply after the host has written its records.
+        state = launcher.task_state(role, tree, slug)
+        expected = self.expected_task or slug
+        if slug != expected or launcher.pinned_source(state['pin']) != ('BACKLOG.md', expected):
+            raise ValueError(f'Benchmark requires the pinned task BACKLOG.md#{expected}')
+        if role == 'audit':
+            launcher.prepare_closure(state, no_commit=request.get('no_commit') is True)
+        if 'launch_id' in request:
+            if base is None:
+                raise ValueError('Launcher requests require an acknowledgement channel')
+            if request.get('candidate') != state.get('candidate_id'):
+                raise ValueError('Launcher and bridge disagree on the candidate')
+            state['launch_id'] = request['launch_id']
+        prompt = launcher.role_prompt(role, skill_instruction, handoff, tree, branch, state)
         folder = self.raw / 'delegation' / f'{len(self.records) + 1:02d}-{role}'
         folder.mkdir(parents=True)
         (folder / 'agent-input.txt').write_text(prompt)
@@ -262,6 +298,7 @@ class DelegationBridge:
                     or any(row.get('parent_thread_id') for row in (record['usage'] or {}).get('sessions', []))):
                 raise ValueError(observed.get('launcher_blocker') or
                                  f'{role} completion, model or required skill could not be verified')
+            launcher.check_protected(state)
             if tips != [self.git(self.repo, 'rev-parse', 'refs/heads/' + ref) for ref in refs]:
                 raise ValueError('A delegated session moved an integration or promotion branch')
             if self.git(tree, 'branch', '--show-current') != branch:
@@ -270,17 +307,15 @@ class DelegationBridge:
             if not outcome or outcome == previous:
                 raise ValueError(f'{role} did not leave a fresh handoff')
             (folder / evidence_path.name).write_bytes(outcome)
-            if role == 'implement':
-                self.next_role = 'audit'
-            else:
+            commit = None
+            if role == 'audit':
                 text = outcome.decode(errors='replace')
                 verdict = audit_verdict(text)
-                record['verdict'] = verdict
-                if verdict == 'accepted':
+                head = self.git(tree, 'rev-parse', 'HEAD')
+                if verdict == 'accepted' and (head != audit_base or audit_candidate(text)):
                     def resolve_commit(sha):
                         return self.git(tree, 'rev-parse', '--verify', sha + '^{commit}')
 
-                    head = self.git(tree, 'rev-parse', 'HEAD')
                     if self.git(tree, 'status', '--porcelain'):
                         raise ValueError('Accepted feature worktree still contains uncommitted changes')
                     after = product_snapshot(tree, self.git)
@@ -294,11 +329,24 @@ class DelegationBridge:
                                                    closure_commit=closure)
                     if commit != head:
                         raise ValueError('Accepted audit did not identify the current feature commit')
-                    record.update(audited_commit=head, audit_sha256=hashlib.sha256(outcome).hexdigest(), slug=slug)
-                elif verdict == 'remediation_needed' and len(self.records) == 2:
-                    self.next_role = 'implement'
-                elif verdict not in ('cannot_verify', 'remediation_needed', 'rejected'):
-                    raise ValueError('The audit handoff has no recognized verdict')
+            verified = launcher.verify_outcome(state)
+            if state['outcome'] != outcome:
+                raise ValueError('Handoff changed during verification')
+            if role == 'audit' and (verified['verdict'] != verdict or verified.get('audited_commit') != commit):
+                raise ValueError('Audit verdict or closure disagrees with the launcher')
+            identity = launcher.bridge_acknowledgement(state, verified)
+            if base is None:
+                # Direct host runs use the launcher in process.
+                launcher.save_verified(state, verified)
+            else:
+                self.confirm(base, identity)
+            record.update(identity, acknowledgement=identity)
+            if role == 'implement':
+                self.next_role = 'audit'
+            elif verified.get('audited_commit'):
+                record['audit_sha256'] = identity['handoff_sha256']
+            elif verdict == 'remediation_needed' and len(self.records) == 2:
+                self.next_role = 'implement'
             record['verified'] = True
             return {'status': 'completed', 'role': role, 'provider': connector.provider,
                     'handoff': str(evidence_path), 'verdict': record.get('verdict'),
