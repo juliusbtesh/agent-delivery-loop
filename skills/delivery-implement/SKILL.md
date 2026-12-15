@@ -42,7 +42,7 @@ Worktree: <checkout path used>
 <Files and behavior, with reasons>
 
 ## Verification
-<Exact commands and results. Describe what new or changed tests protect and report their counts separately from full-suite totals when citing counts. Note anything not run.>
+<Exact commands and results. Reuse the project's existing verification setup when applicable. If a check needs additional setup or a temporary runner, preserve or link the runnable instructions and supporting files so an independent reviewer can inspect and rerun it against the same candidate from a fresh session. Describe what new or changed tests protect and report their counts separately from full-suite totals when citing counts. Note anything not run.>
 
 ## Structure and artifacts
 <Placement and dependency decisions; canonical documentation/diagram updates or why none were needed; checks and rendering limits>
