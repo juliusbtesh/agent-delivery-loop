@@ -1,4 +1,4 @@
-# ADL v3 release candidate: installation, compatibility and validation
+# ADL v3: installation, compatibility and validation
 
 **Release scope: v3.0.0 — bounded release.** The documented legacy/manual workflow and validated opt-in core quality, evidence, bounded remediation and prepared scheduler features are the supported release scope. Reusable protected in-process host/controller, guarded closure, structural comparison and native parallel source are included as experimental opt-in components, not stable supported execution paths. Ordinary external protected CLI execution and native full audit-to-promotion remain held. Private authorized R1 local closure and H7 independent native task/audit overlap were observed; a seeded R3 private reject/compare/apply/fresh acceptance qualification passed final independent review. Neither private supervisors nor recovery/evidence are packaged. Publication requires exact final review and owner authorization; do not claim unsupported native paths are stable.
 
