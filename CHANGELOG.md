@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.0.1 — bounded patch release
+
+### Fixed
+
+- Opt-in evidence reuse now compiles the exact measured colocated quality and scheduler-oracle source bytes, bypassing ordinary imports and stale unchecked Python bytecode caches. Source drift invalidates reuse; prior toolchain fingerprints require a fresh check. The trusted interpreter and standard library remain outside runtime bytecode attestation.
+- The legacy scheduler defers SIGINT and SIGTERM through returned launcher registration and durable lease checkpoint. Repeated cooperative shutdown signals do not interrupt owned cleanup; prior handlers and ordinary child signal masks are preserved. Unknown custody after hard termination or an exception before a handle returns remains held for the owner.
+
+### Compatibility
+
+- No new provider, authorization, native protected capability, audit credit, automatic recovery, or promotion. The existing single-root cooperative scheduler contract and experimental protected-runtime boundaries remain unchanged.
+
 ## v3.0.0 — bounded release
 
 The supported release scope is the documented legacy/manual workflow and validated opt-in core quality, evidence, bounded remediation and prepared scheduler features. The protected in-process runtime, guarded closure, structural comparison and native parallel scheduler remain experimental. A Git tag, installed version and marketplace listing version have distinct identities; verify those against their actual release records.
