@@ -1,6 +1,6 @@
 # Changelog
 
-## v3.0.0-rc — source preview (not yet published)
+## v3.0.0-rc — bounded opt-in local release candidate (not yet published)
 
 The version label is a release-proposal name, not an existing Git tag, installed release or Agensi version. Exact version numbering is subject to final release and current marketplace version verification.
 
@@ -21,8 +21,10 @@ The version label is a release-proposal name, not an existing Git tag, installed
 - Existing default legacy/manual workflow and ten skills retained. Ordinary external protected native `protected-v1` and strict native scheduler CLI requests refuse without authenticated host transport. No implicit downgrade.
 - Opt-in project rules remain pinned, no new authorization or paid provider substitution. Provider CLI support/entitlement and real platform isolation require actual verification.
 - Public-safe candidate source `3acac9a…` passed447/447 offline (228+219); restricted matched advanced ingestion both10/10 and83 observations each. Neither proves native full audit-to-promotion, stable release or workflow speedup. Generation overhead observed on that single matched pair, while lean R1 had specific earlier savings; see [RELEASE.md](RELEASE.md#verification-and-benchmark-limitations).
-- Separate private prototype: actual native Sonnet5.5 Medium implementation, five independently host-observed R1 checks, distinct Opus5.5 Medium acceptance, and exact independently reviewed owner-authorized durable local closure without model/check replay. Only the approved feature ref and completed backlog changed; development unchanged; no promotion/release or machine audit credit. Reusable source is included in this preview; the private supervisor, actual evidence and owner-specific recovery are excluded.
-- R3 structural reject/selected correction and H7 distinct-repository scheduling passed focused linked synthetic integration checks. Actual native R3, native overlap, final preview acceptance, packaging and owner-approved publication remain pending. No live version or remote change in this local preparation.
+- Separate private prototype: actual native Sonnet5.5 Medium implementation, five independently host-observed R1 checks, distinct Opus5.5 Medium acceptance, and exact independently reviewed owner-authorized durable local closure without model/check replay. Only the approved feature ref and completed backlog changed; development unchanged; no promotion/release or machine audit credit. Reusable source is included in this candidate; the private supervisor, actual evidence and owner-specific recovery are excluded.
+- Exact integrated preview 459/460 offline checks (237/238 core, 222/222 benchmark including offline Agy), only README platform heading contract failed. Corrected documentation-only successor passed the unchanged focused test, with all 226 other file blobs unchanged; not a fresh full suite.
+- Private H7: two invented R1 tasks, four distinct native role sessions, actual process overlap 4.664505458s/stdout overlap 4.348809125s/peak two, ten passing registered checks and two independent acceptances. Blocked dependent never launched; no task closure.
+- Private seeded R3: 8/12 initial to 12/12 for both strict alternatives, selected indexed synthetic total cost339 vs scan980 and initial1298; three genuine native calls including fresh acceptance. Final independent qualification review passed with all 12 case and four metric observations verified; no findings or owed requests, original refs/backlog unchanged. No structural/parallel closure, arbitrary native CLI support, promotion, stable-production claim or general speedup. No live version or remote change in local preparation.
 
 ### Prior versions
 
