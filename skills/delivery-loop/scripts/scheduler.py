@@ -466,7 +466,8 @@ def execute(plan, root, *, native_claude=False, snapshot_runtime="legacy",
                 stopped = stop_owned(process)
                 finish(key, "unresolved", reason, {"owned_launcher_reaped": stopped})
                 active.pop(key)
-            # A signal during Popen can leave a launching lease with unknown PID.
+            # A hard termination or failure before Popen returns its handle
+            # can leave a launching lease with unknown PID. Never guess custody.
             for key, row in status.items():
                 if row["state"] == "running" and key not in active:
                     finish(key, "unresolved", reason)
@@ -489,20 +490,34 @@ def execute(plan, root, *, native_claude=False, snapshot_runtime="legacy",
                     finish(key, "blocked", reason)
                     changed = True
 
-        # Convert scheduler shutdown signals to the same owned cleanup path as
-        # keyboard interruption. A hard kill still leaves the durable active marker.
-        old_term = signal.getsignal(signal.SIGTERM)
+        # Python's default SIGINT exception (and an exception-raising SIGTERM
+        # handler) can interrupt Popen after child creation but before assignment
+        # of its direct handle. Defer these shutdowns to explicit checkpoints.
+        # Do not mask signals: the launcher must inherit its normal signal mask.
+        # Keep handlers nonthrowing during owned cleanup as well.
+        old_handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+        pending_interrupt = False
+
         def interrupted(_signum, _frame):
-            raise KeyboardInterrupt
-        signal.signal(signal.SIGTERM, interrupted)
+            nonlocal pending_interrupt
+            pending_interrupt = True
+
+        def interrupt_checkpoint():
+            if pending_interrupt:
+                raise KeyboardInterrupt
+
         try:
+            for sig in old_handlers:
+                signal.signal(sig, interrupted)
             while any(row["state"] in ("queued", "running") for row in status.values()):
+                interrupt_checkpoint()
                 now = time.monotonic()
                 for key, (process, cutoff) in list(active.items()):
                     code = process.poll()
                     if code is not None:
                         active.pop(key)
                         state, reason, info = outcome(jobs[key], store.directory / f"{key}.stdout", code, status)
+                        interrupt_checkpoint()
                         finish(key, state, reason, dict(info or {}, launcher_exit_code=code))
                         held |= state == "unresolved"
                     elif now >= cutoff:
@@ -522,9 +537,11 @@ def execute(plan, root, *, native_claude=False, snapshot_runtime="legacy",
                             if row["state"] == "queued":
                                 finish(key, "blocked", "Run deadline reached before launch")
                 clear_blocked()
+                interrupt_checkpoint()
                 chosen = [] if held or now >= deadline else quality.select_ready(
                     graph_rows(jobs, status), plan["resource_limits"])
                 for key in chosen:
+                    interrupt_checkpoint()
                     if time.monotonic() >= deadline:
                         break
                     job = jobs[key]
@@ -534,6 +551,7 @@ def execute(plan, root, *, native_claude=False, snapshot_runtime="legacy",
                     except Invalid as exc:
                         finish(key, "blocked", str(exc))
                         continue
+                    interrupt_checkpoint()
                     if time.monotonic() >= deadline:
                         break
                     # Durable owned lease exists before any process can mutate its repo.
@@ -542,20 +560,27 @@ def execute(plan, root, *, native_claude=False, snapshot_runtime="legacy",
                                lease_status="held", resources=job["resources"], leased_ns=time.time_ns(),
                                stdout=f"{key}.stdout", stderr=f"{key}.stderr")
                     store.snapshot(report)
+                    interrupt_checkpoint()
                     try:
                         with (store.directory / row["stdout"]).open("xb") as out, (store.directory / row["stderr"]).open("xb") as err:
                             process = subprocess.Popen(_command(job), cwd=job["worktree"],
                                                        stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                                        start_new_session=True)
+                            # Register the actual returned handle before stream
+                            # cleanup or any pending shutdown can run.
+                            active[key] = (process, time.monotonic() + job["timeout_seconds"] + _outer_grace)
+                            row["launcher_pid"] = process.pid
                     except OSError as exc:
+                        if key in active:
+                            raise  # handle exists; the owned cleanup path must reap it
                         # Popen may fail during process creation; keep the lease
                         # unresolved rather than silently claiming no child exists.
                         finish(key, "unresolved", f"Launcher could not be started: {type(exc).__name__}")
                         held = True
                         break
-                    active[key] = (process, time.monotonic() + job["timeout_seconds"] + _outer_grace)
-                    row["launcher_pid"] = process.pid
                     store.snapshot(report)
+                    interrupt_checkpoint()
+                interrupt_checkpoint()
                 clear_blocked()
                 if not active:
                     if not any(row["state"] == "queued" for row in status.values()):
@@ -567,6 +592,7 @@ def execute(plan, root, *, native_claude=False, snapshot_runtime="legacy",
                         break
                 else:
                     time.sleep(.025)
+            interrupt_checkpoint()
         except BaseException:
             hold_running("Coordinator interrupted; provider cleanup unverified")
             clear_blocked()
@@ -574,7 +600,8 @@ def execute(plan, root, *, native_claude=False, snapshot_runtime="legacy",
             store.finish(report, resolved=False)
             raise
         finally:
-            signal.signal(signal.SIGTERM, old_term)
+            for sig, handler in old_handlers.items():
+                signal.signal(sig, handler)
         report["status"] = ("held_for_owner" if held else "completed"
                             if all(row["state"] == "accepted" for row in status.values()) else "blocked")
         store.finish(report, resolved=not held)

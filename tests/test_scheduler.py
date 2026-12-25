@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -165,6 +166,77 @@ class SchedulerTests(unittest.TestCase):
         time.sleep(2.1)
         self.assertFalse((self.a/"late").exists())
         self.assertTrue((self.states/"active.json").exists())
+
+    def test_real_shutdown_during_launcher_registration_reaps_known_child_and_holds(self):
+        # Trigger real signals exactly after Popen created our child and before
+        # it returns to execute(). No provider is launched; the stand-in has
+        # no descendants and reports its actual inherited signal mask.
+        child_code = ("import json,pathlib,signal,sys,time;"
+                      "pathlib.Path(sys.argv[1]).write_text(json.dumps("
+                      "[int(x) for x in signal.pthread_sigmask(signal.SIG_BLOCK, [])]));"
+                      "time.sleep(8);pathlib.Path(sys.argv[2]).touch()")
+        real_popen = subprocess.Popen
+        real_stop = s.stop_owned
+        previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+        for sig in previous:
+            with self.subTest(signal=sig.name):
+                state_root = self.root / ("states-" + sig.name)
+                ready = self.root / (sig.name + ".mask")
+                late = self.root / (sig.name + ".late")
+                plan = self.plan(self.pair("a", self.a))
+                owned = []
+
+                def command(_job):
+                    return [sys.executable, "-c", child_code, str(ready), str(late)]
+
+                def create_then_signal(args, *a, **kw):
+                    process = real_popen(args, *a, **kw)
+                    if isinstance(args, list) and child_code in args:
+                        owned.append(process)
+                        deadline = time.monotonic() + 2
+                        while not ready.exists() and time.monotonic() < deadline:
+                            time.sleep(.01)
+                        self.assertTrue(ready.exists(), "stand-in failed to report its mask")
+                        self.assertIsNone(process.poll())
+                        os.kill(os.getpid(), sig)
+                    return process
+
+                def signal_during_cleanup(process):
+                    # Repeated real shutdowns must not interrupt owned cleanup.
+                    os.kill(os.getpid(), sig)
+                    return real_stop(process)
+
+                try:
+                    with patch.object(s.subprocess, "Popen", side_effect=create_then_signal), \
+                         patch.object(s, "stop_owned", side_effect=signal_during_cleanup):
+                        with self.assertRaises(KeyboardInterrupt):
+                            s.execute(plan, state_root, _command=command, _outer_grace=.15)
+                    self.assertEqual(len(owned), 1)
+                    self.assertEqual(owned[0].poll(), -signal.SIGKILL)
+                    self.assertFalse(late.exists())
+                    mask = json.loads(ready.read_text())
+                    self.assertNotIn(int(signal.SIGINT), mask)
+                    self.assertNotIn(int(signal.SIGTERM), mask)
+                    self.assertEqual({x: signal.getsignal(x) for x in previous}, previous)
+                    self.assertTrue((state_root / "active.json").exists())
+                    report = json.loads(next((state_root / "runs").glob("*/state.json")).read_text())
+                    self.assertEqual(report["status"], "held_for_owner")
+                    row = report["jobs"]["a-impl"]
+                    self.assertEqual(row["state"], "unresolved")
+                    self.assertEqual(row["lease_status"], "unresolved")
+                    self.assertEqual(row["launcher_pid"], owned[0].pid)
+                    self.assertIs(row["owned_launcher_reaped"], True)
+                    self.assertNotIn("verified_outcome", row)
+                    self.assertEqual(report["jobs"]["a-audit"]["state"], "blocked")
+                    self.assertNotIn("launcher_pid", report["jobs"]["a-audit"])
+                    with self.assertRaisesRegex(s.Invalid, "Unresolved previous run"):
+                        s.execute(plan, state_root, _command=command, _outer_grace=.15)
+                finally:
+                    # A negative-control failure must not leak the actual child
+                    # created by this fixture, even if the scheduler lost custody.
+                    for process in owned:
+                        if process.poll() is None:
+                            real_stop(process)
 
     def test_malformed_response_fails_closed(self):
         self.modes["a-impl"]="malformed"
