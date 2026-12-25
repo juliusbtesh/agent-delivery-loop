@@ -1,8 +1,8 @@
 # Changelog
 
-## v3.0.0-rc — bounded opt-in release candidate
+## v3.0.0 — bounded release
 
-The release-candidate label identifies this bounded scope. A Git tag, installed version and marketplace listing version have distinct identities; verify those against their actual release records.
+The supported release scope is the documented legacy/manual workflow and validated opt-in core quality, evidence, bounded remediation and prepared scheduler features. The protected in-process runtime, guarded closure, structural comparison and native parallel scheduler remain experimental. A Git tag, installed version and marketplace listing version have distinct identities; verify those against their actual release records.
 
 ### Added (opt-in)
 
