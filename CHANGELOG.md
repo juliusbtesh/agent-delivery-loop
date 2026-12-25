@@ -1,8 +1,8 @@
 # Changelog
 
-## v3.0.0-rc — bounded opt-in local release candidate (not yet published)
+## v3.0.0-rc — bounded opt-in release candidate
 
-The version label is a release-proposal name, not an existing Git tag, installed release or Agensi version. Exact version numbering is subject to final release and current marketplace version verification.
+The release-candidate label identifies this bounded scope. A Git tag, installed version and marketplace listing version have distinct identities; verify those against their actual release records.
 
 ### Added (opt-in)
 
@@ -24,7 +24,7 @@ The version label is a release-proposal name, not an existing Git tag, installed
 - Separate private prototype: actual native Sonnet5.5 Medium implementation, five independently host-observed R1 checks, distinct Opus5.5 Medium acceptance, and exact independently reviewed owner-authorized durable local closure without model/check replay. Only the approved feature ref and completed backlog changed; development unchanged; no promotion/release or machine audit credit. Reusable source is included in this candidate; the private supervisor, actual evidence and owner-specific recovery are excluded.
 - Exact integrated preview 459/460 offline checks (237/238 core, 222/222 benchmark including offline Agy), only README platform heading contract failed. Corrected documentation-only successor passed the unchanged focused test, with all 226 other file blobs unchanged; not a fresh full suite.
 - Private H7: two invented R1 tasks, four distinct native role sessions, actual process overlap 4.664505458s/stdout overlap 4.348809125s/peak two, ten passing registered checks and two independent acceptances. Blocked dependent never launched; no task closure.
-- Private seeded R3: 8/12 initial to 12/12 for both strict alternatives, selected indexed synthetic total cost339 vs scan980 and initial1298; three genuine native calls including fresh acceptance. Final independent qualification review passed with all 12 case and four metric observations verified; no findings or owed requests, original refs/backlog unchanged. No structural/parallel closure, arbitrary native CLI support, promotion, stable-production claim or general speedup. No live version or remote change in local preparation.
+- Private seeded R3: 8/12 initial to 12/12 for both strict alternatives, selected indexed synthetic total cost339 vs scan980 and initial1298; three genuine native calls including fresh acceptance. Final independent qualification review passed with all 12 case and four metric observations verified; no findings or owed requests, original refs/backlog unchanged. No structural/parallel closure, arbitrary native CLI support, promotion, stable-production claim or general speedup. Installation, release publication and marketplace updates remain separately authorized actions.
 
 ### Prior versions
 

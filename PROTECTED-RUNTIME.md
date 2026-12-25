@@ -1,6 +1,6 @@
 # Experimental protected host runtime
 
-This is reusable experimental source in a local bounded release candidate, not an installed service or authorization to use an agent. The ten legacy/manual skills remain the default. An ordinary external protected delegate or scheduler CLI request is refused before role execution; no provider substitution or downgrade is permitted. The optional in-process controller requires independently authenticated, exact owner-approved scope and an actual reviewed host supervisor.
+This is reusable experimental source in a bounded opt-in release candidate, not an installed service or authorization to use an agent. The ten legacy/manual skills remain the default. An ordinary external protected delegate or scheduler CLI request is refused before role execution; no provider substitution or downgrade is permitted. The optional in-process controller requires independently authenticated, exact owner-approved scope and an actual reviewed host supervisor.
 
 ## Immutable scope and trusted host
 
