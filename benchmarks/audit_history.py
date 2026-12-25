@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 
+from safe_read import HANDOFF_CAP, UnsafeRead, directory, read_regular, scoped_path, walk_markdown, write_snapshot
 from markdown_evidence import HEADING, LIST_PREFIX, display_quotes, display_spaces, evidence_lines, metadata_values, undecorate
 
 ROUND = re.compile(r'\bround\s*:?\s*(\d+)\b', re.I)
@@ -96,21 +97,23 @@ def audit_candidate(message):
     return longest if longest and all(longest.startswith(sha) for sha in commits) else None
 
 
-def read_handoff(path):
+def read_handoff(path, *, root=None):
+    path = Path(path)
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
-            data = stream.read(65537)
-    except OSError:
+        data, _, _ = read_regular(path, root=path.parent if root is None else root, cap=HANDOFF_CAP)
+        return data
+    except (OSError, UnsafeRead):
         return None
-    return data if len(data) <= 65536 else None
 
 
 class AuditHistory:
     """Keep a local copy of handoffs observed before they are superseded."""
 
     def __init__(self, root, snapshots):
-        self.root = root.resolve()
-        self.snapshots = snapshots
+        self.root = scoped_path(root, '/')
+        with directory(self.root):
+            pass
+        self.snapshots = scoped_path(snapshots, self.root)
         self.seen = {}
         self.file_states = {}
         self.records = []
@@ -124,40 +127,38 @@ class AuditHistory:
 
     def _capture(self):
         for checkout in sorted(self.root.iterdir()):
-            if not (checkout / '.git').exists() or checkout.is_symlink():
+            if checkout.is_symlink() or not (checkout / '.git').exists():
                 continue
             for area in ('dispatch', 'evidence'):
                 base = checkout / '.agent-delivery' / area
-                for path in sorted(base.rglob('*.md')):
-                    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(self.root):
-                        continue
-                    kind = path.name.endswith(('.audit.md', '.summary.md'))
-                    if not kind and (area != 'dispatch' or not re.fullmatch(r'[a-z0-9][a-z0-9-]*\.md', path.name)):
-                        continue
-                    try:
-                        file_stat = path.stat()
-                    except OSError:
-                        continue
-                    fingerprint = (file_stat.st_ino, file_stat.st_mtime_ns, file_stat.st_size)
-                    if self.file_states.get(path) == fingerprint:
-                        continue
-                    data = read_handoff(path)
-                    if data is None:
-                        continue
-                    self.file_states[path] = fingerprint
-                    digest = hashlib.sha256(data).hexdigest()
-                    rel = str(path.relative_to(self.root))
-                    if self.seen.get(rel) == digest:
-                        continue
-                    self.seen[rel] = digest
-                    self.snapshots.mkdir(exist_ok=True)
-                    snapshot = self.snapshots / f'{digest}.md'
-                    if not snapshot.exists():
-                        snapshot.write_bytes(data)
-                    self.records.append({
-                        'path': rel, 'snapshot': str(snapshot.relative_to(self.snapshots.parent)),
-                        'sha256': digest, 'observed_at': datetime.now(timezone.utc).isoformat(),
-                    })
+                try:
+                    for path in walk_markdown(base, root=checkout):
+                        kind = path.name.endswith(('.audit.md', '.summary.md'))
+                        if not kind and (area != 'dispatch' or not re.fullmatch(r'[a-z0-9][a-z0-9-]*\.md', path.name)):
+                            continue
+                        try:
+                            data, identity, _ = read_regular(path, root=checkout,
+                                cap=HANDOFF_CAP, previous=self.file_states.get(path))
+                        except (OSError, UnsafeRead) as error:
+                            self.capture_errors.add(type(error).__name__)
+                            continue
+                        if data is None:
+                            continue
+                        digest = hashlib.sha256(data).hexdigest()
+                        rel = str(path.relative_to(self.root))
+                        if self.seen.get(rel) == digest:
+                            self.file_states[path] = identity
+                            continue
+                        snapshot = self.snapshots / f'{digest}.md'
+                        write_snapshot(snapshot, data, root=self.root)
+                        self.file_states[path] = identity
+                        self.seen[rel] = digest
+                        self.records.append({
+                            'path': rel, 'snapshot': str(snapshot.relative_to(self.snapshots.parent)),
+                            'sha256': digest, 'observed_at': datetime.now(timezone.utc).isoformat(),
+                        })
+                except (OSError, UnsafeRead) as error:
+                    self.capture_errors.add(type(error).__name__)
 
     def summarize(self):
         report = summarize(self.snapshots.parent, self.records)
@@ -165,8 +166,11 @@ class AuditHistory:
         return report
 
 
-def parse(path, record):
-    contents = path.read_text(errors='replace')
+def parse(path, record, *, root=None):
+    data = read_handoff(path, root=root)
+    if data is None:
+        raise OSError('Snapshot is not an ordinary bounded handoff')
+    contents = data.decode(errors='replace')
     lines = [line.replace('**', '').replace('__', '') for line in evidence_lines(contents)]
     name = Path(record['path']).name
     kind = 'audit' if name.endswith('.audit.md') else 'summary' if name.endswith('.summary.md') else 'dispatch'
@@ -204,7 +208,7 @@ def summarize(raw, records):
     seen = set()
     for record in records:
         try:
-            task, kind, number, outcome, findings = parse(raw / record['snapshot'], record)
+            task, kind, number, outcome, findings = parse(raw / record['snapshot'], record, root=raw)
         except OSError:
             continue
         key = (task, kind, record['sha256'])

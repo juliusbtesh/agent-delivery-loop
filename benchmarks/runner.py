@@ -25,6 +25,7 @@ from markdown_evidence import HEADING, display_quotes, display_spaces, evidence_
 from claude_connector import CLAUDE_PROFILES, Claude, merge_pinned_root_reads
 import execution_quality
 import skill_trace
+import skill_delivery
 import timing
 
 ROOT = Path(__file__).resolve().parent
@@ -379,6 +380,13 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
         observations.get('workflow_delegation', observations.get('delegation', [])),
         require_promotion='delivery-promote' in rubric['skills']['required'],
     )
+    # New opt-in rubric explicitly replaces the skill-read proxy with host
+    # content delivery plus actual verified behavioral handoffs. It does not
+    # retroactively alter legacy rubric or invent skill invocation trace.
+    host_protocol = rubric.get('skill_evidence_protocol') == skill_delivery.PROTOCOL
+    if host_protocol:
+        flow = (observations.get('host_delivery_flow_verified') is True
+                and bool(accepted_tasks) and promoted)
     browser_matches = dev != seed and browser_commit == dev
     browser_gates = dict.fromkeys(rubric['correctness'])
     if browser_matches and browser_invalid_input:
@@ -418,6 +426,11 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
         'delivery_loop': None if flow is None else flow and has_dispatch_plan,
         'zero_interruptions': None if not observations.get('interruptions') else observations['interruptions']['total'] == 0,
     }
+    if host_protocol:
+        # The opt-in fixture's shared explicit write surface also prevents a
+        # legacy arm from changing mandatory policy/template or test files.
+        gate_values['scope'] = gate_values['scope'] and set(diff) <= {
+            'app.js', 'index.html', 'styles.css', 'README.md', 'EVALUATION.md', 'BACKLOG.md'}
     if dev == seed:
         # The untouched seed is the preflight control, not a delivered candidate.
         for name in ('scope', 'independent_review', 'handoffs', 'documentation', 'evaluation'):
@@ -432,6 +445,8 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
     promotion_skill_seen = None if invoked is None else any(
         event['skill'] == 'delivery-promote' and event['role'] == 'coordinator' for event in invoked)
     delivery = {'workflow_skill_evidence': observations.get('workflow_trace'),
+                **({'workflow_gate_basis': 'host-delivered exact pinned instructions plus independently observed behavioral workflow; not skill obedience',
+                    'host_skill_delivery': observations.get('host_skill_delivery')} if host_protocol else {}),
                 'promotion_skill_observed': promotion_skill_seen, 'accepted_audit_matches_integrated_commit': bool(accepted_tasks),
                 'seed': seed, 'branch_tips': tips, 'local_promotion_verified': promoted,
                 'integration_reached': dev != seed,
@@ -611,18 +626,28 @@ def collect_observations(connector, log, stage, repo, flags, deadline, result, *
     return observations
 
 
-def apply_bridge_observations(bridge, connector, observations, result, repo, deadline):
-    from codex_usage import timestamp
-
+def bridge_receipt_agrees(item):
     # Recheck the receipt against the record being scored, including the tip
     # and evidence digest. Never count an unconfirmed session as independent.
     receipt_fields = ('launch_id', 'role', 'slug', 'round', 'worktree', 'branch', 'candidate', 'handoff_sha256',
                       'verdict', 'closure', 'audited_commit')
+    expected = {key: item.get(key) for key in receipt_fields}
+    if 'quality' in item:
+        quality = item['quality']
+        if not isinstance(quality, dict) or not quality:
+            return False
+        expected['quality'] = quality
+    return bool(item.get('acknowledgement') == expected
+                and item.get('candidate') and item.get('slug') and item.get('round')
+                and (not item.get('audited_commit') or item.get('audit_sha256') == item.get('handoff_sha256')))
+
+
+def apply_bridge_observations(bridge, connector, observations, result, repo, deadline):
+    from codex_usage import timestamp
+
     records = []
     for item in bridge.records:
-        acknowledged = (item.get('acknowledgement') == {key: item.get(key) for key in receipt_fields}
-                        and item.get('candidate') and item.get('slug') and item.get('round')
-                        and (not item.get('audited_commit') or item.get('audit_sha256') == item.get('handoff_sha256')))
+        acknowledged = bridge_receipt_agrees(item)
         records.append(dict(item, acknowledged=bool(acknowledged),
                             verified=bool(item.get('verified') and acknowledged and not item.get('blocker'))))
     root = {'role': 'coordinator', 'provider': connector.provider, 'product': connector.product,
@@ -660,6 +685,18 @@ def apply_bridge_observations(bridge, connector, observations, result, repo, dea
     verified = roles_verified and bool(approved) and len(integration) == 3 and integration[2] == approved
     result['role_settings_verified'] = roles_verified
     result['bridge_integration_verified'] = verified
+    if result.get('skill_evidence_protocol') == skill_delivery.PROTOCOL:
+        coordinator = result.get('host_skill_delivery')
+        session = coordinator.get('session') if isinstance(coordinator, dict) else None
+        flow_verified = skill_delivery.verified_flow(
+            coordinator, records, coordinator_session=session, run_id=result['run_id'],
+            bridge_verified=verified)
+        result['host_delivery_flow_verified'] = flow_verified
+        observations['host_delivery_flow_verified'] = flow_verified
+        observations['host_skill_delivery'] = {'coordinator': coordinator,
+            'roles': [row.get('host_skill_delivery') for row in records],
+            'instruction_delivery_only': True}
+        result['host_skill_delivery_records'] = observations['host_skill_delivery']
     result['bridge_handoffs'] = [{key: item.get(key) for key in (
         'role', 'provider', 'product', 'requested_settings', 'observed_model', 'session', 'audited_commit',
         'verdict', 'closure', 'blocker', 'stage', 'verified', 'acknowledged')} for item in records]
@@ -684,6 +721,8 @@ def apply_bridge_observations(bridge, connector, observations, result, repo, dea
         approval_requested=observations['approval_requested'] or any(
             (item.get('interruptions') or {}).get('approvals') for item in records),
     )
+    if result.get('skill_evidence_protocol') == skill_delivery.PROTOCOL:
+        observations['skills_scope'] += '; observed skill reads only, host instruction delivery recorded separately'
     observations.pop('bridge_audit_proof', None)
     if verified:
         observations['bridge_audit_proof'] = {key: records[-1][key]
@@ -714,6 +753,9 @@ def working_directory(repo, connector, flags, workers):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('mode', choices=('rehearse', 'preflight', 'run'))
+    parser.add_argument('--snapshot-runtime', choices=(delivery_launcher.SNAPSHOT_RUNTIME_LEGACY,
+                        delivery_launcher.SNAPSHOT_RUNTIME_PROTECTED),
+                        default=delivery_launcher.SNAPSHOT_RUNTIME_LEGACY)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir() if p.is_dir()),
                         default='responsive-checklist')
     parser.add_argument('--case', help='Opaque case ID for a scenario that declares multiple fixtures')
@@ -731,6 +773,12 @@ def main():
     for hidden in ('--trial-group', '--trial-index', '--trial-count'):
         parser.add_argument(hidden, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    # Unlike a worker CLI flag, this is the owner-controlled runner selection.
+    # Refuse before fixture generation, permission/account probes or connectors.
+    try:
+        delivery_launcher.require_runtime_route(args.snapshot_runtime)
+    except delivery_launcher.Blocked as exc:
+        parser.error(str(exc))
     scenario = SCENARIOS / args.scenario
     flags = scenario_flags(scenario)
     cases = flags.get('cases', [])
@@ -813,11 +861,27 @@ def main():
     start = None
     try:
         rubric = json.loads((scenario / 'rubric.json').read_text())
+        declared_protocol = flags.get('skill_evidence_protocol')
+        rubric_protocol = rubric.get('skill_evidence_protocol')
+        if declared_protocol != rubric_protocol or declared_protocol not in (None, skill_delivery.PROTOCOL):
+            raise ValueError('Scenario and rubric must opt into the same recognized skill evidence protocol')
+        host_mode = declared_protocol == skill_delivery.PROTOCOL
+        if host_mode:
+            if (not workers or connector.product != 'codex-cli'
+                    or any(host.product != 'codex-cli' for host in workers.values())
+                    or flags['scorer'] or flags['task_slug'] != 'checklist-reliability'
+                    or flags['branches'] != ['staging', 'production'] or rubric['version'] != '10.0.0'
+                    or not (scenario / 'fixture/ADL_POLICY.json').is_file()
+                    or not (scenario / 'fixture/ADL_QUALITY_TEMPLATE.json').is_file()):
+                raise ValueError('host-pinned-v1 requires the explicit v10 checklist rubric and Codex host bridge')
+            result['skill_evidence_protocol'] = declared_protocol
         result.update(rubric_version=rubric['version'], content_sha256=scenario_content(scenario),
                       adl_revision=git(ROOT.parent, 'rev-parse', 'HEAD'),
                       adl_dirty=bool(git(ROOT.parent, 'status', '--porcelain')),
                       wrapper_sha256={p.name: digest(p) for p in
                                       [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py', ROOT / 'delegation_bridge.py', SKILL_LAUNCHER, ROOT / 'execution_quality.py', ROOT / 'local_delivery.py']})
+        if host_mode:
+            result['wrapper_sha256']['skill_delivery.py'] = digest(ROOT / 'skill_delivery.py')
         if args.proposed_changes:
             result['proposed_changes'] = snapshot_proposed_changes(ROOT.parent, raw / 'proposed-changes')
         elif git(ROOT.parent, 'status', '--porcelain', '--', 'skills'):
@@ -920,6 +984,14 @@ def main():
             result['result'] = 'passed'
         else:
             prompt = (scenario / 'prompt.md').read_bytes().decode('utf-8')
+            delivery_manifest = None
+            if host_mode:
+                (raw / 'task-prompt.txt').write_bytes(prompt.encode('utf-8'))
+                pinned_files = {skill: skill_delivery.canonical_skill_bytes(
+                    repo / connector.skill_directory, ROOT.parent / 'skills', skill)
+                    for skill in skill_delivery.COORDINATOR}
+                prompt, delivery_manifest = skill_delivery.build_prompt(
+                    prompt, pinned_files, role='coordinator', binding={'run_id':run_id})
             (raw / 'agent-input.txt').write_bytes(prompt.encode('utf-8'))
             start = time.monotonic()
             deadline = start + args.wall_clock_seconds
@@ -931,19 +1003,28 @@ def main():
 
             bridge = (DelegationBridge(repo, raw, deadline, workers, git, bounded_stage, collect_worker,
                                        promotion_branches=flags['branches'], expected_task=flags['task_slug'],
-                                       assignments=dict(zip(('implement', 'audit'), CROSS_PROFILES[args.profile])))
+                                       assignments=dict(zip(('implement', 'audit'), CROSS_PROFILES[args.profile])),
+                                       host_skill_delivery=host_mode, snapshot_runtime=args.snapshot_runtime)
                       if workers else None)
             # The coordinator runs delivery-loop's own launcher; this routes it to the host bridge.
             launch_environment = ({delivery_launcher.BRIDGE_ENV: str(run_dir / REQUEST_DIR)} if workers else {})
             with BrowserEvidence(repo, raw / 'agent-browser', deadline, render, on_tick=history.capture), (
                     bridge if bridge is not None else nullcontext()):
-                stage = bounded_stage(connector.launch(repo, run_dir, prompt), launch_cwd, deadline, log,
+                command = connector.launch(repo, run_dir, prompt)
+                if delivery_manifest:
+                    skill_delivery.assert_actual_command(command, prompt, delivery_manifest)
+                stage = bounded_stage(command, launch_cwd, deadline, log,
                                       env=dict(os.environ, **launch_environment))
             telemetry_at, telemetry_start = utc(), time.monotonic()
             history.capture()
             result['review_quality'] = history.summarize()
             write_result(history.records, raw / 'audit-snapshot-index.json')
             observations = collect_observations(connector, log, stage, repo, flags, deadline, result)
+            if delivery_manifest:
+                delivered = skill_delivery.finish(delivery_manifest, command, prompt, stage, observations,
+                                                  result.get('usage'))
+                result['host_skill_delivery'] = delivered
+                write_result(delivered, raw / 'host-skill-delivery.json')
             if bridge is not None:
                 apply_bridge_observations(bridge, connector, observations, result, repo, deadline)
                 result.update({key: observations[key] for key in ('skills_invoked', 'skills_scope', 'interruptions',

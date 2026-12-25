@@ -247,6 +247,19 @@ class ClaudeConnectorTests(unittest.TestCase):
         self.assertNotEqual(control.roles['audit']['model'], mixed.roles['audit']['model'])
         for connector in (control, mixed):
             argv = connector.argv(Path('/run'), 'Same task')
+            # Native profile role settings must not shadow the sandbox configuration.
+            config = json.loads(argv[argv.index('--settings') + 1])
+            self.assertEqual(config['sandbox'], {
+                'enabled': True, 'failIfUnavailable': True, 'allowUnsandboxedCommands': False,
+                'autoAllowBashIfSandboxed': True, 'filesystem': {'allowWrite': ['/run']},
+                'network': {'allowedDomains': [], 'strictAllowlist': True},
+            })
+            self.assertTrue(config['disableAllHooks'])
+            self.assertFalse(config['autoMemoryEnabled'])
+            self.assertNotIn('model', config)
+            self.assertNotIn('reasoning', config)
+            self.assertEqual(argv[argv.index('--model') + 1], 'claude-sonnet-5-5')
+            self.assertEqual(argv[argv.index('--effort') + 1], 'medium')
             agents = json.loads(argv[argv.index('--agents') + 1])
             self.assertEqual(set(agents), {'adl-implement', 'adl-audit'})
             for role in ('implement', 'audit'):

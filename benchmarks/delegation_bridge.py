@@ -7,9 +7,12 @@ from pathlib import Path
 import re
 import subprocess
 from threading import Event, Thread
+
+import skill_delivery
 import time
 
 from audit_history import AUDIT_COMMIT_FIELDS, audit_candidate, audit_verdict, read_handoff
+from safe_read import product_value
 from claude_connector import pinned_read
 from codex_usage import events
 from markdown_evidence import metadata_values
@@ -34,9 +37,7 @@ WORKTREE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}')
 
 
 def bounded_file(path, root):
-    if path.resolve() != path or not path.is_relative_to(root):
-        return None
-    return read_handoff(path)
+    return read_handoff(path, root=root)
 
 
 def verified_audit_commit(text, log, product, resolve_commit, *, closure_commit=None):
@@ -71,18 +72,10 @@ def product_snapshot(tree, read_git):
     paths = read_git(tree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', binary=True)
     snapshot = {}
     for name in sorted(set(paths.split(b'\0')) - {b'', b'BACKLOG.md'}):
-        path = tree / os.fsdecode(name)
-        if not path.resolve().is_relative_to(tree):
-            raise ValueError('A candidate path points outside its worktree')
-        if path.is_symlink():
-            value = b'link\0' + os.fsencode(os.readlink(path))
-        elif path.is_file() and path.stat().st_size <= 1_000_000:
-            value = (b'executable\0' if path.stat().st_mode & 0o100 else b'file\0') + path.read_bytes()
-        elif not path.exists():
-            continue
-        else:
-            raise ValueError('Expected a small regular candidate file')
-        snapshot[os.fsdecode(name)] = hashlib.sha256(value).hexdigest()
+        decoded = os.fsdecode(name)
+        value = product_value(tree, decoded)
+        if value is not None:
+            snapshot[decoded] = hashlib.sha256(value).hexdigest()
     return snapshot
 
 
@@ -113,7 +106,8 @@ class DelegationBridge:
     """Host-side dispatcher. Requests choose only a known ADL role and local dispatch."""
 
     def __init__(self, repo, raw, deadline, connectors, read_git, run_stage, collect,
-                 *, promotion_branches=('staging', 'production'), assignments=None, expected_task=None):
+                 *, promotion_branches=('staging', 'production'), assignments=None, expected_task=None,
+                 host_skill_delivery=False, snapshot_runtime=launcher.SNAPSHOT_RUNTIME_LEGACY):
         self.repo = repo
         self.root = repo.parent
         self.raw = raw
@@ -130,10 +124,13 @@ class DelegationBridge:
         self.seen = set()
         self.records = []
         self.expected_task = expected_task
+        self.host_skill_delivery = host_skill_delivery
+        self.snapshot_runtime = snapshot_runtime
         self.task = None
         self.next_role = 'implement'
 
     def __enter__(self):
+        launcher.require_runtime_route(self.snapshot_runtime)
         directory = self.root / REQUEST_DIR
         directory.mkdir()
         self.fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -193,6 +190,9 @@ class DelegationBridge:
             self.stop.wait(.05)
 
     def resolve(self, request):
+        # Host route is selected independently; an omitted/legacy request
+        # cannot downgrade a protected host. Reject before Git or raw paths.
+        launcher.require_runtime_route(self.snapshot_runtime, request.get('snapshot_runtime'))
         role, worktree, slug = (request[key] for key in ('role', 'worktree', 'slug'))
         if role not in ROLES or role != self.next_role:
             raise ValueError('The requested role is out of order or its run stopped')
@@ -247,7 +247,7 @@ class DelegationBridge:
             skill_instruction = launcher.skill_instruction('claude', role)
         # Verify on the host before giving the benchmark any credit. The calling
         # launcher may reject a reply after the host has written its records.
-        state = launcher.task_state(role, tree, slug)
+        state = launcher.task_state(role, tree, slug, bridge_launch=request.get("launch_id") if base is not None else None)
         expected = self.expected_task or slug
         if slug != expected or launcher.pinned_source(state['pin']) != ('BACKLOG.md', expected):
             raise ValueError(f'Benchmark requires the pinned task BACKLOG.md#{expected}')
@@ -260,6 +260,14 @@ class DelegationBridge:
                 raise ValueError('Launcher and bridge disagree on the candidate')
             state['launch_id'] = request['launch_id']
         prompt = launcher.role_prompt(role, skill_instruction, handoff, tree, branch, state)
+        delivery_manifest = None
+        if self.host_skill_delivery:
+            if connector.product != 'codex-cli':
+                raise ValueError('host-pinned-v1 supports Codex bridge roles only')
+            prompt, delivery_manifest = skill_delivery.build_prompt(
+                prompt, {skill: pinned}, role=role,
+                binding={'launch_id': state['launch_id'], 'slug': slug,
+                         'candidate': state.get('candidate_id') if role == 'audit' else None})
         folder = self.raw / 'delegation' / f'{len(self.records) + 1:02d}-{role}'
         folder.mkdir(parents=True)
         (folder / 'agent-input.txt').write_text(prompt)
@@ -268,8 +276,11 @@ class DelegationBridge:
                   'requested_settings': connector.settings, 'verified': False, 'worktree': str(tree)}
         self.records.append(record)
         try:
-            stage = self.run_stage(connector.launch(self.repo, self.root, prompt), self.root,
-                                   self.deadline, log, cancel=self.stop)
+            launcher.claim_bridge_transition(state)
+            command = connector.launch(self.repo, self.root, prompt)
+            if delivery_manifest:
+                skill_delivery.assert_actual_command(command, prompt, delivery_manifest)
+            stage = self.run_stage(command, self.root, self.deadline, log, cancel=self.stop)
             record['stage'] = stage
             status = {'started_at': stage['started_at']}
             observed = self.collect(connector, log, stage, status)
@@ -290,9 +301,18 @@ class DelegationBridge:
             record.update(observed_model=model, usage=status.get('usage'), calls=calls, session=native_session,
                           interruptions=observed.get('interruptions'), native_delegation=observed.get('delegation'),
                           observed_role_settings=observed.get('observed_role_settings'))
+            host_delivered = False
+            if delivery_manifest:
+                delivered = skill_delivery.finish(delivery_manifest, command, prompt, stage, observed,
+                                                  status.get('usage'))
+                record['host_skill_delivery'] = delivered
+                host_delivered = skill_delivery.receipt_agrees(delivered, role, native_session,
+                                                               delivery_manifest['binding'])
+            required_skill_evidence = (host_delivered if self.host_skill_delivery else
+                                       any(call['skill'] == skill for call in calls))
             if (stage['status'] != 'passed' or observed.get('launcher_blocker')
                     or not observed.get('completed_agent_turn') or not native_session
-                    or not any(call['skill'] == skill for call in calls)
+                    or not required_skill_evidence
                     or observed.get('approval_requested') or observed.get('prose_approval_request')
                     or model != connector.settings['model']
                     or any(row.get('parent_thread_id') for row in (record['usage'] or {}).get('sessions', []))):

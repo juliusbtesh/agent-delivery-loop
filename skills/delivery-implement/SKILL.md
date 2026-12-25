@@ -9,6 +9,14 @@ The invocation argument is the dispatch slug. Work in the feature branch and wor
 
 ## Before editing
 
+For opted-in contained R1 projects, verify changed behavior with the narrowest appropriate existing checks; the independent auditor owns the final canonical walkthrough. Do not create a second harness merely to replicate already covered checks. Higher-risk and legacy required checks remain unchanged.
+
+For opted-in quality policy v1 projects, read the pinned acceptance matrix
+beside the dispatch and retain evidence for all required cases; distinguish
+actual execution from mocks, source inspection and claims. Report any
+newly discovered higher risk or unmet prerequisite. Never edit the pinned
+policy/matrix, fake a result, or declare a required case optional.
+
 - Read the dispatch round, outcome, scope, non-goals, and verification. Compare its `Base`, `Parent branch`, `Feature branch`, `Worktree`, and `Pre-existing changes` with the current repository state. Reconcile changes since dispatch before editing. Do not work on the integration branch or in another agent's checkout. You are the implementer: do the work yourself and do not hand the task to another implementation or audit agent. A coordinator launches the audit; your handoff is the summary file. If the dispatch's `Worktree` is the repository's main checkout (its `.git` is a directory, not a file pointing at a worktree), or the checkout is on the integration branch, stop and report it: the task must be re-dispatched into its own worktree. If a task path already contained user changes, isolate the task or establish an explicit baseline; never treat the whole file diff as your work.
 - Read the relevant source and tests. Recheck any prerequisite that could have changed since dispatch. Trace the planned paths and check adjacent callers and state transitions for material omissions. Cover an evident in-scope case from the established contract. Raise a missing product decision or scope conflict before guessing a safeguard.
 - If the dispatch cannot be satisfied as written, stop and report it with the evidence before changing anything further: it contradicts the code or a repository rule, it contradicts itself, it rests on something that turns out to be false, or it needs a change outside this repository or the task's scope. Do not guess the intent and do not build a workaround. A wrong dispatch is for the coordinator or the user to correct, and work already done stays in place for them to see.

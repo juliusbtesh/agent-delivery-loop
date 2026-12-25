@@ -42,6 +42,32 @@ Dispatches record file placement and dependency decisions, canonical documents/d
 
 For existing adopting projects, rerun setup to reconcile these conventions with their current rules and refresh the project-local router to include the two new skills. Review the resulting changes before dispatching work; do not rewrite established architecture or generate missing artifacts wholesale. Existing active dispatches can continue: reconcile relevant placement and artifact obligations without discarding their branch, baseline or work.
 
+## Optional risk policy pilot
+
+See [ADL quality policy v1](QUALITY-POLICY.md) for the opt-in coordinator-owned
+policy, immutable acceptance-case floors, exact independent audit attestations
+and readiness stages. The default legacy workflow remains unchanged. Policy
+pilot checks never authorize integration, deployment or weaker project gates.
+
+The isolated vNext convergence candidate also contains three opt-in local
+automation pilots. They are separate capabilities, not implicit authorization:
+
+- [Prepared-task scheduler](SCHEDULER.md): execute an explicitly approved
+  pair queue through the existing guarded launcher, with one private
+  coordinator root, durable owned leases, bounded resources, and separate
+  repository concurrency. Mutable roles in one repository remain serial.
+- [Synthetic host-observed evidence reuse](EVIDENCE-REUSE.md): one allowlisted
+  deterministic JSON scalar assertion; cache eligibility is not audit or
+  release credit. No high-risk skip or automatic reuse of auditor receipts.
+- [Read-only promotion readiness](skills/delivery-promote/references/readiness.md):
+  bind policy, exact Git refs/tree, accepted closure and evidence including
+  rollback to the next permitted step. Eligibility does not grant permission
+  or move a ref; post-step results still require separate verification.
+
+The full suite and stand-in fixtures establish only local deterministic
+contracts. Real provider, native agent, production workload and release
+behavior need their own approved evidence.
+
 ## Regression, evals and live walkthroughs
 
 Regression tests protect known behavior. Reuse existing coverage and add or extend tests for material gaps. Describe what changed tests protect and report their counts separately from suite totals when citing counts. Use `delivery-evals` for quality, balance, performance or outcomes that need a baseline and rubric. Plan representative cases and thresholds before implementation, report evidence in the existing handoff, and verify it in audit.

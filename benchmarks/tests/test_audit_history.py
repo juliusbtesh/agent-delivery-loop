@@ -10,7 +10,7 @@ from audit_history import audit_candidate, named_audit_commit, parse
 class VerdictParsingTests(unittest.TestCase):
     def verdict(self, body):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'audit.md'
+            path = Path(directory).resolve() / 'audit.md'
             path.write_text(body)
             return parse(path, {'path': 'task/.agent-delivery/dispatch/task.audit.md'})
 
@@ -98,7 +98,7 @@ class VerdictParsingTests(unittest.TestCase):
     def test_an_audit_without_a_round_is_read_as_round_one(self):
         from audit_history import summarize
         with tempfile.TemporaryDirectory() as directory:
-            raw = Path(directory)
+            raw = Path(directory).resolve()
             (raw / 'a.md').write_text('# Audit: task\n\n## Verdict: ACCEPTED\n')
             task = summarize(raw, [{'path': 'w/.agent-delivery/dispatch/task.audit.md', 'snapshot': 'a.md',
                                     'sha256': 'x', 'observed_at': 't'}])['tasks']['task']

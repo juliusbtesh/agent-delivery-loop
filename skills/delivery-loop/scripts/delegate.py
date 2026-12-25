@@ -26,11 +26,13 @@ uses this to launch provider sessions outside the coordinator's sandbox.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -41,6 +43,10 @@ ROLES = ('implement', 'audit')
 PROVIDERS = ('claude', 'codex', 'antigravity')
 BRIDGE_ENV = 'ADL_DELEGATION_BRIDGE'
 DEFAULT_TIMEOUT = 1800
+# Load exact sibling source even when the benchmark imports this launcher by file path.
+_quality_spec = importlib.util.spec_from_file_location('adl_quality', Path(__file__).resolve().with_name('quality.py'))
+quality = importlib.util.module_from_spec(_quality_spec)
+_quality_spec.loader.exec_module(quality)
 VERDICTS = {'accepted': 'accepted', 'remediation needed': 'remediation_needed',
             'cannot verify': 'cannot_verify'}
 # Tools a delegated Claude Code session may use. No Agent: a role never launches another role.
@@ -53,6 +59,31 @@ SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
 
 class Blocked(ValueError):
     """The role could not be launched or its handoff could not be verified."""
+
+
+SNAPSHOT_RUNTIME_LEGACY = 'legacy'
+SNAPSHOT_RUNTIME_PROTECTED = 'protected-v1'
+SNAPSHOT_RUNTIME_HOLD = (
+    'Protected snapshot runtime unavailable: authenticated host role and generation '
+    'authority, immutable read consumers, and worker isolation are not integrated. '
+    'Nothing was read, pinned, or launched; no legacy fallback.'
+)
+
+
+def require_runtime_route(owner_mode=SNAPSHOT_RUNTIME_LEGACY, request_mode=None):
+    """Fail before worker-controlled reads; host mode is independent of requester.
+
+    This is the protected runtime selection seam, NOT an authentication grant.
+    Current adapters supply only synthetic snapshots and cannot enter a live
+    protected route. Never fall back when either route explicitly requests it.
+    """
+    allowed = (SNAPSHOT_RUNTIME_LEGACY, SNAPSHOT_RUNTIME_PROTECTED)
+    if type(owner_mode) is not str or owner_mode not in allowed or (
+            request_mode is not None and
+            (type(request_mode) is not str or request_mode not in allowed)):
+        raise Blocked('Unknown snapshot runtime; no legacy fallback')
+    if SNAPSHOT_RUNTIME_PROTECTED in (owner_mode, request_mode):
+        raise Blocked(SNAPSHOT_RUNTIME_HOLD)
 
 
 def check_platform(name=None):
@@ -445,6 +476,9 @@ def prepare_closure(state, approve_visual=None, no_commit=False):
     check_summary(state, summary)
     candidate = candidate_id(state, state['head'], state['candidate'], hashlib.sha256(summary).hexdigest())
     receipt = state['receipt']
+    if state['pin'].get('quality') and not receipt.get('candidate'):
+        raise Blocked('Opt-in quality policy requires a launcher-verified implementation receipt; '
+                      'do not credit an unbound native summary')
     if receipt and not receipt.get('awaiting_summary'):
         if receipt.get('candidate') != candidate:
             raise Blocked('Stale implementation summary or changed candidate. Refresh implementation evidence')
@@ -458,6 +492,98 @@ def prepare_closure(state, approve_visual=None, no_commit=False):
                  pending=bool(gated and not approve_visual), no_commit=no_commit)
 
 
+def quality_path(state):
+    return state['paths']['dispatch'].with_suffix('.quality.json')
+
+
+def quality_bytes(path):
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        if (path.resolve() != path or not path.is_file() or path.stat().st_size > 65536):
+            raise Blocked(f'Quality input must be a bounded regular file: {path.name}')
+        return path.read_bytes()
+    except (OSError, RuntimeError) as exc:
+        raise Blocked(f'Cannot read bounded quality input: {path.name}') from exc
+
+
+def read_quality(state, base):
+    """Read the committed project policy and coordinator's ignored dispatch before pinning."""
+    tree = state['tree']
+    # Read the policy from the pinned base; working-tree changes can't opt out or alter its risk floors.
+    base_row = pinned_git(state, 'ls-tree', base, '--', quality.POLICY)
+    policy_file = tree / quality.POLICY
+    spec_file = quality_path(state)
+    if not base_row:
+        if spec_file.exists() or spec_file.is_symlink():
+            raise Blocked('Quality dispatch exists without a committed project policy')
+        # A legacy repository may adopt the policy in a normal reviewed change.
+        return None
+    base_bits = base_row.split()
+    if len(base_bits) != 4 or base_bits[0] != '100644' or base_bits[1] != 'blob':
+        raise Blocked('Quality policy must be a non-executable regular file at the pinned base')
+    committed = git(tree, 'cat-file', 'blob', base_bits[2], repo=state, raw=True)
+    if quality_bytes(policy_file) != committed:
+        raise Blocked('Working quality policy differs from the pinned base')
+    try:
+        spec_bytes = quality_bytes(spec_file)
+        policy = quality.policy_from(committed)
+        sha = quality.digest(committed)
+        spec = quality.dispatch_from(spec_bytes, sha)
+    except quality.Invalid as exc:
+        raise Blocked(str(exc)) from exc
+    return {'policy_sha256': sha, 'spec_sha256': quality.digest(spec_bytes),
+            'policy': policy, 'spec': spec}
+
+
+def check_quality_config(state):
+    pinned = state['pin'].get('quality')
+    current = read_quality(state, state['pin']['base'])
+    if current != pinned:
+        raise Blocked('The pinned quality policy or acceptance matrix changed; coordinator must re-dispatch')
+    return pinned
+
+
+def quality_risk(state, candidate):
+    pinned = check_quality_config(state)
+    if pinned is None:
+        return None
+    try:
+        risk, _changed = quality.risk_for(pinned['policy'], pinned['spec'],
+                                          commit_tree(state, state['pin']['base']), candidate)
+        prior = state.get('receipt', {}).get('quality_risk', pinned['spec']['risk'])
+        risk = max(risk, quality.tier(prior))
+        quality.check_floor(pinned['spec'], risk)
+    except quality.Invalid as exc:
+        raise Blocked(str(exc)) from exc
+    return risk
+
+
+def quality_root(state):
+    return state['paths']['dispatch'].with_suffix('.quality-evidence') / state['launch_id']
+
+
+def quality_audit(state):
+    pinned = check_quality_config(state)
+    if pinned is None:
+        return None
+    try:
+        root = quality_root(state)
+        return quality.check_receipts(quality_bytes(root / 'receipts.json'), pinned['spec'],
+                                      launch=state['launch_id'], candidate=state['candidate_id'],
+                                      risk=state['quality_risk'], evidence_root=root)
+    except quality.MandatoryCaseFailed as exc:
+        state['quality_mandatory_case_failed'] = True
+        raise Blocked(f'Quality gate blocked (mandatory case failed): {exc}. Preserve the candidate and failure; '
+                      'correct any confirmed in-scope defect or resolve the test gap before closure. '
+                      'Never relabel failure as pass or silently widen scope. Preserve any existing commit.') from exc
+    except (ValueError, OSError, RuntimeError) as exc:
+        state['quality_receipt_blocked'] = True
+        raise Blocked(f'Quality gate blocked (evidence missing or invalid): {exc}. Preserve the implementation; '
+                      'inspect retained results before deciding whether to reconcile evidence or correct a defect. '
+                      'If a commit exists, preserve it and reconcile closure without rewriting branch history.') from exc
+
+
 def new_pin(state):
     """The task source and entry the dispatch authorizes, read before any implementation."""
     tree = state['tree']
@@ -466,6 +592,11 @@ def new_pin(state):
            'visual_gate': visual_gate(state['dispatch']),
            'round': handoff_round(state['dispatch'], 'Dispatch', state['slug']),
            'dispatch_sha256': hashlib.sha256(state['dispatch']).hexdigest(), 'task_source': None, 'entry': None}
+    pinned_quality = read_quality(state, state['head'])
+    if pinned_quality is not None:
+        pin['quality'] = pinned_quality
+        if pin['round'] != 1:
+            raise Blocked('Quality policy pin must start at round one')
     target = dispatch_source(state['dispatch'].decode(errors='replace'), state['slug'])
     pin['source_kind'] = 'absent' if target is None else 'resolved'
     if target is None:
@@ -643,8 +774,298 @@ def check_native_remediation(state, receipt, number):
         raise Blocked('Native remediation does not match the previous implementation')
 
 
-def task_state(role, worktree, slug):
+def remediation_module():
+    rs = importlib.util.spec_from_file_location("adl_remediation", Path(__file__).resolve().with_name("remediation.py"))
+    module = importlib.util.module_from_spec(rs)
+    rs.loader.exec_module(module)
+    return module
+
+
+def load_remediation_plan(path, expected_sha=None):
+    """Revalidate the same content-addressed plan/evidence at every corrective transition."""
+    raw = quality_bytes(path)
+    if raw is None:
+        raise Blocked(f"Coordinator remediation plan required at {path}")
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected_sha is not None and digest != expected_sha:
+        raise Blocked("Remediation plan changed after prior verification")
+    try:
+        plan = quality.parse(raw)
+        module = remediation_module()
+        module.check_comparison_artifacts(plan, Path(str(path) + ".evidence"))
+        return plan, digest, module
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        raise Blocked(f"Remediation plan/evidence blocked: {exc}") from exc
+
+
+TRANSITION_FIELDS = {"version","phase","round","candidate","summary_sha256","summary_present",
+    "dispatch_sha256","prior_audit_sha256","policy_sha256","spec_sha256","risk","plan_sha256",
+    "parent_receipt_sha256","ready_receipt_sha256","host_parent_receipt_sha256","launch_id","transport"}
+def sha_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def transition_seal(receipt, envelope):
+    return dict(receipt, transition=envelope, transition_sha256=sha_bytes(quality.canonical(envelope)))
+
+def transition_read(receipt):
+    if type(receipt) is not dict:raise Blocked("Invalid remediation receipt")
+    e=receipt.get("transition")
+    if (type(e) is not dict or set(e)!=TRANSITION_FIELDS or type(e.get("version")) is not int or e.get("version")!=1
+            or sha_bytes(quality.canonical(e))!=receipt.get("transition_sha256")):
+        raise Blocked("Missing or altered canonical remediation transition; replan")
+    hashes=("candidate","summary_sha256","dispatch_sha256","prior_audit_sha256","policy_sha256","spec_sha256","parent_receipt_sha256")
+    if (not all(type(e[k]) is str and re.fullmatch("[a-f0-9]{64}",e[k]) for k in hashes)
+            or type(e["summary_present"]) is not bool or type(e["round"]) is not int or e["round"]<2
+            or e["risk"] not in quality.TIERS or e["round"]!=receipt.get("round") or e["risk"]!=receipt.get("quality_risk")
+            or (e["plan_sha256"] is not None and (type(e["plan_sha256"]) is not str or not re.fullmatch("[a-f0-9]{64}",e["plan_sha256"])))):
+        raise Blocked("Malformed remediation transition identity")
+    phase=e["phase"]
+    if phase in ("correction-ready","audit-ready"):
+        if any(e[k] is not None for k in ("ready_receipt_sha256","host_parent_receipt_sha256","launch_id","transport")):
+            raise Blocked("Ready transition carries an in-flight identity")
+    elif phase in ("correction-inflight","audit-inflight","correction-host-inflight","audit-host-inflight"):
+        if (type(e["ready_receipt_sha256"]) is not str or not re.fullmatch("[a-f0-9]{64}",e["ready_receipt_sha256"])
+                or type(e["launch_id"]) is not str or not re.fullmatch("[a-f0-9]{32}",e["launch_id"])
+                or e["transport"] not in ("local","bridge") or (phase.endswith("host-inflight") and e["transport"]!="bridge")):
+            raise Blocked("Invalid consumed transition identity")
+    elif phase not in ("terminal-replan","terminal-accepted","terminal-hold"):
+        raise Blocked("Unknown remediation transition phase")
+    if phase.endswith("host-inflight"):
+        if type(e["host_parent_receipt_sha256"]) is not str or not re.fullmatch("[a-f0-9]{64}",e["host_parent_receipt_sha256"]):
+            raise Blocked("Host claim has no consumed client receipt identity")
+    elif e["host_parent_receipt_sha256"] is not None:
+        raise Blocked("Unexpected host-claim identity")
+
+    return e
+
+def transition_make(state, receipt, phase, *, candidate, summary_sha, present, dispatch_sha, audit_sha, plan_sha):
+    pin=state["pin"]["quality"]
+    return {"version":1,"phase":phase,"round":receipt["round"],"candidate":candidate,
+        "summary_sha256":summary_sha,"summary_present":present,"dispatch_sha256":dispatch_sha,
+        "prior_audit_sha256":audit_sha,"policy_sha256":pin["policy_sha256"],"spec_sha256":pin["spec_sha256"],
+        "risk":receipt["quality_risk"],"plan_sha256":plan_sha,
+        "parent_receipt_sha256":sha_bytes(read(state["receipt_path"]) or b""),
+        "ready_receipt_sha256":None,"host_parent_receipt_sha256":None,"launch_id":None,"transport":None}
+
+def transition_archive_path(state, digest):
+    root=Path(str(pin_location(state))+".transitions")
+    if (root.is_symlink() or root.resolve()!=root or not isinstance(digest,str)
+            or not re.fullmatch("[a-f0-9]{64}",digest)):
+        raise Blocked("Unsafe transition archive identity")
+    return root/digest
+
+
+def archive_transition_receipt(state, raw):
+    need=transition_archive_path(state,sha_bytes(raw))
+    need.parent.mkdir(exist_ok=True)
+    if need.exists() or need.is_symlink():
+        if quality_bytes(need)!=raw:raise Blocked("Changed archived transition receipt")
+    else:
+        try:
+            with need.open("xb") as f:f.write(raw)
+        except FileExistsError:
+            if quality_bytes(need)!=raw:raise Blocked("Changed archived transition receipt")
+    return need
+
+
+def verify_transition_archive(state,e):
+    refs={}
+    for key in ("parent_receipt_sha256","ready_receipt_sha256","host_parent_receipt_sha256"):
+        d=e[key]
+        if d is not None:
+            raw=quality_bytes(transition_archive_path(state,d))
+            if raw is None or sha_bytes(raw)!=d:
+                raise Blocked("Missing or changed prior transition receipt archive")
+            try:refs[key]=quality.parse(raw)
+            except ValueError as exc:raise Blocked("Malformed archived transition receipt") from exc
+    parent=refs["parent_receipt_sha256"]
+    if type(parent) is not dict or parent.get("quality_risk") not in quality.TIERS or quality.tier(parent["quality_risk"])>quality.tier(e["risk"]):
+        raise Blocked("Archived transition risk lineage cannot be weakened")
+    if e["phase"]=="correction-ready":
+        if (parent.get("round")!=e["round"]-1 or parent.get("candidate")!=e["candidate"]
+                or parent.get("summary_hash")!=e["summary_sha256"] or parent.get("audit_started") is not True):
+            raise Blocked("Correction transition parent does not identify the audited candidate")
+    if e["phase"]=="audit-ready":
+        prior=transition_read(parent)
+        if (prior["phase"] not in ("correction-inflight","correction-host-inflight","audit-inflight","audit-host-inflight")
+                or any(prior[k]!=e[k] for k in ("round","dispatch_sha256","policy_sha256","spec_sha256","plan_sha256"))):
+            raise Blocked("Audit transition parent does not identify the consumed correction/audit")
+    if e["ready_receipt_sha256"] is not None:
+        ready=transition_read(refs["ready_receipt_sha256"])
+        label=e["phase"].split("-")[0]
+        if (ready["phase"]!=label+"-ready"
+                or any(ready[k]!=e[k] for k in ("round","candidate","summary_sha256","summary_present","dispatch_sha256",
+                       "prior_audit_sha256","policy_sha256","spec_sha256","parent_receipt_sha256"))
+                or quality.tier(ready["risk"])>quality.tier(e["risk"])
+                or (label=="audit" and ready["plan_sha256"]!=e["plan_sha256"])):
+            raise Blocked("Consumed transition differs from archived ready inputs")
+    if e["host_parent_receipt_sha256"] is not None:
+        client=refs["host_parent_receipt_sha256"]; prior=transition_read(client)
+        if host_claim_value(client,prior)["transition"]!=e:
+            raise Blocked("Claimed host phase differs from archived client launch")
+
+
+def verify_transition_inputs(state, receipt, e, number, role):
+    """One canonical observation of active dispatch/candidate/evidence before a role (and again before launch)."""
+    verify_transition_archive(state,e)
+    pin=check_quality_config(state)
+    if (e["round"]!=number or e["policy_sha256"]!=pin["policy_sha256"] or e["spec_sha256"]!=pin["spec_sha256"]
+            or e["risk"]!=receipt["quality_risk"]):
+        raise Blocked("Remediation transition policy, risk or round changed")
+    summary=read(state["paths"]["summary"])
+    if (summary is not None)!=e["summary_present"] or (summary is not None and sha_bytes(summary)!=e["summary_sha256"]):
+        raise Blocked("Remediation summary presence or bytes changed")
+    if sha_bytes(read(state["paths"]["dispatch"]) or b"")!=e["dispatch_sha256"] or sha_bytes(read(state["paths"]["audit"]) or b"")!=e["prior_audit_sha256"]:
+        raise Blocked("Remediation active dispatch or prior audit changed")
+    actual=candidate_id(dict(state,round=number-1 if role=="implement" else number),
+                        pinned_git(state,"rev-parse","HEAD"),candidate_tree(state,repo=state),e["summary_sha256"])
+    if actual!=e["candidate"]:
+        raise Blocked("Remediation audited candidate changed before role; replan")
+    if role=="implement":
+        original=receipt.get("remediation")
+        expect={"candidate":e["candidate"],"summary_sha256":e["summary_sha256"],"summary_present":e["summary_present"],
+                "audit_sha256":e["prior_audit_sha256"],"dispatch_sha256":e["dispatch_sha256"]}
+        if original!=expect or not receipt.get("awaiting_summary"):
+            raise Blocked("Remediation provenance differs from canonical transition")
+    else:
+        if (not e["summary_present"] or receipt.get("candidate")!=e["candidate"]
+                or receipt.get("summary_hash")!=e["summary_sha256"] or receipt.get("prior_audit")!=e["prior_audit_sha256"]
+                or sha_bytes(receipt.get("dispatch","").encode())!=e["dispatch_sha256"]
+                or receipt.get("remediation_plan_sha256")!=e["plan_sha256"]):
+            raise Blocked("Corrective implementation receipt differs from canonical transition")
+
+def verify_transition_role(state, receipt, number, receipt_path, bridge_launch):
+    """Ready is coordinator-only; a consumed bridge request is host-only and exact-once."""
+    role=state["role"]
+    e=transition_read(receipt)
+    label="correction" if role=="implement" else "audit"
+    expected=label+("-inflight" if bridge_launch is not None else "-ready")
+    if (e["phase"]!=expected or (bridge_launch is not None and
+            (e["transport"]!="bridge" or e["launch_id"]!=bridge_launch))):
+        raise Blocked("Wrong or consumed remediation transition; do not restart")
+    if role=="implement" and number>2:
+        raise Blocked("One quality remediation attempt: replan")
+    verify_transition_inputs(state,receipt,e,number,role)
+    path=Path(str(pin_location(state))+f".remediation-{number}.json")
+    plan,plan_sha,module=load_remediation_plan(path,e["plan_sha256"])
+    if role=="implement":
+        original=receipt["remediation"]
+        binding=dict(original,round=number,receipt_sha256=e["ready_receipt_sha256"] if bridge_launch is not None else sha_bytes(read(receipt_path) or b""),
+                     policy_sha256=e["policy_sha256"],spec_sha256=e["spec_sha256"],quality_risk=e["risk"])
+        try: module.check_plan(plan,binding,[c["id"] for c in state["pin"]["quality"]["spec"]["cases"]])
+        except (ValueError,TypeError,KeyError,OSError) as exc: raise Blocked(f"Remediation plan blocked: {exc}") from exc
+        state["remediation_plan_path"]=path
+    else:
+        if not e["plan_sha256"]: raise Blocked("Missing corrected implementation plan identity")
+        state["remediation_audit_plan"]=plan
+        state["remediation_audit_plan_path"]=path
+    state.update(remediation_plan_sha256=plan_sha,transition=e,
+                 transition_receipt_sha256=sha_bytes(read(receipt_path) or b""),transition_bridge_host=bridge_launch is not None)
+
+def transition_current(state, *, before_role=False):
+    """Re-read protected receipt and bound plan/artifacts; optionally recompute active worktree."""
+    raw=read(state["receipt_path"]) or b""
+    if sha_bytes(raw)!=state["transition_receipt_sha256"]:
+        raise Blocked("Remediation receipt changed between transitions")
+    receipt=json.loads(raw)
+    e=transition_read(receipt)
+    if e!=state["transition"]: raise Blocked("Remediation envelope changed")
+    verify_transition_archive(state,e)
+    path=state.get("remediation_plan_path") or state.get("remediation_audit_plan_path")
+    load_remediation_plan(path,state["remediation_plan_sha256"])
+    if before_role:
+        verify_transition_inputs(state,receipt,e,state["round"],state["role"])
+    return receipt,e
+
+def transition_write(state, receipt, e):
+    receipt=transition_seal(receipt,e)
+    raw=quality.canonical(receipt)
+    old=read(state["receipt_path"])
+    if not old:raise Blocked("Missing preceding transition receipt")
+    archive_transition_receipt(state,old)
+    verify_transition_archive(state,e)
+    # Write whole canonical receipt atomically within protected single-writer
+    # state, not an OS-level multi-writer transaction.
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=state["receipt_path"].parent,delete=False) as f:
+        f.write(raw);f.flush();os.fsync(f.fileno())
+        temp=Path(f.name)
+    try:os.replace(temp,state["receipt_path"])
+    finally:
+        if temp.exists():temp.unlink()
+    state.update(transition=e,transition_receipt_sha256=sha_bytes(raw))
+
+def transition_consume(state, transport):
+    receipt,e=transition_current(state,before_role=True)
+    check_protected(state)
+    if not e["phase"].endswith("-ready"):
+        raise Blocked("Remediation transition already consumed")
+    risk=quality.TIERS[state["quality_risk"]] if state["role"]=="audit" else e["risk"]
+    if quality.tier(risk)<quality.tier(e["risk"]):raise Blocked("Remediation risk cannot decrease")
+    e=dict(e,phase=e["phase"].replace("-ready","-inflight"),risk=risk,plan_sha256=state["remediation_plan_sha256"],
+           ready_receipt_sha256=state["transition_receipt_sha256"],launch_id=state["launch_id"],transport=transport)
+    receipt["quality_risk"]=risk
+    if state["role"]=="audit":receipt["audit_started"]=True
+    transition_write(state,receipt,e)
+    state["protected"]=fingerprint(protected_paths(state))
+
+def host_claim_value(receipt,e):
+    if e["transport"]!="bridge" or e["phase"] not in ("correction-inflight","audit-inflight"):
+        raise Blocked("Wrong or replayed host continuation")
+    return transition_seal(receipt,dict(e,phase=e["phase"].replace("-inflight","-host-inflight"),host_parent_receipt_sha256=sha_bytes(quality.canonical(receipt))))
+
+def claim_bridge_transition(state):
+    """Host-only at connector boundary; ordinary launcher cannot enter this phase."""
+    if not state.get("transition"): return
+    if not state.get("transition_bridge_host"):
+        mark_attempt(state)
+        return
+    receipt,e=transition_current(state,before_role=True)
+    check_protected(state)
+    if e["launch_id"]!=state["launch_id"]:raise Blocked("Wrong host launch identity")
+    new=host_claim_value(receipt,e)
+    transition_write(state,new,new["transition"])
+    state["protected"]=fingerprint(protected_paths(state))
+
+def adopt_bridge_transition(state):
+    """Client accepts only the exact deterministic host claim, not arbitrary protected edits."""
+    if not state.get("transition"):return
+    old=state["transition_consumed_receipt"]
+    expected=host_claim_value(old,state["transition"])
+    raw=read(state["receipt_path"]) or b""
+    if raw!=quality.canonical(expected):raise Blocked("Missing, stale or mismatched host remediation claim")
+    e=expected["transition"]
+    verify_transition_archive(state,e)
+    now=fingerprint(protected_paths(state))
+    path=str(state["receipt_path"])
+    claim=str(transition_archive_path(state,e["host_parent_receipt_sha256"]))
+    expected_protected=dict(state["protected"])
+    expected_protected[path]=sha_bytes(raw);expected_protected[claim]=e["host_parent_receipt_sha256"]
+    if now!=expected_protected:
+        raise Blocked("Protected evidence changed during host handoff")
+    state.update(transition=e,transition_receipt_sha256=sha_bytes(raw),protected=now)
+
+def verify_transition_outcome(state, reply):
+    if not state.get("transition"):return
+    _,e=transition_current(state)
+    if e["launch_id"]!=state["launch_id"] or e["phase"] not in ("correction-inflight","audit-inflight","correction-host-inflight","audit-host-inflight"):
+        raise Blocked("Remediation outcome not bound to in-flight launch")
+    if e["transport"]=="bridge" and not e["phase"].endswith("host-inflight"):
+        raise Blocked("No verified host claim")
+    if state["role"]=="implement":
+        if sha_bytes(read(state["paths"]["dispatch"]) or b"")!=e["dispatch_sha256"] or sha_bytes(read(state["paths"]["audit"]) or b"")!=e["prior_audit_sha256"]:
+            raise Blocked("Corrective implementation changed active dispatch/prior audit")
+    elif reply.get("verdict")!="remediation_needed":
+        if (sha_bytes(read(state["paths"]["dispatch"]) or b"")!=e["dispatch_sha256"]
+                or sha_bytes(read(state["paths"]["summary"]) or b"")!=e["summary_sha256"]):
+            raise Blocked("Corrective audit changed active dispatch/summary")
+    # New audit/summary was independently verified by existing handoff identity
+    # and status-only Git closure rules; the prior audit SHA stays in envelope.
+
+
+def task_state(role, worktree, slug, *, bridge_launch=None, snapshot_runtime=SNAPSHOT_RUNTIME_LEGACY):
     """Check that the role is being sent to a task worktree with a current dispatch."""
+    require_runtime_route(snapshot_runtime)
     if role not in (*ROLES, 'pin'):
         raise Blocked(f'Unknown role {role!r}')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}', slug):
@@ -691,21 +1112,36 @@ def task_state(role, worktree, slug):
                           f'{Path(__file__).resolve()} pin --worktree {tree} --slug {slug}')
         state['pin'] = new_pin(state)
         write_pin(state, state['pin'])
+    check_quality_config(state)
     if role == 'audit':
         # Refused before launch, so no auditor reviews, and no closure commits, a task already marked done.
         check_task_open(state, 'The implementation')
     if role != 'pin':
         number = handoff_round(state['dispatch'], 'Dispatch', slug)
+        pinned_quality = state['pin'].get('quality')
+        if pinned_quality and number > 1 + pinned_quality['policy']['max_remediation_rounds']:
+            raise Blocked('Quality remediation round cap reached; replan, never downgrade acceptance')
         receipt_path = Path(str(pin_location(state)) + '.round')
-        receipt = json.loads(read(receipt_path) or b'{}')
+        if pinned_quality and number > 1:
+            try:
+                receipt=quality.parse(quality_bytes(receipt_path))
+                if type(receipt) is not dict:raise ValueError("invalid remediation receipt")
+            except ValueError as exc:raise Blocked("Malformed corrective round receipt") from exc
+        else:receipt = json.loads(read(receipt_path) or b'{}')
         if number != receipt.get('round', state['pin'].get('round', number)):
+            if pinned_quality:
+                raise Blocked('Opt-in quality policy requires a launcher-verified remediation receipt')
             check_native_remediation(state, receipt, number)
         state.update(round=number, receipt=receipt, receipt_path=receipt_path,
-                     launch_id=uuid4().hex, summary=read(paths['summary']))
+                     launch_id=bridge_launch or uuid4().hex, summary=read(paths['summary']))
+        if pinned_quality and number > 1:
+            verify_transition_role(state,receipt,number,receipt_path,bridge_launch)
+
     state['protected'] = fingerprint(protected_paths(state))
     if role == 'audit':
         # Exactly what the auditor is about to review, so a credited commit can be tied back to it.
         state['candidate'] = candidate_tree(state)
+        state['quality_risk'] = quality_risk(state, state['candidate'])
         source = state['pin']['task_source']
         state['task_source_content'] = read(tree / source) if source else None
     return state
@@ -747,6 +1183,52 @@ def role_prompt(role, skill_instruction, dispatch, tree, branch, state=None):
             if state and state['approved']:
                 prompt += ' The owner approved this exact candidate visually.'
             prompt += ' On acceptance follow the audit closure rules. Record Closure: committed and the SHA only after closure.'
+    if state and state.get("remediation_plan_path"):
+        prompt += (f' Read the coordinator-owned checked remediation plan {state["remediation_plan_path"]} '
+                   'and implement only its selected correction; preserve unchanged acceptance cases and measured budgets. '
+                   'Do not modify the protected plan, rerun unrelated valid evidence or choose a different design.')
+    if state and state['pin'].get('quality'):
+        prompt += (' The project opted into ADL quality policy v1. Follow the pinned acceptance matrix in '
+                   f'{quality_path(state)}. Never edit the policy or matrix. '
+                   'Risk may rise on the actual diff, never fall. Do not count skipped or mocked runtime checks '
+                   'as passing. If evidence is insufficient, report Cannot verify; do not mark done or commit.')
+        if role == 'audit':
+            plan = state.get("remediation_audit_plan")
+            if plan and plan["triage"]["correction"]["structural"]:
+                prompt += (f' Before Accepted/commit, independently measure the actual candidate against each protected '
+                           f'remediation budget in {state["remediation_audit_plan_path"]}. Write {quality_root(state) / "remediation-measurements.json"} with version:1, '
+                           f'candidate:{state["candidate_id"]}, launch:{state["launch_id"]}, plan_sha256:{state["remediation_plan_sha256"]}, '
+                           'measurements object keyed by exact metric IDs, each {value,artifact,sha256} of observed evidence '
+                           'in this launch directory. Use same units, direction and scope; unknown or worse than selected '
+                           'design, baseline or limit means Cannot verify, not Accepted. ')
+            pinned_quality = state['pin']['quality']
+            preflight = [sys.executable, str(Path(__file__).resolve().with_name('quality.py')),
+                         'check-receipts', '--spec', str(quality_path(state)),
+                         '--spec-sha256', pinned_quality['spec_sha256'],
+                         '--policy-sha256', pinned_quality['policy_sha256'],
+                         '--launch', state['launch_id'], '--candidate', state['candidate_id'],
+                         '--risk', quality.TIERS[state['quality_risk']], '--evidence-root', str(quality_root(state))]
+            if plan and plan["triage"]["correction"]["structural"]:
+                preflight.extend(["--remediation-plan", str(state["remediation_audit_plan_path"]),
+                                  "--remediation-plan-sha256", state["remediation_plan_sha256"]])
+
+            if state["quality_risk"] == quality.tier("R1") and quality.shared_r1_module(pinned_quality["spec"]) is not None:
+                prompt += (' Pinned structured R1 observations: use r1_observe.py once per pinned argv group '
+                           'inside your existing auditor sandbox; it records actual structured stdout and emits distinct case receipt rows. '
+                           'Use the exact spec/launch/candidate/worktree/evidence-root from this task. No duplicated command or extra harness '
+                           'to recreate observations. Inspect case mapping and run targeted checks for uncovered criteria. ')
+            prompt += (f' The computed minimum risk is {quality.TIERS[state["quality_risk"]]}. '
+                       f'Save independent observed evidence in {quality_root(state)}. '
+                       'Before accepting or committing, create receipts.json in that exact directory with '
+                       'version:1, launch (Handoff ID), candidate (Candidate), risk (R0..R3), and cases array. '
+                       'Each pinned case needs {id (stable case ID from immutable matrix), execution (source/test/runtime '
+                       'as policy requires), result:"observed_pass", artifact (unique relative output filename), '
+                       'sha256 (SHA256 of the actual output file bytes)}. All required cases must be independently '
+                       'observed now. Never fabricate evidence or reuse another launch. If a higher risk floor '
+                       'needs cases missing from the pin, report Cannot verify and request re-dispatch. '
+                       'Before writing Accepted or committing run the read-only receipt preflight: '
+                       + shlex.join(preflight) + '. If it fails, fix the evidence only when you can '
+                       'truthfully substantiate the same candidate. This is not a request to change product code.')
     if state:
         prompt += identity_prompt(state['launch_id'], state.get('candidate_id'))
     return prompt
@@ -825,6 +1307,8 @@ def verify_outcome(state, failure=None):
         try:
             check_git_integrity(state, failed=failure is not None)
             reply = None if failure else verified_handoff(state)
+            if reply is not None:
+                verify_transition_outcome(state, reply)
         finally:
             # And after the last one, so a change made while the checks ran is not missed.
             check_protected(state)
@@ -926,12 +1410,16 @@ def verified_handoff(state):
         raise Blocked('Missing or replayed handoff ID')
     dispatch = read(state['paths']['dispatch'])
     state['outcome'] = outcome
+    check_quality_config(state)
     if state['role'] == 'implement':
         if dispatch != state['dispatch']:
             raise Blocked('Implementation changed the dispatch')
         check_summary(state, outcome)
-        reply['candidate'] = candidate_id(state, head, candidate_tree(state, repo=state),
-                                          hashlib.sha256(outcome).hexdigest())
+        snapshot = candidate_tree(state, repo=state)
+        risk = quality_risk(state, snapshot)
+        if risk is not None:
+            reply['quality'] = {'risk': quality.TIERS[risk], 'readiness': 'implementation_candidate'}
+        reply['candidate'] = candidate_id(state, head, snapshot, hashlib.sha256(outcome).hexdigest())
         return reply
     if (handoff_round(outcome, 'Audit', state['slug']) != state['round']
             or field(text, 'Candidate') != [state['candidate_id']]):
@@ -944,6 +1432,22 @@ def verified_handoff(state):
         raise Blocked('Audit changed its implementation summary')
     if verdict is None or len(field(text, 'Verdict')) != 1:
         raise Blocked('The audit record has no single Verdict of Accepted, Remediation needed or Cannot verify')
+    if verdict == 'accepted':
+        quality_result = quality_audit(state)
+        plan = state.get("remediation_audit_plan")
+        if plan and plan["triage"]["correction"]["structural"]:
+            try:
+                plan, _, module = load_remediation_plan(state["remediation_audit_plan_path"], state["remediation_plan_sha256"])
+                root = quality_root(state)
+                raw = quality_bytes(root / "remediation-measurements.json")
+                module.check_measurements(plan, quality.parse(raw), candidate=state["candidate_id"],
+                    launch=state["launch_id"], plan_sha=state["remediation_plan_sha256"], evidence_root=root)
+                quality_result["remediation_measurements_sha256"] = hashlib.sha256(raw).hexdigest()
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                raise Blocked(f"Remediation actual budget proof blocked: {exc}; preserve candidate, no closure credit") from exc
+
+        if quality_result is not None:
+            reply['quality'] = quality_result
     reply['verdict'] = state['verdict'] = verdict
 
     def source_unchanged(outcome):
@@ -1102,36 +1606,71 @@ def end_process_group(pid):
 
 
 def save_verified(state, record):
-    # Only after both protected-file checks. A new round needs its own summary.
-    if state['role'] == 'implement':
-        receipt = {'round': state['round'], 'candidate': record['candidate'],
-                   'dispatch': state['dispatch'].decode(errors='replace'),
-                   'summary_hash': hashlib.sha256(state['outcome']).hexdigest(),
-                   'prior_audit': hashlib.sha256(read(state['paths']['audit']) or b'').hexdigest()}
-    elif record['verdict'] == 'remediation_needed':
-        receipt = {'round': state['round'] + 1, 'awaiting_summary': True}
+    # Only after protected-file checks. Preserve the ordinary receipt contract.
+    corrective=state.get("transition")
+    if state['role']=='implement':
+        receipt={'round':state['round'],'candidate':record['candidate'],
+                 'dispatch':state['dispatch'].decode(errors='replace'),
+                 'summary_hash':sha_bytes(state['outcome']),
+                 'prior_audit':sha_bytes(read(state['paths']['audit']) or b'')}
+        if corrective: receipt["remediation_plan_sha256"]=state["remediation_plan_sha256"]
+    elif record['verdict']=='remediation_needed':
+        receipt={'round':state['round']+1,'awaiting_summary':True}
+        if state["pin"].get("quality"):
+            receipt["remediation"]={"candidate":state["candidate_id"],"summary_sha256":sha_bytes(state["summary"]),
+                "summary_present":read(state["paths"]["summary"]) is not None,
+                "audit_sha256":sha_bytes(state["outcome"]),"dispatch_sha256":sha_bytes(read(state["paths"]["dispatch"]) or b"")}
     else:
-        record['candidate'] = state['candidate_id']
-        if record.get('closure') == 'pending_visual':
+        record['candidate']=state['candidate_id']
+        if record.get('closure')=='pending_visual':
             pending_path(state).write_bytes(state['candidate_id'].encode())
-        elif state['approved'] and record.get('closure') in ('committed', 'no_commit'):
+        elif state['approved'] and record.get('closure') in ('committed','no_commit'):
             pending_path(state).unlink()
-        if record.get('audited_commit'):
-            record_closure(state, record['audited_commit'])
+        if record.get('audited_commit'):record_closure(state,record['audited_commit'])
+        if not corrective:return
+        # Audit accepted/deferred/cannot-verify can never silently re-open a
+        # consumed phase. Only verified deferred visual closure may become ready.
+        receipt=dict(state["receipt"])
+        receipt["quality_risk"]=quality.TIERS[state["quality_risk"]]
+        receipt["prior_audit"]=sha_bytes(state["outcome"])
+        phase="audit-ready" if record.get("closure")=="pending_visual" else ("terminal-accepted" if record.get("verdict")=="accepted" else "terminal-hold")
+        env=transition_make(state,receipt,phase,candidate=corrective["candidate"],
+            summary_sha=corrective["summary_sha256"],present=True,dispatch_sha=corrective["dispatch_sha256"],
+            audit_sha=receipt["prior_audit"],plan_sha=corrective["plan_sha256"])
+        transition_write(state,receipt,env);return
+    if state['pin'].get('quality'):
+        receipt['quality_risk']=record.get('quality',{}).get('risk',state.get('receipt',{}).get('quality_risk',state['pin']['quality']['spec']['risk']))
+        if state.get('quality_risk') is not None:
+            receipt['quality_risk']=quality.TIERS[max(quality.tier(receipt['quality_risk']),state['quality_risk'])]
+    if state["pin"].get("quality") and receipt.get("remediation"):
+        original=receipt["remediation"]
+        phase="terminal-replan" if corrective else "correction-ready"
+        env=transition_make(state,receipt,phase,candidate=original["candidate"],summary_sha=original["summary_sha256"],
+            present=original["summary_present"],dispatch_sha=original["dispatch_sha256"],audit_sha=original["audit_sha256"],plan_sha=None)
+        transition_write(state,receipt,env)
+    elif corrective and state["role"]=="implement":
+        env=transition_make(state,receipt,"audit-ready",candidate=receipt["candidate"],summary_sha=receipt["summary_hash"],
+            present=True,dispatch_sha=corrective["dispatch_sha256"],audit_sha=receipt["prior_audit"],plan_sha=corrective["plan_sha256"])
+        transition_write(state,receipt,env)
+    else:state['receipt_path'].write_text(json.dumps(receipt))
+
+
+def mark_attempt(state, transport="local"):
+    """Consume one validated corrective transition; ordinary receipts unchanged."""
+    if state.get("transition"):
+        transition_consume(state,transport)
+        if transport=="bridge":
+            state["transition_consumed_receipt"]=json.loads(read(state["receipt_path"]))
         return
-    state['receipt_path'].write_text(json.dumps(receipt))
-
-
-def mark_attempt(state):
-    """Invalidate prior evidence only once the session is ready to start."""
-    if state['role'] == 'implement':
-        receipt = {'round': state['round']}
+    if state['role']=='implement':
+        receipt={'round':state['round']}
+        if state['pin'].get('quality'):
+            receipt['quality_risk']=state.get('receipt',{}).get('quality_risk',state['pin']['quality']['spec']['risk'])
     elif state['receipt'].get('candidate'):
-        receipt = dict(state['receipt'], audit_started=True)
-    else:
-        return
+        receipt=dict(state['receipt'],audit_started=True)
+    else:return
     state['receipt_path'].write_text(json.dumps(receipt))
-    state['protected'] = fingerprint(protected_paths(state))
+    state['protected']=fingerprint(protected_paths(state))
 
 
 def run_local(args, state):
@@ -1190,6 +1729,10 @@ def run_local(args, state):
             reason += ('. The provider denied these actions in its non-interactive session: '
                        + ', '.join(record['denied_actions']))
         record.update(status='blocked', reason=reason)
+        if state.get('quality_mandatory_case_failed'):
+            record['quality_status'] = 'mandatory_case_failed'
+        elif state.get('quality_receipt_blocked'):
+            record['quality_status'] = 'receipt_blocked'
     if 'unexpected_files' in state:
         # Reported on its own, whatever the outcome; ordinary caches are left out and nothing blocks on it.
         record['unexpected_files'] = state['unexpected_files']
@@ -1199,12 +1742,17 @@ def run_local(args, state):
 
 def bridge_acknowledgement(state, verified):
     """Both sides independently identify the exact launch, evidence and outcome."""
-    return {'launch_id': state['launch_id'], 'role': state['role'], 'slug': state['slug'],
-            'round': state['round'], 'worktree': str(state['tree']), 'branch': state['branch'],
-            'candidate': state.get('candidate_id') or verified['candidate'],
-            'handoff_sha256': hashlib.sha256(state['outcome']).hexdigest(),
-            'verdict': verified.get('verdict'), 'closure': verified.get('closure'),
-            'audited_commit': verified.get('audited_commit')}
+    identity = {'launch_id': state['launch_id'], 'role': state['role'], 'slug': state['slug'],
+                'round': state['round'], 'worktree': str(state['tree']), 'branch': state['branch'],
+                'candidate': state.get('candidate_id') or verified['candidate'],
+                'handoff_sha256': hashlib.sha256(state['outcome']).hexdigest(),
+                'verdict': verified.get('verdict'), 'closure': verified.get('closure'),
+                'audited_commit': verified.get('audited_commit')}
+    # Both host and client verified the same quality attestation; retain it in
+    # the benchmark acknowledgement while preserving exact legacy identity.
+    if 'quality' in verified:
+        identity['quality'] = verified['quality']
+    return identity
 
 
 def run_bridge(args, state, directory):
@@ -1217,13 +1765,14 @@ def run_bridge(args, state, directory):
                                    'effort': args.effort, 'worktree': str(state['tree']), 'slug': args.slug,
                                    'launch_id': state['launch_id'], 'candidate': state.get('candidate_id'),
                                    'no_commit': args.no_commit}))
-    mark_attempt(state)
+    mark_attempt(state,"bridge")
     pending.replace(request)
     while time.monotonic() < deadline:
         if reply.is_file():
             result = json.loads(reply.read_text())
             if result.get('status') != 'provisional':
                 raise Blocked(result.get('reason') or 'Bridge rejected the handoff')
+            adopt_bridge_transition(state)
             verified = verify_outcome(state)
             identity = bridge_acknowledgement(state, verified)
             if result.get('identity') != identity:
@@ -1241,6 +1790,8 @@ def run_bridge(args, state, directory):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('role', choices=(*ROLES, 'pin'))
+    parser.add_argument('--snapshot-runtime', choices=(SNAPSHOT_RUNTIME_LEGACY, SNAPSHOT_RUNTIME_PROTECTED),
+                        default=SNAPSHOT_RUNTIME_LEGACY, help='Protected mode requires an integrated host transport')
     parser.add_argument('--provider', choices=PROVIDERS, help='Required for implement and audit')
     parser.add_argument('--worktree', required=True, help='The task worktree recorded in the dispatch')
     parser.add_argument('--slug', required=True, help='The dispatch slug')
@@ -1255,6 +1806,7 @@ def main(argv=None):
     if args.role != 'pin' and not args.provider:
         parser.error(f'{args.role} needs --provider')
     try:
+        require_runtime_route(args.snapshot_runtime)
         check_platform()
         if args.role != 'audit' and (args.approve_visual or args.no_commit):
             raise Blocked('Closure decisions apply only to audit')

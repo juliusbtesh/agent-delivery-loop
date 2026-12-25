@@ -5,6 +5,15 @@ description: Set up a delivery workflow in a new or existing project. Discover a
 
 # Delivery Setup
 
+### Optional quality policy v1 pilot
+
+When the owner opts into the pilot, reconcile existing project invariants into
+a reviewed, committed root `ADL_POLICY.json` following the repository's
+`QUALITY-POLICY.md`. This is an additional lower bound, never a substitute
+for project rules, release approvals or independent audit. Do not enable it,
+commit it, or update a live installed skill without the specified adoption
+approval. A policy change is a separately reviewed task.
+
 Set up the delivery loop for the repository the user names, or the current repository if none is named. The reusable delivery skills describe the protocol; the project owns its task source, checks, invariants, and release rules. Do not copy another project's choices into this one.
 
 First determine whether the target is an established project, a partly initialized project, or an empty folder. A folder is not empty merely because it has no commits: inspect hidden files and untracked content as well. Apply the existing-project discovery below to any material files already present; use the fresh-project path only when there are no project decisions to preserve. If the folder is not a Git repository, do not require Git history to begin setup.

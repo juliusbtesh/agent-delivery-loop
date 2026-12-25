@@ -5,6 +5,17 @@ description: Maintain a repository task backlog and prepare a current, scoped di
 
 # Delivery Backlog
 
+### Quality policy v1 opt-in
+
+If a committed root `ADL_POLICY.json` exists, prepare the matching ignored
+`<slug>.quality.json` next to the normal dispatch before the launcher pins the
+task. Follow `QUALITY-POLICY.md` in the ADL reference repository: identify
+risk tier and all material invariant cases, including failure, recovery,
+boundaries and applicable real integration evidence. Define exact checks and
+expected results, and match the policy hash. No agent may downgrade a project
+rule or change the pinned matrix during implementation or audit; re-dispatch
+when actual risk reveals a missing case.
+
 Use the project's existing task source. Read `AGENTS.md` and `AGENT_WORKFLOW.md` when present; the latter may identify the backlog, verification commands, and project invariants. If no workflow file exists, locate the actual backlog before editing it. Do not invent a second source of truth. If the project has no task source and the user asks to add a task, create a simple `BACKLOG.md` after checking for an existing tracker; a view request alone does not create one.
 
 ## Invocation

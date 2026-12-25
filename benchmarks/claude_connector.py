@@ -92,7 +92,7 @@ class Claude:
     def launch(self, repo, root, prompt):
         return [sys.executable, __file__, 'stream', *self.argv(root, prompt)]
 
-    def argv(self, root, prompt):
+    def argv(self, root, prompt, *, local_role_scope=None, inference_only=False):
         settings = {
             'sandbox': {
                 'enabled': True, 'failIfUnavailable': True, 'allowUnsandboxedCommands': False,
@@ -103,22 +103,55 @@ class Claude:
             'disableAllHooks': True,
             'autoMemoryEnabled': False,
         }
+        # Direct scheduled role reuses the native connector's existing policy,
+        # but never receives its broader benchmark write or agent-tool scope.
+        # Scope values must be constructed by the authenticated host, not the
+        # role. This does not itself authenticate that host or prove confinement.
+        direct_tools = None
+        direct_allowed = None
+        if local_role_scope is not None:
+            if not self.bridge or self.roles:
+                raise ValueError('Direct scheduled role cannot have native child agents')
+            tree, writable, protected = local_role_scope
+            paths = (tree, *writable, *protected)
+            if (not isinstance(tree, Path) or not writable or not protected or tree not in writable
+                    or any(not isinstance(path, Path) or not path.is_absolute() or
+                           '..' in path.parts or not path.name for path in paths)):
+                raise ValueError('Incomplete canonical scheduled role scope')
+            settings['sandbox']['filesystem'] = {
+                'allowWrite': list(map(str, writable)),
+                'denyWrite': list(map(str, protected)),
+            }
+            settings['permissions'] = {'deny': [f'Edit(/{path})' for path in protected]
+                                       + [f'Write(/{path})' for path in protected]}
+            direct_tools = 'Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite'
+            direct_allowed = ['Bash', 'Glob', 'Grep', 'Read', 'Skill', 'TodoWrite',
+                              f'Edit(/{tree}/**)', f'Write(/{tree}/**)']
+        if inference_only:
+            if not self.bridge or self.roles or local_role_scope is not None:
+                raise ValueError('Inference-only connector cannot load agent or worker scope')
+            # CLI reference documents --tools "" as disabling all built-ins.
+            # Actual installed init tools=[] and zero tool events remain
+            # mandatory; argv alone is not an observed enforcement proof.
+            settings['sandbox']['filesystem'] = {'allowWrite': []}
         agents = {}
-        for role, settings in self.roles.items():
+        for role, role_settings in self.roles.items():
             if role != 'coordinator':
                 skill = 'delivery-' + role
                 agents['adl-' + role] = {
                     'description': f'ADL {role} role for the current delivery handoff.',
                     'prompt': f'Invoke the {skill} skill and follow it for the assigned handoff.',
-                    'model': settings['model'], 'effort': settings['reasoning'],
+                    'model': role_settings['model'], 'effort': role_settings['reasoning'],
                 }
         role_args = ['--agents', json.dumps(agents)] if agents else []
-        tools = TOOLS.removeprefix('Agent,') if self.bridge else TOOLS
+        tools = direct_tools or (TOOLS.removeprefix('Agent,') if self.bridge else TOOLS)
+        tool_args = ['--tools', '', '--disallowedTools', 'mcp__*'] if inference_only else [
+            '--tools', tools, '--allowedTools', *(direct_allowed or [tools])]
         return [self.executable,
                 '-p', '--verbose', '--output-format', 'stream-json', '--forward-subagent-text',
                 '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-chrome',
                 '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
-                '--tools', tools, '--allowedTools', tools,
+                *tool_args,
                 '--settings', json.dumps(settings, separators=(',', ':')),
                 '--model', self.settings['model'], '--effort', self.settings['reasoning'], *role_args, '--', prompt]
 
@@ -393,8 +426,12 @@ def successful_skill_calls(rows):
 
 def pinned_read(log, path, pinned):
     """Recognize a complete native Read response for an exact delegated skill path."""
+    return pinned_read_rows(load(log), path, pinned)
+
+
+def pinned_read_rows(rows, path, pinned):
     requested = set()
-    for row in load(log):
+    for row in rows:
         if row.get('parent_tool_use_id'):
             continue
         for block in (row.get('message') or {}).get('content') or []:
@@ -456,6 +493,89 @@ def merge_pinned_root_reads(log, checkout, skill_directory, pinned, observations
 
 def auth_environment():
     return {key: value for key, value in os.environ.items() if key not in ACCOUNT_OVERRIDES}
+
+
+def scheduled_role_environment(environment):
+    """Minimal process environment; no arbitrary token/proxy/provider overrides.
+
+    HOME is required for the existing subscription's legitimate sign-in.
+    Caller must separately prove native executor read isolation and bind the
+    exact tool binaries. This function neither reads nor copies credentials.
+    """
+    allowed = ('HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR')
+    return {key: environment[key] for key in allowed
+            if key in environment and type(environment[key]) is str}
+
+
+def prepare_scheduled_role(executable, model, effort, tree, writable, protected, prompt,
+                           environment):
+    """Build but do not launch a direct subscribed role using the existing connector.
+
+    The caller must be the authenticated host, not a worker or CLI assertion.
+    The returned argv/env is configuration only, never authorization.
+    """
+    if model not in ('claude-sonnet-5-5', 'claude-opus-5-5') or effort != 'medium':
+        raise ValueError('Unverified scheduled role model/effort')
+    if not isinstance(executable, Path) or not executable.is_absolute() or '..' in executable.parts:
+        raise ValueError('Scheduled role binary must be host-pinned and absolute')
+    connector = Claude(model, effort, bridge=True)
+    connector.executable = str(executable)
+    argv = connector.argv(tree, prompt, local_role_scope=(tree, tuple(writable), tuple(protected)))
+    return [sys.executable, __file__, 'stream', *argv], scheduled_role_environment(environment)
+
+
+def verify_scheduled_role(rows, role, model, *, pinned_skill=None):
+    """Validate exact root session, model and successful native skill evidence.
+
+    Only host-captured, immutable stream rows may be passed by the eventual
+    authenticated executor. The optional pinned skill pair is the exact
+    host-owned path and canonical text, checked using existing Read recognition.
+    No session ownership or cleanup authority is inferred from a transcript.
+    """
+    if role not in ('implement', 'audit') or model not in ('claude-sonnet-5-5', 'claude-opus-5-5'):
+        raise ValueError('Unverified scheduled role assignment')
+    if type(rows) is not list or not rows or not all(type(r) is dict for r in rows):
+        raise ValueError('Missing direct provider telemetry')
+    init = [r for r in rows if r.get('type') == 'system' and r.get('subtype') == 'init']
+    final = [r for r in rows if r.get('type') == 'result']
+    if len(init) != 1 or len(final) != 1 or rows[-1] != final[0]:
+        raise ValueError('Missing or ambiguous provider terminal session')
+    init, final = init[0], final[0]
+    sid = init.get('session_id')
+    if (type(sid) is not str or not sid or final.get('session_id') != sid
+            or init.get('model') != model or final.get('subtype') != 'success'
+            or final.get('is_error') is not False or final.get('permission_denials')
+            or any(r.get('parent_tool_use_id') or
+                   (r.get('session_id') is not None and r['session_id'] != sid)
+                   or (r.get('subtype') == 'session_state_changed' and r.get('state') == 'requires_action')
+                   or (r.get('rate_limit_info') or {}).get('status') == 'rejected'
+                   for r in rows)):
+        raise ValueError('Provider completion, exact model or root session is unverified')
+    for r in rows:
+        msg = r.get('message') or {}
+        if r.get('type') == 'assistant' and msg.get('model') not in (None, model):
+            raise ValueError('Observed assistant model differs from assignment')
+        if any(isinstance(b, dict) and b.get('type') == 'tool_use'
+               and b.get('name') in ('Agent','Task','TaskCreate','AskUserQuestion')
+               for b in msg.get('content') or []):
+            raise ValueError('Unexpected child role or approval request')
+    calls = successful_skill_calls(rows) or []
+    if not any(c['skill'] == 'delivery-' + role and c['session'] is None for c in calls):
+        if (type(pinned_skill) is not tuple or len(pinned_skill) != 2
+                or not isinstance(pinned_skill[0], Path) or
+                pinned_skill[0].parent.name != 'delivery-' + role or
+                pinned_skill[0].name != 'SKILL.md' or type(pinned_skill[1]) is not str
+                or not pinned_skill[1] or not pinned_read_rows(rows, *pinned_skill)):
+            raise ValueError('No successful root role skill evidence')
+    # Usage is a gate for the real comparison, not inferred from an exit code.
+    models = final.get('modelUsage')
+    if not isinstance(models, dict) or set(models) != {model}:
+        raise ValueError('Missing or mismatched provider model usage')
+    usage = token_counts(models[model], camel=True)
+    if any(usage[k] is None for k in ('input', 'output', 'cached', 'cache_write')):
+        raise ValueError('Incomplete direct provider usage')
+    return {'observed_model': model, 'session_id': sid, 'skill_loaded': True,
+            'completed_turn': True, 'usage': usage}
 
 
 def account(executable):
