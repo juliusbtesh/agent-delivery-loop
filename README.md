@@ -129,7 +129,7 @@ Codex invokes the core skills as `$delivery-setup`, `$delivery-discover`, `$deli
 
 The skills respect repository instructions such as `AGENTS.md` and the user's current request. `AGENT_WORKFLOW.md` is the canonical project configuration; the project-local skill points to it. The project-local skill links serve Codex and Claude Code; other agents need their own documented discovery path or the skill file supplied explicitly. A successful audit authorizes the local task commit by default, but setup alone does not. Pushes, deployments, publication, and access changes remain separate actions.
 
-### Platform support and verification
+### Supported platforms
 
 How you start the loop is intended to be the same everywhere; the table describes supported legacy platform design, not fresh runtime proof on every platform. Protected native mode and the separate evidence-reuse pilot have narrower requirements in [RELEASE.md](RELEASE.md#compatibility-and-known-limits).
 
