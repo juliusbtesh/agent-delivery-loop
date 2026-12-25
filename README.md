@@ -1,5 +1,7 @@
 # Agent Delivery Loop
 
+**v3 source preview — local review, opt-in features.** Reusable protected host/controller, closure, structural comparison and parallel scheduler source is included for review. A separately authorized private pilot demonstrated one genuine bounded R1 native local closure. General native CLI activation, actual R3 and native parallel qualification, final source acceptance and publication remain pending. The existing v2-style/manual workflow remains the default. See the [release checklist and compatibility notes](RELEASE.md) and [changelog](CHANGELOG.md).
+
 Ten portable [Agent Skills](https://agentskills.io/specification) for setting up a repository workflow, discovering worthwhile work, and moving a task from backlog to implementation to independent audit. An optional coordinator runs the handoff loop across separate agents.
 
 ```
@@ -42,31 +44,24 @@ Dispatches record file placement and dependency decisions, canonical documents/d
 
 For existing adopting projects, rerun setup to reconcile these conventions with their current rules and refresh the project-local router to include the two new skills. Review the resulting changes before dispatching work; do not rewrite established architecture or generate missing artifacts wholesale. Existing active dispatches can continue: reconcile relevant placement and artifact obligations without discarding their branch, baseline or work.
 
-## Optional risk policy pilot
+## What's new in v3
 
-See [ADL quality policy v1](QUALITY-POLICY.md) for the opt-in coordinator-owned
-policy, immutable acceptance-case floors, exact independent audit attestations
-and readiness stages. The default legacy workflow remains unchanged. Policy
-pilot checks never authorize integration, deployment or weaker project gates.
+ADL v3 improves the delivery mechanism, rather than adding a new mandatory loop for every task. The existing ten skills, handoff files, local commit behavior and independent review remain recognizable. The new enforcement and automation features are opt-in and must be used with the project's own rules.
 
-The isolated vNext convergence candidate also contains three opt-in local
-automation pilots. They are separate capabilities, not implicit authorization:
+| Improvement | What it does / how to enable it |
+| --- | --- |
+| 1. Project quality contract | [Commit `ADL_POLICY.json` and prepare a task quality matrix](QUALITY-POLICY.md#project-setup-and-dispatch) before pinning a task. Case IDs, policy and minimum risk floors stay pinned. |
+| 2. Risk-based verification | Match the depth to R0–R3 and the actual changed behavior; use [lean R1 evidence projections](LEAN-R1-EVIDENCE.md) only for eligible, independently observed structured output. R2/R3 security, integration, concurrency and recovery checks remain mandatory. |
+| 3. Semantic evidence | Candidate/launch-bound case receipts and unique actual artifact hashes; [read-only `quality.py check-receipts`](QUALITY-POLICY.md#independent-observed-evidence) separates failed mandatory checks from missing evidence without accepting a formatting-only repair. |
+| 4. Scoped evidence reuse | [Host-observed evidence reuse](EVIDENCE-REUSE.md) covers two fixed, allowlisted synthetic checks (`json_scalar_equals`, `scheduler_oracle_v1`). Low-risk unchanged input only; fresh verification on relevant change, unknowns, raised risk or veto. Not automatic general-purpose caching or audit credit. |
+| 5. Bounded remediation | [Failure triage and corrective transition](REMEDIATION-PREFLIGHT.md) separate runner, evidence, environment and actual product faults. Preserve correct evidence and perform one scoped correction under the opt-in hook; uncertain/repeated failure stops and replans. |
+| 6. Compare alternatives | For recurring/structural faults, compare repair and alternative under the same pinned criteria and measured resource, latency, cost and optimization budgets; hold unknown or worse results. [Transition invariants](TRANSITION-INVARIANTS.md) bind consumed corrective authority. |
+| 7. Prepared scheduling | [Local scheduler](SCHEDULER.md) validates a prepared queue through `--plan`. Only an authorized `--execute` and private `--state-root` permit launching approved roles. Same-repository mutating roles stay serial; distinct owned repositories can use bounded slots. Strict `--native-claude` remains held; the separately authorized in-process protected host route is experimental. |
+| 8. Delivery and release states | [Read-only promotion readiness](skills/delivery-promote/references/readiness.md) binds the exact source, policy, rollback and evidence to the next allowed branch step; readiness is not authorization, promotion or deployment. |
 
-- [Prepared-task scheduler](SCHEDULER.md): execute an explicitly approved
-  pair queue through the existing guarded launcher, with one private
-  coordinator root, durable owned leases, bounded resources, and separate
-  repository concurrency. Mutable roles in one repository remain serial.
-- [Synthetic host-observed evidence reuse](EVIDENCE-REUSE.md): one allowlisted
-  deterministic JSON scalar assertion; cache eligibility is not audit or
-  release credit. No high-risk skip or automatic reuse of auditor receipts.
-- [Read-only promotion readiness](skills/delivery-promote/references/readiness.md):
-  bind policy, exact Git refs/tree, accepted closure and evidence including
-  rollback to the next permitted step. Eligibility does not grant permission
-  or move a ref; post-step results still require separate verification.
+Legacy projects without a committed quality policy keep their existing behavior. Never downgrade an opted-in project or bypass a refusal to make a task appear complete. The source includes an experimental [protected host runtime](PROTECTED-RUNTIME.md). Ordinary external `delegate.py --snapshot-runtime protected-v1` and protected scheduler CLI requests intentionally refuse without an authenticated host transport; the default is `legacy`. These are not interchangeable: a blocked protected role may not silently fall back to legacy. The separately trusted in-process route does not grant authority by its presence. See [release compatibility and limits](RELEASE.md#compatibility-and-known-limits) before using any provider or installing an upgrade.
 
-The full suite and stand-in fixtures establish only local deterministic
-contracts. Real provider, native agent, production workload and release
-behavior need their own approved evidence.
+The launcher validates candidate identity, required receipt metadata and bounded artifact bytes; it does not establish that every claim in a provider's output is true. Human/project authorization, independent auditor judgment, isolation and actual release checks still matter. Scheduling paths and declared slots are not OS isolation or measured resource guarantees.
 
 ## Regression, evals and live walkthroughs
 
@@ -134,9 +129,9 @@ Codex invokes the core skills as `$delivery-setup`, `$delivery-discover`, `$deli
 
 The skills respect repository instructions such as `AGENTS.md` and the user's current request. `AGENT_WORKFLOW.md` is the canonical project configuration; the project-local skill points to it. The project-local skill links serve Codex and Claude Code; other agents need their own documented discovery path or the skill file supplied explicitly. A successful audit authorizes the local task commit by default, but setup alone does not. Pushes, deployments, publication, and access changes remain separate actions.
 
-### Supported platforms
+### Platform support and verification
 
-How you start the loop is the same everywhere; what differs is which parts run.
+How you start the loop is intended to be the same everywhere; the table describes supported legacy platform design, not fresh runtime proof on every platform. Protected native mode and the separate evidence-reuse pilot have narrower requirements in [RELEASE.md](RELEASE.md#compatibility-and-known-limits).
 
 | Part | macOS, Linux, WSL | Native Windows |
 | --- | --- | --- |
@@ -172,7 +167,7 @@ For manual handoffs, keep project planning in its own session. Open a fresh impl
 
 For an ordered chain, ask: “Use `$delivery-loop` for `<first-slug>`, then `<second-slug>`. The second task depends on the first. Report both when finished.” Say when tasks are independent; order alone does not make the second branch depend on the first. The loop waits for independent audit, starts the next task only after closing the first, and reports the whole chain. You can specify implementation and audit models if the agent launcher supports them. Automated coordination needs an environment that can launch and await separate agents; use the individual skills when it cannot.
 
-To run a role on another provider, assign it when you start the loop: “Use `$delivery-loop` for `<slug>`; implement with Codex and review with Claude Code.” The loop launches each assigned role as a fresh non-interactive session of that provider's CLI (`claude`, `codex` or Antigravity's `agy`) through [`scripts/delegate.py`](skills/delivery-loop/scripts/delegate.py), waits for it and checks its handoff before continuing. The CLI must be installed and signed in. Roles you do not assign use the host's own agents, as before. See [provider assignments](skills/delivery-loop/SKILL.md#provider-assignments).
+For the existing legacy delegation route, assign a role when you start the loop: “Use `$delivery-loop` for `<slug>`; implement with Codex and review with Claude Code.” The loop launches each assigned role as a fresh non-interactive session of that provider's CLI (`claude`, `codex` or Antigravity's `agy`) through [`scripts/delegate.py`](skills/delivery-loop/scripts/delegate.py), waits for it and checks its handoff before continuing. The CLI must be installed and signed in, and the exact requested role/model must be available under that CLI's actual entitlement and sandbox. A missing or refused capability is a blocker, not a reason to switch providers or paid usage silently. Ordinary external protected native execution remains held, as described above. Roles you do not assign use the host's own agents, as before. See [provider assignments](skills/delivery-loop/SKILL.md#provider-assignments).
 
 Older tasks can resume when the Markdown formatting of `Task source` changes, provided it still points unambiguously to the same pinned file and entry. If launch preflight fails, the launcher keeps the last valid delegation receipt.
 
@@ -197,6 +192,10 @@ For skill instruction changes, commit them before benchmarking (the runner refus
 ## Benchmark the delivery workflow
 
 The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. The checklist scenario gives every agent the same one-line ADL invocation and puts the task and unattended owner policy in the sample repo. The wrapper scores browser behavior, observed core skill use, handoffs, the repeatable evaluation and local promotion while it records interruptions, timing and usage. The checklist verifies the actual local promotions and reports observed use of the promotion skill separately. The dashboard groups comparable runs by scenario, rubric, routing and ADL revision. Verify the harness offline with the scripted rehearsal before spending model quota.
+
+### Evidence for the current release candidate
+
+The earlier public-safe source RC passed **447/447 offline checks** (228 core +219 benchmark regression, including the offline Antigravity connector). A restricted matched advanced-ingestion evaluation of two frozen proposals passed **10/10 cases, 83 literal observations each**, on both the old and new skill-role prompts. This was not a full native v3 delivery, an authorized release or a demonstration that v3 is faster. On that one matched generation pair the v3 role used 30.4% more elapsed time and 30.5% more output tokens, before scoring; both reached equal restricted case outcomes. A separate private R1 prototype also achieved an actual narrow native Sonnet implementation, five independent host-observed checks, fresh Opus acceptance, and explicitly authorized local feature-branch closure after an independently reviewed durable resume. No model or check rerun, no development ref change and no promotion. Reusable source from that prototype is included in this preview, not its private supervisor, resume or evidence. R3 reject/select/apply and H7 independent scheduling each passed a focused linked-repository test using literal synthetic callbacks, not actual native qualification. The final preview has not run its full acceptance suite. Broader native R3, concurrent native delivery and release remain unverified. A separate lean R1 matched cohort had a measured elapsed-time benefit without changing mandatory gates. The deterministic synthetic evidence-reuse example was approximately 24.95× faster for one fixed check only, not for the whole workflow. More detail, exact scope, applicability and unresolved release gates are in [RELEASE.md](RELEASE.md#verification-and-benchmark-limitations).
 
 ## Origin
 

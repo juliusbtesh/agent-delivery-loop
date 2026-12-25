@@ -62,17 +62,18 @@ Provider results remain launcher-verified records, not direct test truth. This e
 
 ## Evidence
 
-`python3 -m unittest discover -s tests -p test_scheduler.py -v` exercises actual temporary Git repositories/linked worktrees and OS subprocesses: independent overlap, same-repo serialization, resource limits, audit dependencies, known blockers, unresolved/stale evidence, owned timeout process-group cleanup, owner-private lock contention, invalid plans, and the exact public scheduler/guarded launcher CLI with the existing isolated fake Claude binary and opted-in quality receipts. The inner timeout also uses a local stand-in; no provider prompts, network, external infrastructure, full product test or deployment is performed. Actual Claude/Astra/Antigravity execution, multi-host coordination, native agent orchestration, stale-lease recovery and real production workloads remain unverified.
+`python3 -m unittest discover -s tests -p test_scheduler.py -v` exercises actual temporary Git repositories/linked worktrees and OS subprocesses: independent overlap, same-repo serialization, resource limits, audit dependencies, known blockers, unresolved/stale evidence, owned timeout process-group cleanup, owner-private lock contention, invalid plans, and the exact public scheduler/guarded launcher CLI with the existing isolated fake Claude binary and opted-in quality receipts. The inner timeout also uses a local stand-in; no provider prompts, network, external infrastructure, full product test or deployment is performed. These tests do not establish actual native provider concurrency, multi-host coordination, stale-lease recovery or real production workloads. A separate private R1 native local closure was observed; see [protected runtime](PROTECTED-RUNTIME.md) for the restricted experimental source and evidence limits.
 
-## Strict native Claude route (staged; not available for role execution)
+## Strict external native Claude route (held)
 
 The prior corrected native Claude benchmark connector now exposes a shared
 strict direct-role command/environment preparation and root telemetry gate.
 These are source-only boundary components; they do not authenticate an
 executor or grant a role any authority. `--execute --native-claude` refuses
 before reading a plan, discovering Git topology, or launching a provider
-until the actual host-owned worker isolation, evidence custody and
-descendant-complete cleanup transport are integrated. It never downgrades to
+because the external authenticated host transport is not available. It never downgrades to
 the legacy direct launcher. The legacy mode remains separate; a failed/timed
 out provider is now conservatively unresolved rather than releasing a lease.
 A known pre-launch refusal remains blocked, not unresolved.
+
+The separately owner-registered in-process host can use a bounded protected parallel scheduler. A distinct-repository literal synthetic integration check passed; actual native child overlap remains pending. R3 structural operations require a separate serial host; ordinary local closure cannot consume structural lineage yet. See [protected runtime](PROTECTED-RUNTIME.md). No automatic acceptance, promotion or CLI downgrade.

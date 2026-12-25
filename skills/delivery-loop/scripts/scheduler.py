@@ -95,7 +95,7 @@ def repo_identity(tree):
     return {"repository": key, "common_dir": str(common), "git_dir": str(own)}
 
 
-def validate_plan(plan):
+def validate_plan(plan, *, _identity=repo_identity):
     exact(plan, ("version", "continue_independent", "run_timeout_seconds", "resource_limits", "jobs"), "plan")
     need(type(plan["version"]) is int and plan["version"] == 1, "Unsupported scheduler version")
     need(plan["continue_independent"] is True, "Explicit independent-job continuation permission required")
@@ -128,7 +128,7 @@ def validate_plan(plan):
              and all(k in caps and integer(v, 0, caps[k]) for k, v in resources.items()),
              "Each job must reserve one session and fit its declared resource limits")
         if tree not in seen_trees:
-            seen_trees[tree] = repo_identity(tree)
+            seen_trees[tree] = _identity(tree)
         pair = pairs.setdefault(str(tree), {})
         # One dispatch per task worktree, and one fresh role per pair.
         need(not pair or next(iter(pair.values()))["slug"] == row["slug"], "Multiple tasks share one worktree")
@@ -328,10 +328,105 @@ def outcome(job, reply_path, code, status):
         return "unresolved", str(exc), None
 
 
-def execute(plan, root, *, native_claude=False, _command=command, _outer_grace=OUTER_GRACE):
+def require_runtime_route(mode, capability_plan=None):
+    try:
+        delegate.protected_capability.require_route(mode, capability_plan)
+    except delegate.protected_capability.Hold as exc:
+        raise Invalid(str(exc)) from exc
+
+
+def protected_plan(plan,root,host,ref):
+    """Shared full validation with protected topology before any role."""
+    try:
+        host = delegate.protected_host_type(host)
+        need(ref == host.manifest_ref, "Owner capability reference mismatch")
+        host.registration.scheduler(quality.canonical(plan))
+        jobs = validate_plan(plan, _identity=host.topology)
+        for job in jobs.values():
+            grant = host.registration.role(job_id=job["id"],role=job["role"],provider=job["provider"],
+                model=job["model"],effort=job["effort"],timeout_seconds=job["timeout_seconds"],
+                worktree=job["worktree"],slug=job["slug"])
+            need(set(job["paths"]) == {n for _,n in grant.files}, "Scheduler write scope differs from grant")
+        for task in host.tasks.values():
+            for p in (task.adapter.broker.worker, task.adapter.broker.store.path, task.journal, task.typed_journal):
+                need(not within(root,p) and not within(p,root), "Scheduler state overlaps task custody")
+    except (delegate.Blocked, ValueError, OSError) as exc:
+        raise Invalid(str(exc)) from exc
+    return host,jobs
+
+
+def execute_protected(plan, root, host, ref):
+    """Serial protected host adapter; no closure authority."""
+    host,jobs=protected_plan(plan,root,host,ref)
+    need(host._parallel_abort is None and plan["resource_limits"]["sessions"]==1,
+         "Parallel plan requires explicit registered parallel route; no serial fallback")
+    states = {key: {"state":"queued", "role":job["role"]} for key,job in jobs.items()}
+    report = {"status":"running", "jobs":states, "authority":False}
+    deadline = time.monotonic() + plan["run_timeout_seconds"]
+    with RunStore(root, jobs, plan) as store:
+        report["run_id"]=store.run_id
+        store.snapshot(report)
+        while True:
+            selected = quality.select_ready(graph_rows(jobs,states),plan["resource_limits"])
+            if not selected or time.monotonic()>=deadline:
+                break
+            key=selected[0]
+            job=jobs[key]
+            request=dict(job_id=key, role=job["role"], provider=job["provider"], model=job["model"],
+                         effort=job["effort"],timeout_seconds=job["timeout_seconds"],
+                         worktree=job["worktree"],slug=job["slug"])
+            grant=host.registration.role(**request)
+            lease=uuid4().hex
+            states[key].update(state="running",lease=lease,lease_status="held")
+            store.snapshot(report)
+            try:
+                host.claim(grant,lease,store.run_id)
+                remaining=int(deadline-time.monotonic())
+                need(remaining>0,"Run deadline reached before role")
+                result=delegate.protected_role(host,ref,request,lease=lease,run=store.run_id,max_timeout=remaining)
+                host.release(grant,lease,store.run_id)
+            except BaseException as exc:
+                states[key].update(state="unresolved",lease_status="unresolved",
+                                   reason=type(exc).__name__)
+                report["status"]="held_for_owner"
+                store.finish(report,resolved=False)
+                # No additional provider calls on unknown custody.
+                return report
+            states[key].update(result=result,lease_status="released",
+                               state="accepted" if result["status"]=="implementation_candidate" else "blocked")
+            store.snapshot(report)
+        for row in states.values():
+            if row["state"]=="queued":
+                row.update(state="blocked",reason="No accepted closure/dependency or run budget")
+            elif row["state"]=="accepted":
+                # Scheduler's internal dependency says implementation ready for
+                # its paired audit, never closure/feature accepted.
+                row["state"]="implementation_candidate"
+        report["status"]="held_closure_required"
+        store.finish(report,resolved=True)
+        return report
+
+
+def execute(plan, root, *, native_claude=False, snapshot_runtime="legacy",
+            capability_plan=None, _protected_host=None, _parallel_writer_leases=None, _parallel_owner_pin=None,
+            _command=command, _outer_grace=OUTER_GRACE):
     """One bounded run. _command/_outer_grace are internal injectable test seams, not CLI options."""
     # Owner-selected route must never enter the inherited-environment legacy
     # launcher, even when a worker omits or changes its own request.
+    if _protected_host is not None:
+        need(snapshot_runtime == "protected-v1" and not native_claude and
+             not os.environ.get(delegate.BRIDGE_ENV), "Owner protected route cannot downgrade or use legacy bridge")
+        if _parallel_writer_leases is not None or _parallel_owner_pin is not None:
+            module=sys.modules.get("protected_parallel_scheduler")
+            expected=Path(__file__).resolve().parents[3]/"benchmarks/protected_parallel_scheduler.py"
+            need(module is not None and Path(getattr(module,"__file__","")).resolve()==expected,
+                 "No exact trusted parallel controller; no serial fallback")
+            return module.execute(plan,root,_protected_host,capability_plan,
+                                  _parallel_writer_leases,_parallel_owner_pin)
+        return execute_protected(plan, root, _protected_host, capability_plan)
+    need(_parallel_writer_leases is None and _parallel_owner_pin is None,
+         "Parallel owner lease requires protected host; no legacy fallback")
+    require_runtime_route(snapshot_runtime, capability_plan)
     need(type(native_claude) is bool, "Unknown native scheduler route")
     need(not native_claude, NATIVE_CLAUDE_HOLD)
     need(not os.environ.get(delegate.BRIDGE_ENV), "Benchmark bridge is not supported by the local scheduler")
@@ -493,8 +588,11 @@ def main(argv=None):
     parser.add_argument("--execute", action="store_true", help="Explicitly run the approved plan through delegate.py")
     parser.add_argument("--native-claude", action="store_true",
                         help="Explicit strict native Claude route; held pending authenticated role custody")
+    parser.add_argument("--snapshot-runtime", choices=("legacy", "protected-v1"), default="legacy")
+    parser.add_argument("--capability-plan", help="Owner-registered protected capability digest, not a path")
     args = parser.parse_args(argv)
     try:
+        require_runtime_route(args.snapshot_runtime, args.capability_plan)
         if args.execute and args.native_claude:
             raise Invalid(NATIVE_CLAUDE_HOLD)
         _, plan = read_json(args.plan, MAX_PLAN)
@@ -504,7 +602,8 @@ def main(argv=None):
                               "plan_sha256": quality.digest(quality.canonical(plan))}))
             return 0
         need(args.state_root is not None, "--execute requires --state-root")
-        report = execute(plan, args.state_root, native_claude=args.native_claude)
+        report = execute(plan, args.state_root, native_claude=args.native_claude,
+                         snapshot_runtime=args.snapshot_runtime, capability_plan=args.capability_plan)
         print(json.dumps(report, sort_keys=True))
         return 0 if report["status"] == "completed" else 2
     except (Invalid, OSError, KeyboardInterrupt) as exc:

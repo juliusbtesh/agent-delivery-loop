@@ -1,5 +1,6 @@
-# Private R1 evidence projection candidate
-No release fixture, scoring, benchmark runner or provider changes. Current measured v3 pair stays failed (11/13; 464.69 s vs old 13/13 344.45 s). Guard worked on missing release policy. Extra audit work observed: repeated Chrome replay and ten vs six mutation probes with no findings. This scoped alternative targets redundant execution/representation; savings unmeasured. Release-contract preflight is separate work.
+# Opt-in lean R1 evidence projections
+
+Historical preflight failure retained: the original comparison ended v3 11/13 in 464.69s vs old 13/13 in 344.45s because the fixture lacked a committed release policy. Independent product checks were not promoted to a release claim. A later corrected matched three-arm cohort, with the same release precondition and mandatory cases, measured old426.550s, full v3 446.666s and lean v3 359.360s; all passed13/13 mandatory gates and all scored0/2 separately recorded quality. The lean run executed one actual pinned browser walkthrough and produced four distinct typed case projections. This is one measured cohort, not a universal improvement. See [release evidence](RELEASE.md#verification-and-benchmark-limitations).
 
 For contained opt-in R1 only, coordinator may pin two or more cases to **one** exact existing structured-output command. Existing case check field optional syntax:
     adl-r1-json-v1:{"argv":["python3","scripts/walkthrough.py"],"pointer":"/checks/labels","expect":[true,true,true],"execution":"runtime"}

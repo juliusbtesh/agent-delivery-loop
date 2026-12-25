@@ -47,6 +47,16 @@ DEFAULT_TIMEOUT = 1800
 _quality_spec = importlib.util.spec_from_file_location('adl_quality', Path(__file__).resolve().with_name('quality.py'))
 quality = importlib.util.module_from_spec(_quality_spec)
 _quality_spec.loader.exec_module(quality)
+# Closure and ordinary launcher share one exact canonical class identity.
+_capability_path = Path(__file__).resolve().with_name("protected_capability.py")
+protected_capability = sys.modules.get("protected_capability")
+if protected_capability is None:
+    _capability_spec = importlib.util.spec_from_file_location("protected_capability", _capability_path)
+    protected_capability = importlib.util.module_from_spec(_capability_spec)
+    sys.modules["protected_capability"] = protected_capability
+    _capability_spec.loader.exec_module(protected_capability)
+elif Path(getattr(protected_capability, "__file__", "")).resolve() != _capability_path:
+    raise ImportError("Foreign protected capability module")
 VERDICTS = {'accepted': 'accepted', 'remediation needed': 'remediation_needed',
             'cannot verify': 'cannot_verify'}
 # Tools a delegated Claude Code session may use. No Agent: a role never launches another role.
@@ -1787,11 +1797,40 @@ def run_bridge(args, state, directory):
     raise Blocked('Delegation reply timed out')
 
 
-def main(argv=None):
+def protected_host_type(host):
+    """Trusted in-process controller only; no file/path/environment discovery."""
+    module = sys.modules.get("protected_controller")
+    expected = Path(__file__).resolve().parents[3] / "benchmarks" / "protected_controller.py"
+    if (module is None or Path(getattr(module, "__file__", "")).resolve() != expected or
+            type(host) is not getattr(module, "ProtectedController", None)):
+        raise Blocked("No exact trusted protected host controller; no legacy fallback")
+    return host
+
+
+def protected_role(host, ref, request, *, lease, run, max_timeout=None):
+    """Ordinary programmatic role entry; lease belongs to trusted scheduler."""
+    host = protected_host_type(host)
+    if ref != host.manifest_ref:
+        raise Blocked("Owner capability reference mismatch")
+    if (type(request) is not dict or set(request) != {"job_id","role","provider","model","effort",
+                                                       "timeout_seconds","worktree","slug"} or
+            type(request["timeout_seconds"]) is not int or
+            any(type(request[k]) is not str for k in request if k not in ("job_id","timeout_seconds")) or
+            (request["job_id"] is not None and type(request["job_id"]) is not str)):
+        raise Blocked("Malformed protected role request")
+    try:
+        grant = host.registration.role(**request)
+        return host.run_role(grant, lease=lease, run=run, max_timeout=max_timeout)
+    except (ValueError, OSError) as exc:
+        raise Blocked(str(exc)) from exc
+
+
+def main(argv=None, *, _protected_host=None, _lease=None, _run=None, _job_id=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('role', choices=(*ROLES, 'pin'))
     parser.add_argument('--snapshot-runtime', choices=(SNAPSHOT_RUNTIME_LEGACY, SNAPSHOT_RUNTIME_PROTECTED),
                         default=SNAPSHOT_RUNTIME_LEGACY, help='Protected mode requires an integrated host transport')
+    parser.add_argument('--capability', help='Owner-registered protected capability digest; not an authorization token')
     parser.add_argument('--provider', choices=PROVIDERS, help='Required for implement and audit')
     parser.add_argument('--worktree', required=True, help='The task worktree recorded in the dispatch')
     parser.add_argument('--slug', required=True, help='The dispatch slug')
@@ -1806,6 +1845,21 @@ def main(argv=None):
     if args.role != 'pin' and not args.provider:
         parser.error(f'{args.role} needs --provider')
     try:
+        if _protected_host is not None:
+            if (args.snapshot_runtime != SNAPSHOT_RUNTIME_PROTECTED or args.role not in ROLES or
+                    args.allow_write or args.approve_visual or args.no_commit or os.environ.get(BRIDGE_ENV)):
+                raise Blocked("Protected owner mode cannot downgrade or use legacy closure/write options")
+            result = protected_role(_protected_host, args.capability,
+                dict(job_id=_job_id, role=args.role, provider=args.provider, model=args.model,
+                     effort=args.effort, timeout_seconds=args.timeout, worktree=args.worktree, slug=args.slug),
+                lease=_lease, run=_run)
+            print(json.dumps(result), flush=True)
+            # Candidate-only result deliberately never reports accepted closure.
+            return 2
+        try:
+            protected_capability.require_route(args.snapshot_runtime, args.capability)
+        except protected_capability.Hold as exc:
+            raise Blocked(str(exc)) from exc
         require_runtime_route(args.snapshot_runtime)
         check_platform()
         if args.role != 'audit' and (args.approve_visual or args.no_commit):
