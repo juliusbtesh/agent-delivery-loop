@@ -16,12 +16,43 @@ import stat
 import subprocess
 import sys
 import time
+from types import ModuleType
 
-# Isolated mode does not place the invoking script's directory on sys.path.
-# Import the exact colocated risk classifier, not a project-controlled module.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import quality
-import scheduler_oracle
+# The fixed host modules are intentionally not ordinary imports. -B only
+# disables bytecode writes; it does not prevent loading unchecked stale .pyc.
+# Compile the exact bytes measured here, bypassing both sys.modules and pyc.
+HOST_SOURCE_MAX = 64 * 1024 * 1024
+HOST_SOURCE = {}
+
+
+def host_source(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > HOST_SOURCE_MAX:
+        raise ValueError("unknown or oversized host module source")
+    data = path.read_bytes()
+    if len(data) > HOST_SOURCE_MAX:
+        raise ValueError("oversized host module source")
+    return data
+
+
+def load_host_module(name):
+    path = Path(__file__).resolve().with_name(name + ".py")
+    data = host_source(path)
+    module = ModuleType("_adl_reuse_" + name)
+    module.__file__ = str(path)
+    exec(compile(data, str(path), "exec", dont_inherit=True), module.__dict__)
+    HOST_SOURCE[name] = (path, hashlib.sha256(data).hexdigest())
+    return module
+
+
+try:
+    quality = load_host_module("quality")
+    scheduler_oracle = load_host_module("scheduler_oracle")
+except (OSError, ValueError, SyntaxError, ImportError, RuntimeError) as exc:
+    if __name__ != "__main__":
+        raise
+    print(json.dumps({"status": "fresh_check_required", "reason": "unverified host module source",
+                      "executed": False, "audit_credit": False}, sort_keys=True))
+    raise SystemExit(2) from exc
 
 MARKER = "ADL_REUSE_SYNTHETIC"
 MARKER_BYTES = b"ADL deterministic synthetic evidence reuse v1\n"
@@ -343,10 +374,14 @@ def environment(backend):
     need(path.is_file(), "unknown interpreter")
     try:
         binaries = {}
-        paths = {"python": path,
-                 "reuse": Path(__file__).resolve(), "quality": Path(quality.__file__).resolve(),
-                 "scheduler_oracle": Path(scheduler_oracle.__file__).resolve()}
-        # Code that the fixed, standard-library interpreter actually loaded.
+        paths = {"python": path, "reuse": Path(__file__).resolve()}
+        for name, (source, loaded_digest) in HOST_SOURCE.items():
+            need(sha(host_source(source)) == loaded_digest, "host module source changed after load")
+            binaries[name] = loaded_digest
+            paths[name] = source
+        # The interpreter and standard library are trusted host components.
+        # Their installed-file hashes conservatively identify the environment;
+        # they are not a claim of runtime bytecode attestation.
         for name, module in sorted(sys.modules.items()):
             file = getattr(module, "__file__", None)
             if isinstance(file, str):
@@ -355,6 +390,8 @@ def environment(backend):
                 if q not in paths.values():
                     paths["module:" + name] = q
         for name, q in paths.items():
+            if name in HOST_SOURCE:
+                continue  # already bound to the bytes actually compiled above
             need(q.is_file() and q.stat().st_size <= 64 * MAX_BLOB, "unknown or oversized toolchain input")
             binaries[name] = sha(q.read_bytes())
     except OSError as exc:

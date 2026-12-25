@@ -5,6 +5,7 @@ import errno
 import hashlib
 import importlib.util
 import platform
+import py_compile
 import os
 from pathlib import Path
 import shutil
@@ -500,6 +501,50 @@ class ReuseTests(unittest.TestCase):
         other = self.root / "other"
         shutil.copytree(self.repo, other)
         self.miss(identity, repo=other)
+
+    def test_source_only_host_modules_ignore_unchecked_pyc(self):
+        # The disposable cache deliberately differs from the source. -B alone
+        # still imports it, so first prove the synthetic defect is present.
+        other = self.root / "stale-toolchain"
+        other.mkdir()
+        for name in (SCRIPT.name, "quality.py", "scheduler_oracle.py"):
+            shutil.copyfile(SCRIPT.parent / name, other / name)
+        for name in ("quality", "scheduler_oracle"):
+            path = other / (name + ".py")
+            clean = path.read_bytes()
+            path.write_bytes(clean + b"\nraise RuntimeError('stale unchecked module marker')\n")
+            py_compile.compile(str(path), doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+            path.write_bytes(clean)
+            ordinary = subprocess.run(
+                [sys.executable, "-I", "-B", "-c",
+                 "import sys; sys.path.insert(0, sys.argv[1]); __import__(sys.argv[2])",
+                 str(other), name], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(ordinary.returncode, 0)
+            self.assertIn("stale unchecked module marker", ordinary.stderr)
+        identity = self.record()
+        script = other / SCRIPT.name
+        code, result = self.invoke("record", self.base, script=script)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["record"], identity)
+        code, result = self.invoke("probe", self.base, ("--record", identity, "--risk", "R1"),
+                                   script=script)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "reuse_eligible")
+        self.assertIs(result["audit_credit"], False)
+
+    def test_executed_host_source_drift_fails_closed(self):
+        other = self.root / "changed-loaded-toolchain"
+        other.mkdir()
+        for name in (SCRIPT.name, "quality.py", "scheduler_oracle.py"):
+            shutil.copyfile(SCRIPT.parent / name, other / name)
+        spec = importlib.util.spec_from_file_location("reuse_drift_fixture", other / SCRIPT.name)
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        q = other / "quality.py"
+        q.write_bytes(q.read_bytes() + b"\n# source drift after execution\n")
+        with self.assertRaisesRegex(loaded.Miss, "host module source changed after load"):
+            loaded.environment(self.backend)
 
     def test_toolchain_source_change_invalidates(self):
         identity = self.record()

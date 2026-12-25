@@ -30,8 +30,14 @@ risk floors and release gates remain unchanged. No provider is invoked.
   record in this pilot; high-risk audit/security checks are never skipped.
 * The operator runs the script with the isolated interpreter (`python3 -I -B`).
   Fingerprints include exact input bytes, fixed check ID/operation/definition,
-  tool source, interpreter, loaded module bytes, Git binary, runtime platform and
-  fixed environment. Resolve the direct OS backend once per record/probe:
+  tool source, interpreter, installed standard-library files, Git binary, runtime
+  platform and fixed environment. The two colocated host check modules
+  (`quality.py`, `scheduler_oracle.py`) are compiled directly from the exact
+  measured source bytes, without ordinary imports or bytecode caches. A changed
+  or unverified source is a fresh-check-required result. This closes the stale
+  unchecked-`.pyc` mismatch for these host modules; trusted interpreter and
+  standard-library installed-file fingerprints are not runtime bytecode
+  attestation. Resolve the direct OS backend once per record/probe:
   Darwin permits only the installed canonical Command Line Tools `git` binary
   (`/Library/Developer/CommandLineTools/usr/bin/git`), never Apple's `/usr/bin/git`
   dispatcher, Xcode app bundles, `xcrun`, `PATH`, or `DEVELOPER_DIR`. Linux permits
@@ -154,7 +160,8 @@ scheduler runtime/process supervision.
 `check_seconds`. A mismatch returns `observed_failure` with its first
 counterexample and no cache record. The committed policy, fixture, check
 definition, all other explicit influences, actual planner and oracle source
-bytes, interpreter, loaded modules and measured Git backend all bind the
+bytes, interpreter, source-only host modules, installed standard-library files
+and measured Git backend all bind the
 fingerprint. The host toolchain fingerprint is rechecked after observation.
 A successful `probe` checks that the signed execution was complete, compares
 immutable provenance, returns the original execution summary with
