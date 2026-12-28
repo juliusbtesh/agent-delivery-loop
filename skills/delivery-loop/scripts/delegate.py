@@ -475,9 +475,10 @@ def check_summary(state, data):
     if (len(bases) != 1 or not re.fullmatch('[0-9a-f]{7,64}', bases[0])
             or pinned_git(state, 'rev-parse', '--verify', bases[0] + '^{commit}') != state['pin']['base']):
         raise Blocked('Implementation summary must identify the pinned Base')
-    for key, expected in [('Branch', state['branch']), ('Worktree', str(state['tree']))]:
-        if field(text, key) not in ([], [expected]):
-            raise Blocked(f'Wrong implementation summary {key}')
+    if field(text, 'Branch') not in ([], [state['branch']]):
+        raise Blocked('Wrong implementation summary Branch')
+    if not summary_worktree_matches(text, str(state['tree'])):
+        raise Blocked('Wrong implementation summary Worktree')
 
 
 def prepare_closure(state, approve_visual=None, no_commit=False):
@@ -1274,6 +1275,51 @@ def field(text, name):
         if match:
             values.append(match[1].strip().strip('`*_ ').strip())
     return values
+
+
+def worktree_v1(path):
+    """One canonical summary line. Escape '<' so paths cannot open Markdown comments."""
+    value = json.dumps({'v': 1, 'path': path}, ensure_ascii=True, separators=(',', ':'))
+    return 'Worktree: ' + value.replace('<', r'\u003c')
+
+
+def summary_worktree_matches(text, expected):
+    """Compare optional metadata to the existing checkout identity, never select a path."""
+    values = field(text, 'Worktree')
+    if '<!--' in text:
+        # A malformed object can open a Markdown comment on its own line.
+        # Refuse if removing that tail would change which fields we see.
+        probe = re.sub(r'(?im)^([ \t]*(?:[-*+][ \t]+)?Worktree[ \t]*:[ \t]*\{)[^\r\n]*<!--[^\r\n]*',
+                       r'\1', text)
+        if field(probe, 'Worktree') != values:
+            return False
+    if not values:
+        return True
+    if len(values) != 1:
+        return False
+    # Compare the original line to the sole permitted serialization. No JSON
+    # coercion, duplicate keys, alternate versions or legacy fallback for objects.
+    for line in metadata_lines(text):
+        label, sep, raw = line.partition(':')
+        if not sep or not re.fullmatch(r'Worktree\s*', label.replace('**', '').replace('__', ''), re.I):
+            continue
+        if raw.lstrip().startswith('{'):
+            return expected.isprintable() and not expected.endswith(' ') and line == worktree_v1(expected)
+        # Require both the legacy match and an intact literal. Decoration may
+        # surround a path, but deleting markers within it must never create a match.
+        if values != [expected]:
+            return False
+        for marker in ('**', '__'):
+            if label.startswith(marker) and raw.startswith(marker):
+                raw = raw[len(marker):]
+            elif label.startswith(marker) and not label.rstrip().endswith(marker) and raw.endswith(marker):
+                raw = raw[:-len(marker)]
+        literal = raw.strip()
+        for mark in ('**', '__', '*', '_', '`'):
+            if literal.startswith(mark) and literal.endswith(mark):
+                literal = literal[len(mark):-len(mark)]
+        return literal == expected
+    return False
 
 
 def audit_outcome(text):

@@ -1,23 +1,82 @@
 # ADL v3: installation, compatibility and validation
 
+## 3.1.0
+
+3.1.0 adds `--upgrade`, `--rollback` and `--skills-dir` to the installer, two offline previews and a narrow option for summary metadata. The upgrade covers every agent. The release candidate notes further down are history and describe the drafts as they were.
+
+### Install
+
+Fresh install: run `python3 scripts/install.py`, then `python3 scripts/install.py --install`. Earlier install: follow [Upgrade from an earlier install](README.md#upgrade-from-an-earlier-install). Plain `--install` still never replaces anything.
+
+### Tested platforms
+
+macOS 27.3.1 on Apple silicon (arm64) with Python 3.10.5. The installer tests also ran on Python 3.9.6. Agent versions: Claude Code 2.1.325, Codex CLI 0.180.0, Antigravity CLI 1.6.1.
+
+- 15 installer tests, including upgrade and rollback cases, on both Python versions.
+- Upgrade from the 3.0.1 source and rollback to it in disposable folders, including `~/.codex/skills` links, a legacy alias link, a custom-named link and unrelated entries.
+- Upgrade of one real 3.0.1 install, including Antigravity's personal `skills.json`. Afterwards Claude Code and Codex loaded a skill from the upgraded install on the normal setup. Rollback was not run on that machine.
+- One small implement-then-audit handoff with these skills in each of Claude Code, Codex CLI and Antigravity CLI, with the skills isolated from other installed versions.
+- 82 delegation launcher tests.
+- One small task through `delegate.py`: Codex implemented, Claude Code returned Remediation needed, Codex fixed it, and Claude Code accepted and committed it. The first-round gap was planted on purpose, so this shows the handoff works, not how well an audit finds unplanned defects.
+
+### Known limits
+
+- Linux, WSL, native Windows, Intel Macs and other Python versions are not tested. That includes upgrading Windows directory junctions.
+- Upgrade was tested from 3.0.1 only.
+- After the real upgrade, Antigravity tried to open the new skill path, but its non-interactive check was denied permission to read it, so loading there after an upgrade is not confirmed. Check which skill path each agent loads after upgrading.
+- The delegation launcher was run live with Codex implementing and Claude Code auditing only. Claude Code implementing, Codex or Antigravity auditing and Antigravity implementing through the launcher were not run live. Visual approval, `--no-commit`, timeouts and an opted-in quality policy were not run live.
+- Scheduling and promotion were not exercised.
+- Project-level `.agents/skills.json` files and manifests named under `inherits` are not rewritten.
+- In other agents' folders only existing links are moved. Use `--skills-dir` to add the full set.
+- The upgrade does not touch copies of skills (as opposed to links), project-level skill folders, or other agents' folders. It cannot verify a broken link, for example after the old checkout was deleted.
+- Links in `~/.codex/skills/` are re-pointed, not removed.
+- An upgrade is not atomic. If it is interrupted, run `--rollback` with its record, then upgrade again.
+- If `~/.claude/skills` is itself a link to `~/.agents/skills`, a legacy alias is re-pointed instead of removed. Run `install.py --agent claude` afterwards to check.
+- A rewritten `skills.json` gets default file permissions.
+- If you edit an entry by hand after an interrupted upgrade, `--rollback` and `--upgrade` both refuse. Move the record out of `~/.adl/` and repair the entries yourself.
+- Rollback after an interruption can leave `.<name>.adl-tmp` entries behind. They are safe to delete.
+- On native Windows with Python older than 3.12, junction installs are not recognized by `--upgrade`.
+- Most benchmark and protected-runtime tests were not run. The upgrade code had one independent review pass, and the three fixes made after it (Python 3.9, interrupted upgrades, linked folders) had a second. The last change, blocking a linked folder that holds other skills, was not reviewed. A link higher up, such as the whole agent folder pointing into an old copy, is not handled.
+- The summary `Worktree` object form compares a literal path only. Older readers may refuse it.
+
+## 3.1.0-rc.2 • historical draft notes
+
+RC2 retains the two offline previews and changes only how the implementation summary reader compares Worktree metadata. Existing receipt, review and integration requirements still apply. Do not rewrite historical records.
+
+For an implementation summary with literal Markdown markers in a checkout name, use one visible, undecorated line such as `Worktree: {"v":1,"path":"/tmp/garden__notes"}`. Follow the [exact encoding instructions](skills/delivery-implement/SKILL.md). The reader compares this value with the known checkout. It grants no authority and does not select a directory. Ordinary legacy summaries remain usable. Values that match only after deleting literal path markers are refused.
+
+Malformed visible objects and duplicate recognized fields are refused. Existing Markdown visibility rules can ignore hidden or unusually decorated claims. Keep exactly one plain label outside examples and comments. Older readers may refuse the new form. PL's separate adapter is unchanged. This does not establish support for arbitrary paths or qualify live handoffs.
+
+Evaluate this unpublished source in a separate folder. Combined independent review, live qualification and owner publication approval remain outstanding. The RC1 notes below describe the earlier draft.
+
+## 3.1.0-rc.1 • historical draft notes
+
+This unpublished candidate adds [two offline previews](README.md#try-a-synthetic-handoff) to the 3.0.1 source baseline. The structured format is an optional manual companion for invented inputs. The command displays supplied claims without authenticating them. The legacy view is lossy and does not read Markdown. No launcher formatting requirement has been removed. Existing workflow, approval, closure and integration rules still apply.
+
+Evaluate the preview from the extracted source root. Keep the prior checkout and existing personal links untouched. To stop using the preview, stop invoking it. The source package carries no installation or rollout decision.
+
+Before any release, independently review the combined source, documentation and package and confirm the public-safe commit and publication scope with the owner. Prior component reviews and historical counts below do not qualify this combined tree. Native end-to-end handoff and runtime validation migration remain unproven. No new capability is claimed for installed skills, the dashboard UI or provider sessions.
+
+## Historical baseline
+
 **Release scope: v3.0.1 — bounded patch release.** The documented legacy/manual workflow and validated opt-in core quality, evidence, bounded remediation and prepared scheduler features are the supported release scope. Reusable protected in-process host/controller, guarded closure, structural comparison and native parallel source are included as experimental opt-in components, not stable supported execution paths. Ordinary external protected CLI execution and native full audit-to-promotion remain held. Private authorized R1 local closure and H7 independent native task/audit overlap were observed; a seeded R3 private reject/compare/apply/fresh acceptance qualification passed final independent review. Neither private supervisors nor recovery/evidence are packaged. Publication requires exact final review and owner authorization; do not claim unsupported native paths are stable.
 
 The v3.0.1 patch retains the v3.0.0 supported scope. The two hardening changes are exact-source loading and provenance for opt-in evidence reuse (prior fingerprints need fresh checks), and cooperative signal deferral during legacy scheduler launcher registration. The patch does not establish broader host isolation, descendant-complete custody, autonomous lease recovery, or an expanded protected-runtime contract. Keep v3.0.0 history and release artifacts unchanged. Validate the exact v3.0.1 source, distribution package, and source links before a separately authorized release.
 
 ## Install, upgrade and rollback
 
-Use the source and commands in the [README installation guide](README.md#use-in-a-repository). Install from a trusted, reviewed checkout, not a copy that may change under active personal links. The installer creates missing links and preserves existing links/files/directories; it does not replace conflicts or upgrade existing links automatically.
+Use the source and commands in the [README installation guide](README.md#use-in-a-repository). Install from a trusted, reviewed checkout, not a copy that may change under active personal links. Plain `--install` creates missing links and preserves existing links, files and directories. To move an earlier install to this version, use `--upgrade` as described in the [README](README.md#upgrade-from-an-earlier-install).
 
 1. Before upgrading, finish or deliberately pause active tasks. Preserve task worktrees, pinned policy/dispatches, receipts, evidence, unresolved scheduler markers and the current skill checkout's exact Git commit/version. Keep the former checkout accessible. Do not rewrite in-progress opted-in policy or synthesize provenance for earlier receipts.
-2. Put the reviewed new source in a separate local checkout. Run the check-only `python3 scripts/install.py` there and inspect the reported link targets/conflicts. Do not use `--install` to try to overwrite them. Re-point only explicitly approved, ADL-owned personal links, or switch the existing dedicated checkout at an idle checkpoint after clean status and recorded rollback commit. Do not remove unrelated skill files or custom aliases. Then run `python3 scripts/install.py --install` only for missing links and check again. A fresh agent session should discover the ten full skill names.
+2. Put the reviewed new source in a separate local checkout. Run `python3 scripts/install.py --upgrade` there, read the plan, then add `--install`. A fresh agent session should discover the ten full skill names.
 3. Run `delivery-setup` in a disposable project first; verify existing rules, project-specific schema, links and provider assignments before trying an opted-in task. Existing projects remain legacy unless the owner commits and pins the policy/quality contract. Adopt one project/task at a time; do not assume old receipts qualify under new policy.
-4. To roll back, pause the loop and retain all evidence/markers. Restore the recorded prior checkout or the prior ADL-owned link targets (with owner authorization), then check discovery in a new session. Reconcile active opt-in tasks under the preserved policy; never use rollback to bypass a protected route refusal, owed review, or security invariant. If an old release cannot interpret an already opted-in pin, stop and recover under its originating compatible version. No automated uninstall or rollback migration is claimed.
+4. To roll back, pause the loop and retain all evidence and markers. Run `python3 scripts/install.py --rollback <record>`, then again with `--install`, and check discovery in a new session. Reconcile active opt-in tasks under the preserved policy; never use rollback to bypass a protected route refusal, owed review, or security invariant. If an old release cannot interpret an already opted-in pin, stop and recover under its originating compatible version. No automated uninstall or project-data migration is claimed.
 
 The installation check is not a provider login or security check. The local CLI's authorization, sandbox, exact provider/model availability and project owner scope still govern real work.
 
 ## Compatibility and known limits
 
-| Capability | Candidate support and requirements |
+| Capability | Support and requirements |
 |---|---|
 | Instructions / manual skills | Ten Agent Skills, with host repository/shell capabilities, individual implementation and independent audit. Works with an agent supporting the `SKILL.md` convention or explicit skill file selection. |
 | Local install | Python3, Git repository checkout; macOS/Linux/WSL symlink path; Windows directory junction fallback where symlink privileges are unavailable. Native Windows junction behavior still needs native verification. |

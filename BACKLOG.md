@@ -30,3 +30,13 @@ Status: done on the dashboard task branch. Independent audit passed and the owne
 Acceptance: starting on Overview, select a scenario and a group, compare two eligible runs, open the evidence for one, then return with the selection intact. A group with one run explains why no comparison is available. Verify original scores, replay scores, and quality results with existing local and example reports. Review keyboard navigation, the run detail header, and the comparison walkthrough at 375, 768, and 1280 px. Save rendered evidence locally in the delivery handoff for owner review before committing the UI.
 
 Scope: the read-only dashboard and its documentation or tests as needed. The current runner, scorers, measured reports, and local evidence format remain the data source.
+
+## Separate delivery report facts (`delivery-report-facts`)
+
+Status: included in 3.1.0 as a presentation-only helper, covered by the dashboard tests.
+
+Improve a human-facing, read-only delivery report helper in `benchmarks/dashboard.py` to clearly display independently evidenced content verdict, local closure, and integration as separate facts (showing `unknown/unobserved` when absent), and to distinguish review attempt from dispatch round.
+
+Acceptance: a pure, non-mutating presentation function returns deterministic human-readable text with five separate lines (`Content verdict (independently evidenced)`, `Local closure`, `Integration`, `Review attempt`, `Dispatch round`); absent, empty, non-scalar, or boolean values render as `unknown/unobserved`; one fact is never inferred from another or from legacy `result`; review attempt and dispatch round remain distinct even when values differ or only one is present.
+
+Scope: presentation-only helper in `benchmarks/dashboard.py` and focused deterministic display tests in `benchmarks/tests/test_dashboard.py`. No changes to validation, parser acceptance, receipt schemas, permissions, authority, launchers, workflow control, execution, Git closure responsibility, integration actions, or legacy behavior.

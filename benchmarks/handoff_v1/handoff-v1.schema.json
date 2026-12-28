@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ADL handoff v1 — supplied claims only",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "slug", "role", "dispatch_round", "candidate", "handoff_sha256"],
+  "properties": {
+    "schema": {"const": "adl.handoff/1"},
+    "slug": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}(?![\\s\\S])"},
+    "role": {"enum": ["implement", "audit"]},
+    "dispatch_round": {"type": "integer", "minimum": 1, "maximum": 999999999},
+    "candidate": {"$ref": "#/$defs/digest"},
+    "handoff_sha256": {"$ref": "#/$defs/digest"},
+    "launch_id": {"type": "string", "pattern": "^[a-f0-9]{32}(?![\\s\\S])"},
+    "supplied": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "content_verdict": {"enum": ["accepted", "rejected", "remediation_needed", "cannot_verify"]},
+        "local_closure": {"enum": ["committed", "no-commit", "pending_visual", "blocked"]},
+        "audited_commit": {"$ref": "#/$defs/commit"},
+        "integration": {"enum": ["merged", "not merged"]},
+        "integration_commit": {"$ref": "#/$defs/commit"},
+        "review_attempt": {"type": "integer", "minimum": 0, "maximum": 999999999}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["local_closure"], "properties": {"local_closure": {"const": "committed"}}},
+          "then": {"required": ["audited_commit"]},
+          "else": {"not": {"required": ["audited_commit"]}}
+        },
+        {
+          "if": {"required": ["integration"], "properties": {"integration": {"const": "merged"}}},
+          "then": {"required": ["integration_commit"]},
+          "else": {"not": {"required": ["integration_commit"]}}
+        }
+      ]
+    }
+  },
+  "if": {"properties": {"role": {"const": "implement"}}},
+  "then": {"properties": {"supplied": {"maxProperties": 0}}},
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^[a-f0-9]{64}(?![\\s\\S])"},
+    "commit": {"type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?(?![\\s\\S])"}
+  }
+}

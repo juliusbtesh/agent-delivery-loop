@@ -1,0 +1,13 @@
+{
+  "schema": "adl.handoff/1",
+  "slug": "garden-intro",
+  "role": "audit",
+  "dispatch_round": 1,
+  "candidate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "handoff_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "supplied": {
+    "content_verdict": "accepted",
+    "local_closure": "no-commit",
+    "review_attempt": 2
+  }
+}

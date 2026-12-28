@@ -1,8 +1,47 @@
 # Agent Delivery Loop
 
-**v3.0.1 — bounded patch release.** The documented legacy/manual workflow and validated opt-in core quality, evidence, bounded remediation and prepared scheduler features are the supported release scope. The protected in-process host/controller, guarded closure, structural comparison and native parallel scheduler source are experimental, not stable supported execution paths. Separate authorized private qualifications demonstrated one bounded R1 native local closure and two independent native R1 task/audit pairs with actual overlapping processes. A narrow seeded R3 reject/compare/correct/fresh audit qualification passed final independent review. General native CLI activation, structural closure, parallel closure and promotion are not established; publication and installation are separately authorized actions. The existing v2-style/manual workflow remains the default. See the [release checklist and compatibility notes](RELEASE.md) and [changelog](CHANGELOG.md).
+**3.1.0.** Preview a handoff offline before deciding whether its stated outcome makes sense. This version also adds [upgrade and rollback for earlier installs](#upgrade-from-an-earlier-install), and a narrow option for summary metadata.
 
-This patch hardens the opt-in fixed-check evidence cache against stale unchecked Python bytecode and defers legacy scheduler shutdown until returned launcher custody is recorded. Existing low-risk reuse, no-audit-credit, owner-held uncertainty and experimental protected-runtime boundaries are unchanged.
+For an implementation summary with literal Markdown markers in a checkout name, use one visible, undecorated line such as `Worktree: {"v":1,"path":"/tmp/garden__notes"}`. Follow the [exact encoding instructions](skills/delivery-implement/SKILL.md). The reader compares this value with the known checkout. It grants no authority and does not select a directory. Ordinary legacy summaries remain usable. Values that match only after deleting literal path markers are refused.
+
+Malformed visible objects and duplicate recognized fields are refused. Existing Markdown visibility rules can ignore hidden or unusually decorated claims. Keep exactly one plain label outside examples and comments. Older readers may refuse the new form. PL's separate adapter is unchanged. This does not establish support for arbitrary paths or qualify live handoffs.
+
+## Try a synthetic handoff
+
+Use a trusted copy of this source folder and Python 3.10 with the standard library. From the folder containing this README, run the following in a POSIX shell. No installation, account or server is needed.
+
+```sh
+python3 -ISB benchmarks/handoff_report.py synthetic-v1 < benchmarks/handoff_v1/example.json
+```
+
+The example describes an audit that reports acceptance without a local commit. Review attempt 2 occurred in dispatch round 1. The input says nothing about integration.
+
+```text
+Synthetic preview only. No evidence verified or authority granted.
+Input: adl.handoff/1 | Task: garden-intro | Role: audit
+Content verdict (as supplied): accepted
+Local closure: no-commit
+Integration: unknown/unobserved
+Review attempt: 2
+Dispatch round: 1
+Independently verified acceptance: unknown/unobserved
+```
+
+For the narrower 3.0.1 launcher-result view, try this invented example. The launcher status and local closure both say blocked even though the supplied content verdict says accepted.
+
+```sh
+printf '%s\n' '{"slug":"garden","role":"audit","status":"blocked","verdict":"accepted","closure":"blocked"}' | python3 -ISB benchmarks/handoff_report.py synthetic-legacy-301
+```
+
+Supply only one invented UTF-8 JSON object, up to 65,536 bytes, on standard input. The command takes no paths. Exit 0 means the selected view could be printed. Exit 2 means invalid arguments or unreadable, unsupported or malformed input. Check the input and chosen format. No automatic fallback occurs.
+
+The [v1 schema](benchmarks/handoff_v1/handoff-v1.schema.json) and [field guide](benchmarks/handoff_v1/README.md) describe the optional companion. The legacy view projects selected fields only. A reply missing its task slug is unsupported. A successful display cannot verify source bytes, reviewer identity or acceptance. Keep the original records unchanged. **The launcher still requires its existing Markdown format and validation checks.** It never reads this JSON companion.
+
+To supply invented values directly, see the [offline reporting example](benchmarks/README.md#preview-a-synthetic-delivery-report-offline). Neither preview grants permission to act. See the [release notes](RELEASE.md) for scope and limits.
+
+## Release scope
+
+**3.1.0** adds upgrade and rollback for earlier installs, two offline previews and a narrow summary option. It keeps the v3.0.x supported scope: the documented legacy/manual workflow and the validated opt-in quality, evidence, bounded remediation and prepared scheduler features. The protected in-process host/controller, guarded closure, structural comparison and native parallel scheduler source remain experimental, not stable supported execution paths. General native CLI activation, structural closure, parallel closure and promotion are not established. See [what was tested for 3.1.0](RELEASE.md#tested-platforms), the [known limits](RELEASE.md#known-limits) and the [changelog](CHANGELOG.md).
 
 Ten portable [Agent Skills](https://agentskills.io/specification) for setting up a repository workflow, discovering worthwhile work, and moving a task from backlog to implementation to independent audit. An optional coordinator runs the handoff loop across separate agents.
 
@@ -131,6 +170,45 @@ Codex invokes the core skills as `$delivery-setup`, `$delivery-discover`, `$deli
 
 The skills respect repository instructions such as `AGENTS.md` and the user's current request. `AGENT_WORKFLOW.md` is the canonical project configuration; the project-local skill points to it. The project-local skill links serve Codex and Claude Code; other agents need their own documented discovery path or the skill file supplied explicitly. A successful audit authorizes the local task commit by default, but setup alone does not. Pushes, deployments, publication, and access changes remain separate actions.
 
+### Upgrade from an earlier install
+
+Keep the earlier checkout where it is: rollback points the links back at it. Finish or pause active tasks, put the new version in its own folder, and run these from that folder.
+
+```sh
+python3 scripts/install.py --upgrade
+```
+
+```sh
+python3 scripts/install.py --upgrade --install
+```
+
+The first command only prints the plan. The second applies it, then prints the path of a rollback record in `~/.adl/`. Add `--claude-aliases` to also install any missing short commands. Start a new agent session afterwards and run the first command again; every line should read `OK` or `KEPT (custom)`.
+
+The upgrade covers every agent:
+
+- links in `~/.agents/skills/`, `~/.claude/skills/` and `$CODEX_HOME/skills/` (default `~/.codex/skills/`);
+- Antigravity's `~/.gemini/config/skills.json` entries that point at an ADL copy, and links in its skill folders;
+- links in any other agent's `~/.<agent>/skills/`, `~/.<agent>/<folder>/skills/` or `~/.config/<agent>/skills/`.
+
+For an agent installed later, or one that keeps skills elsewhere, add `--skills-dir <folder>` to the install, check or upgrade commands. Naming `--agent` limits the upgrade to that agent.
+
+It covers links that point into an Agent Delivery Loop copy, including links under your own names. A skills folder that is itself a link to an ADL copy is moved as one link (`REPOINT FOLDER`). If that folder also holds anything besides the ADL skills, it shows as `BLOCKED` so your own skills are not hidden. Old `backlog`, `implement` and `audit` skill links become command files. Unrelated skills and your own command files are kept.
+
+| Plan line | Meaning |
+| --- | --- |
+| `REPOINT`, `INSTALL`, `REMOVE LEGACY ALIAS`, `REWRITE`, `REPOINT FOLDER` | Will change |
+| `OK`, `KEPT (custom)`, `KEPT (not ADL)` | Left as is |
+| `BLOCKED` | Something else, or a broken link, sits where a skill belongs. Nothing at all is changed until you move it |
+| `UNVERIFIED` | An extra or alias entry that cannot be verified as ADL. The rest is upgraded, the entry stays, and the command exits nonzero |
+
+To roll back, run this with the record path the upgrade printed, then again with `--install`:
+
+```sh
+python3 scripts/install.py --rollback ~/.adl/upgrade-TIMESTAMP.json
+```
+
+Rollback changes nothing if any of those entries was edited after the upgrade. If an upgrade or rollback is interrupted, `--upgrade` refuses until you run `--rollback` with that record.
+
 ### Supported platforms
 
 How you start the loop is intended to be the same everywhere; the table describes supported legacy platform design, not fresh runtime proof on every platform. Protected native mode and the separate evidence-reuse pilot have narrower requirements in [RELEASE.md](RELEASE.md#compatibility-and-known-limits).
@@ -195,7 +273,9 @@ For skill instruction changes, commit them before benchmarking (the runner refus
 
 The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. The checklist scenario gives every agent the same one-line ADL invocation and puts the task and unattended owner policy in the sample repo. The wrapper scores browser behavior, observed core skill use, handoffs, the repeatable evaluation and local promotion while it records interruptions, timing and usage. The checklist verifies the actual local promotions and reports observed use of the promotion skill separately. The dashboard groups comparable runs by scenario, rubric, routing and ADL revision. Verify the harness offline with the scripted rehearsal before spending model quota.
 
-### Evidence for the current release
+### Evidence from the v3.0.0 qualification
+
+These results describe the earlier v3.0.0 source, not 3.1.0. For 3.1.0, see [RELEASE.md](RELEASE.md#tested-platforms).
 
 The earlier public-safe source RC passed **447/447 offline checks** (228 core +219 benchmark regression, including the offline Antigravity connector). A restricted matched advanced-ingestion evaluation of two frozen proposals passed **10/10 cases, 83 literal observations each**, on both the old and new skill-role prompts. This was not a full native v3 delivery, an authorized release or a demonstration that v3 is faster. On that one matched generation pair the v3 role used 30.4% more elapsed time and 30.5% more output tokens, before scoring; both reached equal restricted case outcomes. A separate private R1 prototype also achieved an actual narrow native Sonnet implementation, five independent host-observed checks, fresh Opus acceptance, and explicitly authorized local feature-branch closure after an independently reviewed durable resume. No model or check rerun, no development ref change and no promotion. Reusable source from that prototype is included in this candidate, not its private supervisor, resume or evidence. R3 reject/select/apply and H7 independent scheduling each passed a focused linked-repository test using literal synthetic callbacks, not actual native qualification. The exact integrated preview ran 459/460 offline checks (237/238 core, 222/222 benchmark including offline Antigravity); the only failure was a README heading contract. That heading was corrected and the unchanged focused test passed, with all other 226 tracked file blobs unchanged. No full suite was rerun on the documentation-only successor. Two invented R1 tasks then completed four distinct native role sessions, ten passing registered checks and two independent acceptances; actual process overlap was 4.664505458 seconds, stdout overlap 4.348809125 seconds, peak two. Neither task was closed; the blocked dependent never launched. A seeded R3 private qualification went from 8/12 checks to 12/12 for both strict alternatives and selected the lower-cost indexed option, then received a fresh native audit acceptance and final independent verification. No general runtime speedup or production quality claim, structural/parallel closure, promotion or release follows. A separate lean R1 matched cohort had a measured elapsed-time benefit without changing mandatory gates. The deterministic synthetic evidence-reuse example was approximately 24.95× faster for one fixed check only, not for the whole workflow. More detail, exact scope, applicability and unresolved release gates are in [RELEASE.md](RELEASE.md#verification-and-benchmark-limitations).
 

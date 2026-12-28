@@ -48,6 +48,33 @@ The checklist evaluator uses the committed browser candidate to measure recovery
 
 Run `python3 benchmarks/execution_quality.py PATH_TO_LOCAL_RESULT_JSON` to replay a saved candidate without inference. The replay verifies recorded file hashes and is labeled retrospective. Measured and retrospective quality reports are stored separately, and the original result stays intact.
 
+## Preview a synthetic delivery report offline
+
+From the repository root, run this example with Python 3. It prints invented
+values and exits without starting the dashboard or reading receipts.
+
+```sh
+python3 -B benchmarks/dashboard.py synthetic-report --content-verdict accepted --local-closure no-commit --review-attempt 2 --dispatch-round 1
+```
+
+```text
+Synthetic preview only. No evidence verified or authority granted.
+Content verdict (as supplied): accepted
+Local closure: no-commit
+Integration: unknown/unobserved
+Review attempt: 2
+Dispatch round: 1
+```
+
+Review attempt and dispatch round take nonnegative integers.
+The verdict is supplied by the caller, with no independent verification.
+Omit any flag to leave its field unknown. Acceptance alone
+implies neither a commit nor a merge. Use `--integration merged` or
+`--integration 'not merged'` to supply that fact explicitly. For all choices
+run `python3 -B benchmarks/dashboard.py synthetic-report --help`.
+Use invented values only. No files, provider access or installation required
+beyond the source and Python.
+
 ## Open the dashboard
 
 ```sh

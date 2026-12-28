@@ -35,6 +35,8 @@ policy/matrix, fake a result, or declare a required case optional.
 
 ## Handoff
 
+For a path containing literal Markdown markers such as `__` or `**`, a matching v1 reader supports a single summary line like `Worktree: {"v":1,"path":"/tmp/garden__notes"}` in place of the plain line. Use the exact checkout path, compact JSON in that key order, ASCII escapes as in Python `json.dumps(..., ensure_ascii=True, separators=(',', ':'))` and `\u003c` for `<`. Use printable paths without trailing spaces. Do not wrap the line in Markdown, supply both forms, or rewrite existing records. This identifies a path for comparison only. Older readers and other adapters may still refuse it. Stop on refusal.
+
 Write `.agent-delivery/dispatch/<slug>.summary.md` with:
 
 ```md

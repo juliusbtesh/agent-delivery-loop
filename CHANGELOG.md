@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.1.0
+
+- Fixed before release: the installer runs on Python 3.9 again, and an interrupted upgrade or rollback can be rolled back.
+- Fixed before release: a skills folder that is itself a link to an earlier copy is upgraded.
+- Fixed before release: such a folder is blocked when it also holds other skills, so they are not hidden.
+- The upgrade now covers every agent: Antigravity's `skills.json` and skill folders, ADL links in other agents' skill folders, and `--skills-dir` for agents installed later.
+- Added two offline previews of supplied handoff content and the optional `adl.handoff/1` format. See [Try a synthetic handoff](README.md#try-a-synthetic-handoff).
+- Added an exact JSON form for the implementation summary `Worktree` line.
+- Added `install.py --upgrade` and `--rollback`: every ADL-owned link and alias from an earlier install, including `~/.codex/skills`, moves to the new version and can be restored. Plain `--install` is unchanged. See [upgrade steps](README.md#upgrade-from-an-earlier-install).
+
+## 3.1.0-rc.2 — draft, included in 3.1.0
+
+- Added an optional, exact JSON representation for the implementation summary Worktree line. The reader rejects lossy legacy aliases. See [usage and limits](README.md).
+- RC1’s offline previews remain separate. No PL adapter, authorization or closure change.
+
+## 3.1.0-rc.1 — draft, included in 3.1.0
+
+- Preview supplied content verdict, local closure, integration, review attempt and dispatch round as distinct fields. Missing observations remain unknown.
+- Added the optional adl.handoff/1 JSON format and an offline stdin command with separate v1 and legacy 3.0.1 projection modes. See [Try a synthetic handoff](README.md#try-a-synthetic-handoff).
+- Existing Markdown records, launch-time validation, skills and installation behavior remain unchanged. No automatic ingestion, verification, native workflow migration or new authority.
+
 ## v3.0.1 — bounded patch release
 
 ### Fixed

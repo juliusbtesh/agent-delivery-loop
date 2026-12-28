@@ -30,6 +30,64 @@ EVIDENCE = {
     'audit-verdict.md': 'Independent audit verdict',
 }
 TOKENS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
+UNKNOWN_FACT = 'unknown/unobserved'
+
+
+def _display_fact(value):
+    if isinstance(value, str):
+        text = value.strip()
+        return text if text else UNKNOWN_FACT
+    if type(value) is int and value >= 0:
+        return str(value)
+    return UNKNOWN_FACT
+
+
+def format_delivery_report(record):
+    """Render a read-only summary separating verdict, closure, integration,
+    review attempt, and dispatch round without inferring across facts.
+    """
+    data = record if isinstance(record, dict) else {}
+    return '\n'.join((
+        f"Content verdict (as supplied): {_display_fact(data.get('content_verdict'))}",
+        f"Local closure: {_display_fact(data.get('local_closure'))}",
+        f"Integration: {_display_fact(data.get('integration'))}",
+        f"Review attempt: {_display_fact(data.get('review_attempt'))}",
+        f"Dispatch round: {_display_fact(data.get('dispatch_round'))}",
+    ))
+
+
+EXAMPLE_DELIVERY_RECORDS = (
+    (
+        'Synthetic example A (invented; distinct review attempt and dispatch round)',
+        {
+            'content_verdict': 'accepted',
+            'local_closure': 'committed',
+            'integration': 'not merged',
+            'review_attempt': 2,
+            'dispatch_round': 1,
+        },
+    ),
+    (
+        'Synthetic example B (invented; legacy-only record with absent explicit facts)',
+        {
+            'result': 'passed',
+        },
+    ),
+)
+
+
+def format_delivery_report_examples():
+    """Render clearly labeled invented example records for human inspection.
+
+    Pure presentation helper: never represents real task acceptance, authority,
+    closure, or integration, and never accepts untrusted claims.
+    """
+    sections = [
+        'Synthetic presentation examples (invented; not real task acceptance or authority):'
+    ]
+    for label, record in EXAMPLE_DELIVERY_RECORDS:
+        sections.append(f'\n[{label}]\n{format_delivery_report(record)}')
+    return '\n'.join(sections)
 
 
 def read_json(path):
@@ -240,8 +298,26 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--port', type=int, default=8730)
+    parser.add_argument('--port', type=int)
+    report = parser.add_subparsers(dest='command').add_parser(
+        'synthetic-report', help='print invented values offline and exit', allow_abbrev=False)
+    report.add_argument('--content-verdict', choices=('accepted', 'rejected'))
+    report.add_argument('--local-closure', choices=('committed', 'no-commit'))
+    report.add_argument('--integration', choices=('merged', 'not merged'))
+    report.add_argument('--review-attempt', type=int)
+    report.add_argument('--dispatch-round', type=int)
     args = parser.parse_args()
+    if args.command == 'synthetic-report':
+        if args.port is not None:
+            parser.error('--port is for the dashboard only')
+        for number in (args.review_attempt, args.dispatch_round):
+            if number is not None and number < 0:
+                report.error('attempt and round must be nonnegative')
+        print('Synthetic preview only. No evidence verified or authority granted.')
+        print(format_delivery_report(vars(args)))
+        return
+    if args.port is None:
+        args.port = 8730
     try:
         with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
             print(f'ADL benchmark dashboard: http://127.0.0.1:{server.server_port}', flush=True)
