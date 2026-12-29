@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The launcher stops detached processes a session started, not only its process group, and also when the launcher itself is interrupted. `--stop-with-parent` adds the caller exiting.
+- Launcher records are written without following links, so a link planted in the worktree can no longer redirect them.
+- `--confirm-verdict` requires an audit's final answer to repeat the recorded verdict.
+
 ## 3.1.0
 
 - Fixed before release: the installer runs on Python 3.9 again, and an interrupted upgrade or rollback can be rolled back.
