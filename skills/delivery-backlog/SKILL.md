@@ -58,7 +58,7 @@ Worktree setup: <dependencies installed and ignored local files copied, or "none
 Pre-existing changes: <"none" or paths/statuses from git status before dispatch>
 Task source: <path and task identifier>
 Walkthrough: <skip, focused or full journey> — <reason and applicable paths>
-Owner visual approval: <required or not required>
+Owner visual approval: <required or not required, with nothing after it>
 
 ## Outcome
 <What must work when done>

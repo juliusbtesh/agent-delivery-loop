@@ -699,11 +699,13 @@ class AgentSettingsTests(Project):
                      'Owner visual review before commit', 'Do not commit without my visual approval',
                      'Never commit without visual approval.', 'Visual approval: not yet given',
                      'Visual approval: not required unless the layout moves',
-                     'No visual approval needed until the redesign, then wait for it'):
+                     'No visual approval needed until the redesign, then wait for it',
+                     'Visual approval: not required. Visual approval is needed for the header.',
+                     'No visual approval needed, but wait for me', 'Visual approval: none, ask before commit'):
             self.assertTrue(delegate.needs_visual(text.encode()), text)
         for text in ('Owner visual approval: not required', 'No visual approval needed.', 'Visual approval is not needed',
                      '**Owner visual approval**: none', 'Walkthrough: skip',
-                     'Owner visual approval: not required — nothing rendered changes'):
+                     'Owner visual approval: not required.'):
             self.assertFalse(delegate.needs_visual(text.encode()), text)
 
     def test_a_gate_added_after_the_pin_still_holds_the_commit(self):

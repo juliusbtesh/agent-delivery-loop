@@ -367,12 +367,12 @@ def declared_task_source(state):
     return None
 
 
-# The only ways to say no approval is needed, each the whole line. An explanation may follow, unless it hedges.
+# The only ways to say no approval is needed: the bare statement as a whole line. No text may follow, because
+# free text can take the statement back.
 NO_VISUAL = re.compile(
     r'(?:(?:owner )?visual (?:approval|review)(?: before commit)?\s*(?::|=|is)?\s*'
     r'(?:not required|not needed|not necessary|none|no|n/a)'
-    r'|no (?:owner )?visual (?:approval|review)(?: is)?(?: needed| required)?)'
-    r'(?:\s*[.;,(\u2014\u2013-](?!.*\b(?:but|unless|until|except|however|if)\b).*)?', re.I)
+    r'|no (?:owner )?visual (?:approval|review)(?: is)?(?: needed| required)?)\.?', re.I)
 
 
 def needs_visual(dispatch):
