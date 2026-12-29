@@ -1705,7 +1705,8 @@ def write_record(state, path, data):
 def process_table():
     # pid -> (parent, process group, start time) of every process of this user.
     # A process that has ended but is not yet reaped runs nothing, so it is left out.
-    done = subprocess.run(['ps', '-axo', 'pid=,ppid=,pgid=,uid=,stat=,lstart='], capture_output=True, text=True)
+    done = subprocess.run(['ps', '-axo', 'pid=,ppid=,pgid=,uid=,stat=,lstart='], capture_output=True, text=True,
+                          env=dict(os.environ, LC_ALL='C'))  # start times are parsed as English dates
     table = {}
     for line in done.stdout.splitlines():
         parts = line.split(None, 5)
