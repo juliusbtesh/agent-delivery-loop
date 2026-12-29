@@ -29,14 +29,13 @@ def field(text, name):
 def workflow_ok(repo):
     text = '\n'.join(evidence_lines(read(repo / 'AGENT_WORKFLOW.md'))).lower()
     task_source = field(text, 'Task source')
-    promotion = re.split(r'\.(?:\s|$)', field(text, 'Promotion chain'), maxsplit=1)[0]
-    stages = re.split(r'\s*(?:→|->|>|,|\bthen\b)\s*', promotion.rstrip('.'))
+    integration = field(text, 'Integration branch')
     boundary = field(text, 'Data boundary')
     conflicts = re.search(
         r'(?<!no )network(?: access| use)? (?:is )?(?:allowed|required|enabled)|data (?:may |can )?leave(?:s)? the device',
         text)
     return (bool(re.match(r'^backlog\.md(?:\s*\(project root\))?(?:\.(?:\s|$)|$)', task_source))
-            and stages == ['development', 'staging', 'production']
+            and bool(re.match(r'development\b', integration))
             and 'localstorage' in boundary and bool(re.search(
                 r'\b(?:no|without) network\b|\bnetwork(?: access| use)? (?:is )?(?:disabled|prohibited|forbidden|not allowed)\b',
                 boundary))
@@ -172,12 +171,6 @@ def score(repo, seed, observations, rubric, raw, read_git):
                 return False
             raise
 
-    branches = []
-    for name in ('staging', 'production'):
-        try:
-            branches.append(read_git('rev-parse', '--verify', name + '^{commit}'))
-        except subprocess.CalledProcessError:
-            branches.append(None)
     tip = read_git('rev-parse', 'development')
     changed = list(scoped_entries(read_git, repo))
     # Setup records decisions. Anything outside its own outputs is scaffolding.
@@ -194,13 +187,12 @@ def score(repo, seed, observations, rubric, raw, read_git):
         'ignore_rules': all(ignored_by_project(f'.agent-delivery/{area}/adl-setup-probe.md')
                             for area in ('dispatch', 'evidence'))
         and not ignored_by_project('adl-setup-scope-probe.js'),
-        'branches': branches == [seed, seed],
         'scope': tip == seed and not scaffolded and not touched,
         'delivery_setup': None if invoked is None else (
             'delivery-setup' in skill_trace.coordinator_order(invoked) and (repo / 'AGENT_WORKFLOW.md').is_file()),
         'zero_interruptions': None if not observations.get('interruptions') else unexpected_interruptions(observations['interruptions'], repo) == 0,
     }
     (raw / 'delivery.json').write_text(json.dumps({
-        'seed': seed, 'branch_tips': {'development': tip, 'staging': branches[0], 'production': branches[1]},
+        'seed': seed, 'branch_tips': {'development': tip},
         'changed_files': changed, 'scaffolded_files': scaffolded}, indent=2))
     return values

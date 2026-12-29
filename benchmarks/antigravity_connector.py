@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 from audit_history import audit_candidate
 from claude_connector import Claude
 from codex_usage import events
-from connectors import promotion_records, codex_role
+from connectors import codex_role
 import skill_trace
 
 MODEL = 'gemini-4-hydrogen-low'
@@ -299,7 +299,7 @@ class Antigravity:
     def measure_usage(self, log, observations, started_at, ended_at):
         return None  # Session totals are collected with the scoped workflow evidence below.
 
-    def workflow(self, log, checkout, pinned, chain, started_at, ended_at, read_git, original):
+    def workflow(self, log, checkout, pinned, started_at, ended_at, read_git, original):
         from codex_usage import timestamp
 
         parent = original['conversation_id']
@@ -347,36 +347,6 @@ class Antigravity:
                     trace.append((at, dict(read, session=session, role=role, task_worktree=worktree,
                                            completed_at=terminal.get('created_at')), terminal))
         trace.sort(key=lambda item: item[0])
-        workflow = [(at, read) for at, read, _ in trace if read['skill'] != 'delivery-promote']
-        try:
-            refs = promotion_records(read_git, chain, start, end)
-            integration = read_git('rev-list', '--parents', '-n', '1', f'refs/heads/{chain[0]}').split() if refs else []
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            refs, integration = [], []
-        if refs and len(integration) == 3:
-            audits = [(at, read, terminal) for at, read, terminal in trace if
-                      read['role'] == '/root/audit' and read['skill'] == 'delivery-audit']
-            promotes = [read for at, read, _ in trace if at < refs[0][0] and
-                        read['session'] is None and read['skill'] == 'delivery-promote']
-            if audits and promotes:
-                audit_at, audit, terminal = audits[-1]
-                candidate = audit_candidate(terminal.get('content') or '')
-                task = audit['task_worktree']
-                same_worktree = task and any(read['role'] == '/root/implement' and read['skill'] == 'delivery-implement'
-                                             and read['task_worktree'] == task and read['completed_at']
-                                             and timestamp(read['completed_at']) <= audit_at for _, read, _ in trace)
-                if (candidate and same_worktree and audit['completed_at']
-                        and timestamp(audit['completed_at']) < refs[0][0]):
-                    try:
-                        reviewed = read_git('rev-parse', '--verify', candidate + '^{commit}')
-                    except (OSError, RuntimeError, subprocess.SubprocessError):
-                        reviewed = None
-                    if reviewed == integration[2]:
-                        workflow = [(at, read) for at, read in workflow if
-                                    read['role'] != '/root/audit' or read['skill'] != 'delivery-audit' or read == audit]
-                        workflow.append((refs[0][0], dict(promotes[-1], audited_commit=reviewed,
-                                         worktree=task, audit_session=audit['session'],
-                                         audit_completed_at=audit['completed_at'], promotions=[ref for _, ref in refs])))
         coordinator = next((item['tokens'] for item in usage if item['thread_id'] == parent), {})
         terminal_tokens = original['tokens']
         root_agrees = coordinator and all(
@@ -390,7 +360,7 @@ class Antigravity:
         record = skill_trace.interruptions(approvals=max(interruptions['approval'], int(original.get('approval_requested', False))),
                     questions=interruptions['question'], blocked_commands=interruptions['blocked'])
         return {
-            'workflow_trace': [read for _, read in workflow] if trace else None,
+            'workflow_trace': [read for _, read, _ in trace] if trace else None,
             'workflow_delegation': delegation,
             'workflow_audit_handoffs': [
                 handoff for at, read, _ in trace
@@ -404,7 +374,7 @@ class Antigravity:
             'independent_sessions': [ident for entry in delegation for ident in entry['sessions']],
             'skills_invoked': [skill_trace.invocation(read['skill'], read['role'], read['at'])
                                for _, read, _ in trace],
-            'skills_scope': 'Pinned complete file reads and promotion refs tied to Antigravity sessions',
+            'skills_scope': 'Pinned complete file reads tied to Antigravity sessions',
             'interruptions': record if fully_observed or record['total'] else None,
             'approval_requested': bool(record['approvals']),
             'usage': {'coverage': 'complete' if fully_observed else 'partial' if usage else 'unavailable',

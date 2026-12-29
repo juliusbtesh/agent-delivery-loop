@@ -8,11 +8,11 @@
 - The reviewer commits; ADL checks the commit against Git, so hooks and signing work.
 - Projects list their checks in `ADL_CHECKS.json`; ADL runs them and saves the real output.
 - Chat and native reviews save the same result file as delegated ones.
-- The delivery loop ends with accepted work on its feature branch. Integration and promotion belong to `delivery-promote`, only where the project opts in.
-- Promotion readiness reads ADL results and the project's checks.
+- The delivery loop ends with accepted work on its feature branch. It does not merge or promote.
 
 ### Removed
 
+- The `delivery-promote` skill and its readiness check. `install.py --upgrade` removes ADL's links to it.
 - Protected runtime, scheduler, result reuse, failure sorting, the check recorder, typed-field checks, quality gate risk levels, required test kinds and the fix-round plan step, with their tests and docs.
 
 ### Fixed

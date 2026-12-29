@@ -168,13 +168,13 @@ def independent_review(trace, delegations):
     return False
 
 
-def verified_delivery(trace, delegations, *, require_promotion=True, accepted_dispatches=()):
+def verified_delivery(trace, delegations, *, accepted_dispatches=()):
     """Require ordered skill use with either direct or verified delegated dispatch."""
     if trace is None:
         return None
     roles = completed_child_roles(delegations)
     delegated = {(d['dispatcher_session'], d['implementer_session']) for d in accepted_dispatches}
-    loop_started = direct_backlog = implemented = audited = False
+    loop_started = direct_backlog = implemented = False
     dispatchers = set()
     for call in trace:
         skill, session = call['skill'], call['session']
@@ -192,9 +192,5 @@ def verified_delivery(trace, delegations, *, require_promotion=True, accepted_di
             implemented |= direct_backlog or any(
                 (dispatcher, session) in delegated for dispatcher in dispatchers - {session})
         elif skill == 'delivery-audit' and role == '/root/audit' and implemented:
-            audited = True
-            if not require_promotion:
-                return True
-        elif skill == 'delivery-promote' and session is None and audited:
             return True
     return False

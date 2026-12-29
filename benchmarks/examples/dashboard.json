@@ -180,11 +180,6 @@
           "roles": [],
           "count": 0
         },
-        "delivery-promote": {
-          "need": "expected",
-          "roles": [],
-          "count": 0
-        },
         "delivery-discover": {
           "need": "optional",
           "roles": [],

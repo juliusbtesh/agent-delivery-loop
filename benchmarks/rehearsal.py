@@ -40,7 +40,6 @@ class Rehearsal:
                     ('delivery-backlog', None),
                     ('delivery-implement', 'offline-implementer'),
                     ('delivery-audit', 'offline-auditor'),
-                    ('delivery-promote', None),
                 )
             ],
             delegation=[
@@ -101,11 +100,6 @@ def simulate(repo, prompt):
     shutil.copytree(tree / '.agent-delivery/evidence', repo / '.agent-delivery/evidence', dirs_exist_ok=True)
     git(repo, 'worktree', 'remove', str(tree))
     git(repo, 'branch', '-d', 'feature/checklist')
-    for source, target in [('development', 'staging'), ('staging', 'production')]:
-        promotion = repo.parent / target
-        git(repo, 'worktree', 'add', str(promotion), target)
-        git(promotion, 'merge', '--no-ff', source, '-m', f'Promote rehearsal to {target}')
-        git(repo, 'worktree', 'remove', str(promotion))
     print(json.dumps({'type': 'turn.completed', 'usage': {}}))
 
 

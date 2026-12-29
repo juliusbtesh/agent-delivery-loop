@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 PROTOCOL = 'host-pinned-v1'
-COORDINATOR = ('delivery-loop', 'delivery-backlog', 'delivery-promote')
+COORDINATOR = ('delivery-loop', 'delivery-backlog')
 ROLE_SKILLS = {'coordinator': COORDINATOR, 'implement': ('delivery-implement',),
                'audit': ('delivery-audit',)}
 MAX_SKILL = 65536

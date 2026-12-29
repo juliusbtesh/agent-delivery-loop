@@ -76,6 +76,6 @@ Before the JSON, include briefly: the lenses run and skipped with reasons, what 
 
 ## Accepted-task closure
 
-Only an accepted review commits. Do not commit, or change any file, when rejecting, when unable to verify, while [owner visual approval](references/live-walkthrough.md#rendered-evidence-and-owner-review) is still pending, or when the owner or project opted out of committing.
+Only an accepted review commits. Do not commit, or change any file, when rejecting, when unable to verify, while [owner visual approval](references/live-walkthrough.md#rendered-evidence-and-owner-review) is still pending, or when the owner or project opted out of committing. When the owner approves pending work in a chat review, run `begin-review --approve-visual <candidate>`, then commit and `record` your answer.
 
 Otherwise mark the task's status done in its backlog if it has one, then commit all of the reviewed work, unchanged, in one new commit on the feature branch, following the project's commit rules so hooks and signing run. If the work is already committed and nothing is left, do not make another commit. Stage only task-owned changes and check that unrelated files are excluded. Write a subject naming the task and outcome, and a body explaining the behavior changed, important choices and verification results. Never merge, push or touch another branch. If Git cannot commit, say why instead of claiming completion.

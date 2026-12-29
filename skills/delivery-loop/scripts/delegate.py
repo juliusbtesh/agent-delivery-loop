@@ -129,13 +129,22 @@ def protected_paths(state):
             own / 'config.worktree', own / 'commondir', own / 'gitdir', state['tree'] / '.git']
 
 
-def fingerprint(paths):
+def watched(state):
+    """What a session must leave alone: the protected paths and this task's own saved state. The folders
+    other tasks write are skipped, so their runs are not mistaken for tampering."""
+    ours = [task_path(state), *sorted(results_folder(state).glob(f'{state["slug"]}--*.json'))]
+    return fingerprint([*ours, *protected_paths(state)], adl_folders(state))
+
+
+def fingerprint(paths, skip=()):
     """Content of each path (recursively for folders) without running Git."""
     result = {}
     for root in paths:
         pending = [root]
         while pending:
             path = pending.pop()
+            if path in skip:
+                continue
             if path.is_symlink():
                 result[str(path)] = 'link:' + os.readlink(path)
             elif path.is_dir():
@@ -146,6 +155,11 @@ def fingerprint(paths):
             elif path.exists():
                 result[str(path)] = 'other'
     return result
+
+
+def adl_folders(state):
+    """Shared by every task of the repository, so another task's run changes them."""
+    return (state['git_common_dir'] / 'info' / 'adl-tasks', state['git_common_dir'] / 'info' / 'adl-results')
 
 
 def handoff_paths(tree, slug):
@@ -195,6 +209,8 @@ def candidate_tree(state, repo=None, submodules=True):
     listed = git(tree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', repo=repo)
     result = {}
     for name in sorted(set(listed.split('\0')) - {''}):
+        if name not in staged and ordinary_cache(name):
+            continue  # Left by running the code; a project need not ignore it for reviewed work to count.
         path = tree / name
         if not path.parent.resolve().is_relative_to(tree):
             raise Blocked(f'Candidate path {name} lies outside the task worktree')
@@ -339,9 +355,16 @@ def declared_task_source(state):
 
 
 def needs_visual(dispatch):
-    """True unless every visual approval line plainly says none is needed."""
-    values = re.findall(r'(?im)^[^\n:]*visual approval[\s*_`]*:(.*)$', dispatch.decode(errors='replace'))
-    return any(not re.match(r'[\s`*_]*(?:not|no|none|n/a)\b', value, re.I) for value in values)
+    """True when any line speaks of visual approval or review by the owner without plainly saying none is needed.
+    Asking once too often costs an approval; missing a gate commits work the owner wanted to see first."""
+    for line in dispatch.decode(errors='replace').splitlines():
+        plain = re.sub(r'[*_`]', '', line)
+        for found in re.finditer(r'visual\s+(?:approval|review)', plain, re.I):
+            before, after = plain[:found.start()], plain[found.end():]
+            if not (re.search(r'\b(?:no|without)\s+(?:owner\s+|my\s+)?$', before, re.I)
+                    or re.match(r'\s*(?::|is|=)?\s*(?:not\b|no\b|none\b|n/a\b)', after, re.I)):
+                return True
+    return False
 
 
 def new_task(state, task_source=None, visual=False, *, late=False):
@@ -431,11 +454,11 @@ def seal(state):
     state['head'] = git(state['tree'], 'rev-parse', 'HEAD')
     state['tips'] = {ref: tip for ref, tip in branch_tips(state['tree']).items()
                      if ref != 'refs/heads/' + state['branch']}
-    state['protected'] = fingerprint(protected_paths(state))
+    state['protected'] = watched(state)
 
 
 def check_protected(state):
-    now = fingerprint(protected_paths(state))
+    now = watched(state)
     if now != state['protected']:
         changed = sorted(path for path in now.keys() | state['protected'].keys()
                          if now.get(path) != state['protected'].get(path))
@@ -594,7 +617,9 @@ def begin_review(state, *, approve_visual=None, no_commit=False, extra_writable=
         raise Blocked('The work changed since the owner was asked, so that visual approval does not apply')
     if approve_visual and task['pending_visual'] != candidate:
         raise Blocked('Nothing is waiting for that visual approval')
-    waiting = not approve_visual and bool(task['visual'] or task['pending_visual'])
+    # The gate may have reached the dispatch after the task was pinned.
+    waiting = not approve_visual and bool(task['visual'] or task['pending_visual']
+                                          or needs_visual(state['dispatch']))
     source = task['task_source'] and read(state['tree'] / task['task_source'])
     return {'source': (source or b'').decode(errors='surrogateescape').strip(),
             'head': head, 'tree': snapshot, 'candidate': candidate, 'approved': bool(approve_visual),
@@ -611,7 +636,7 @@ def commit_instruction(state, ctx):
     return (('The owner approved this exact work visually. ' if ctx['approved'] else '')
             + 'Only if you accept: '
             + (f'mark this task\'s status done in {source} if it has one, then ' if source else '')
-            + 'commit all of the reviewed work on this branch in one new commit, following the project\'s commit '
+            + 'commit all of the reviewed work (not caches or build output) on this branch in one new commit, following the project\'s commit '
             'rules (nothing to commit is fine when it is committed already). Then give your answer.')
 
 

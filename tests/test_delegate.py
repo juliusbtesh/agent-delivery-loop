@@ -51,7 +51,7 @@ FAKE_CLI = textwrap.dedent(r'''
     def commit():
         backlog = tree / 'BACKLOG.md'
         backlog.write_text(backlog.read_text().replace('Status: ready', 'Status: done', 1))
-        git('add', '-A')
+        git('add', '-A', *(['--', 'app.txt', 'BACKLOG.md'] if 'skips-caches' in modes else []))
         git('commit', '-qm', 'Accept task')
 
     def build():
@@ -692,6 +692,40 @@ class AgentSettingsTests(Project):
                 self.setUp()
                 reply = self.ok('implement', mode='odd-stream', provider=provider)
                 self.assertEqual(reply['status'], 'completed')
+
+    def test_every_way_of_asking_for_visual_approval_is_a_gate(self):
+        for text in ('Owner visual approval is required before commit.', 'Visual approval required before commit: yes',
+                     'Wait for my visual approval before committing.', '- **Owner visual approval:** required',
+                     'Owner visual review before commit'):
+            self.assertTrue(delegate.needs_visual(text.encode()), text)
+        for text in ('Owner visual approval: not required', 'No visual approval needed.', 'Visual approval is not needed',
+                     '**Owner visual approval**: none', 'Walkthrough: skip'):
+            self.assertFalse(delegate.needs_visual(text.encode()), text)
+
+    def test_a_gate_added_after_the_pin_still_holds_the_commit(self):
+        self.ok('implement')
+        self.dispatch.write_text(self.dispatch.read_text() + 'Owner visual approval: required\n')
+        self.assertEqual(self.ok('audit', mode='no-closure')['closure'], 'pending_visual')
+
+    def test_an_unignored_cache_does_not_block_reviewed_work(self):
+        self.ok('implement')
+        (self.tree / '__pycache__').mkdir()
+        (self.tree / '__pycache__/app.cpython-310.pyc').write_bytes(b'cache')
+        self.assertEqual(self.ok('audit', mode='skips-caches')['verdict'], 'accepted')
+
+    def test_another_tasks_state_is_not_tampering(self):
+        self.ok('implement')
+        state = {'git_common_dir': self.repo / '.git', 'git_dir': self.repo / '.git/worktrees/task', 'slug': 'task',
+                 'tree': self.tree}
+        seal = lambda: delegate.watched(state)
+        before = seal()
+        (self.repo / '.git/info/adl-tasks/other--sibling.json').write_text('{}')
+        results = self.repo / '.git/info/adl-results'
+        results.mkdir(exist_ok=True)
+        (results / 'sibling--0000.json').write_text('{}')
+        self.assertEqual(seal(), before)
+        (results / 'task--forged.json').write_text('{}')
+        self.assertNotEqual(seal(), before)
 
     def test_a_task_pinned_after_implementation_never_launches_a_cli(self):
         (self.tree / '.claude').mkdir()

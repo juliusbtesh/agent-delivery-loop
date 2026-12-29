@@ -1,4 +1,4 @@
-"""What the delivery skills promise, which the launcher and the readiness check rely on."""
+"""What the delivery skills promise, which the launcher relies on."""
 from pathlib import Path
 import re
 import unittest
@@ -6,7 +6,7 @@ import unittest
 SKILLS = Path(__file__).resolve().parents[1] / 'skills'
 REMOVED = ('ADL_POLICY', 'QUALITY-POLICY', 'quality policy', 'scheduler', 'evidence_reuse', 'EVIDENCE-REUSE',
            'PROTECTED-RUNTIME', 'protected runtime', 'REMEDIATION-PREFLIGHT', '--confirm-verdict', 'ADL_RELEASE',
-           'Handoff ID', 'audit_outcome')
+           'Handoff ID', 'audit_outcome', 'delivery-promote', 'promotion chain')
 
 
 def text(name):
@@ -16,11 +16,9 @@ def text(name):
 class LoopContract(unittest.TestCase):
     def test_finished_work_stays_on_its_branch(self):
         loop = text('delivery-loop')
-        self.assertIn('A finished task stays on its feature branch. The loop never integrates or promotes', loop)
+        self.assertIn('A finished task stays on its feature branch. ADL ends there: it never merges or promotes', loop)
         self.assertNotIn('git merge', loop)
-        self.assertIn('The delivery loop never calls it by itself.', text('delivery-promote'))
-        self.assertIn('It applies only where the project opts in', text('delivery-promote'))
-        self.assertIn('the project lists no checks. Do not promote', text('delivery-promote'))
+        self.assertFalse((SKILLS / 'delivery-promote').exists())
 
     def test_models_judge_and_code_records(self):
         audit = text('delivery-audit')

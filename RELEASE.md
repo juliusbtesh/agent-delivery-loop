@@ -11,8 +11,8 @@ Fresh install: run `python3 scripts/install.py`, then `python3 scripts/install.p
 ### Coming from 3.x
 
 - Finish or abandon active tasks first. 4.0.0 does not read 3.x receipts, pins or scheduler state.
-- The loop no longer integrates or promotes. Ask `delivery-promote`, which needs a branch chain recorded in `AGENT_WORKFLOW.md`.
-- `ADL_POLICY.json` and `ADL_RELEASE.json` are no longer read. List checks in `ADL_CHECKS.json`; without it, nothing is promoted.
+- `delivery-promote` is removed and the loop no longer merges. A finished task stays on its feature branch; merge it yourself or with your project's own process. `--upgrade` removes ADL's old links to the skill.
+- `ADL_POLICY.json` and `ADL_RELEASE.json` are no longer read. List checks in `ADL_CHECKS.json`.
 - `--confirm-verdict` and `--snapshot-runtime` are gone. The reviewer's answer is the set JSON shape.
 - Anything that read 3.x results must read the result files in the repository's `adl-results/` Git folder. PL has not been adapted yet.
 
@@ -20,9 +20,8 @@ Fresh install: run `python3 scripts/install.py`, then `python3 scripts/install.p
 
 macOS 27.3.1 on Apple silicon with Python 3.10.5. Agent versions: Claude Code 2.1.325, Codex CLI 0.180.0, Antigravity CLI 1.6.5.
 
-- 101 tests of the skills, launcher, readiness check and installer, and 162 benchmark tests. They drive the launcher with stand-in CLIs.
+- 95 tests of the skills, launcher and installer, and 158 benchmark tests. They drive the launcher with stand-in CLIs.
 - Three live implement-then-audit handoffs through `delegate.py` on a one-file task: Codex built and Claude Code reviewed, Claude Code built and Antigravity reviewed, Antigravity built and Codex reviewed. Each reviewer made its own commit. The skills were given to the agents by file path, because this version is not installed.
-- `readiness.py` on one of those live results.
 
 ### Known limits
 

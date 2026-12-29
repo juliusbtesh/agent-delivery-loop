@@ -28,7 +28,7 @@ CLAUDE_PROFILES = {
     }
     for profile, auditor in {'sonnet-only': 'claude-sonnet-5-5', 'sonnet-opus': 'claude-opus-5-5'}.items()
 }
-REQUIRED_SKILLS = {'delivery-setup', 'delivery-loop', 'delivery-backlog', 'delivery-implement', 'delivery-audit', 'delivery-promote'}
+REQUIRED_SKILLS = {'delivery-setup', 'delivery-loop', 'delivery-backlog', 'delivery-implement', 'delivery-audit'}
 TOOLS = 'Agent,Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite,TaskCreate,TaskUpdate,TaskList,TaskGet,TaskOutput,TaskStop'
 COUNTS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
 

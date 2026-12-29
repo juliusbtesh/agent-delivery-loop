@@ -5,7 +5,7 @@ description: Coordinate a bounded implementation and independent audit loop for 
 
 # Delivery Loop
 
-Coordinate the existing `delivery-backlog`, `delivery-implement`, and `delivery-audit` skills: one builder builds a task, a fresh reviewer checks it, and passed work keeps moving. The coordinator owns task selection, handoffs, stopping conditions and final status; it does not substitute its own verdict for the audit. A finished task stays on its feature branch. The loop never integrates or promotes; `delivery-promote` does that, when the user asks and the project allows it.
+Coordinate the existing `delivery-backlog`, `delivery-implement`, and `delivery-audit` skills: one builder builds a task, a fresh reviewer checks it, and passed work keeps moving. The coordinator owns task selection, handoffs, stopping conditions and final status; it does not substitute its own verdict for the audit. A finished task stays on its feature branch. ADL ends there: it never merges or promotes. Where accepted work goes next is up to the user and the project.
 
 The rule behind every step: models judge, code records. Nobody has to type an ID, round, commit or status exactly for reviewed work to count. A gap in bookkeeping is a note with a reason, not a stop.
 
@@ -67,7 +67,7 @@ python3 <this skill's directory>/scripts/delegate.py record --worktree <task wor
 4. On **remediation needed**, the findings are added to the dispatch. Send the round back to the implementer, then to the reviewer. There are two fix rounds; after a third rejection the owner replans. On **cannot verify**, stop for the named prerequisite. A tool failure, missing access or material scope change also stops the task and returns it to the user. Never turn a failed or unverified review into acceptance.
 5. On **accepted**, report the commit, the checks and the follow-ups with their reasons. Follow-ups never stop the task. When a follow-up is work still owed (something that could not be verified yet), offer to add it to the backlog in a commit that changes only the backlog.
 
-When the dispatch requires owner visual approval, an accepting review reports `pending_visual` without committing. Show the owner the evidence. Only after their explicit approval, run `audit --approve-visual <candidate>`; the approval applies only to exactly that work. Pass `--no-commit` only for a project or owner opt-out.
+When the owner must approve a task visually, the dispatch says so on its own line, `Owner visual approval: required`; carry a gate from the project's workflow or the user's request into that line before implementation. An accepting review then reports `pending_visual` and a `candidate` without committing. Show the owner the evidence. Only after their explicit approval, finish with that candidate: for a delegated reviewer run `audit --provider <provider> --approve-visual <candidate>`; for a native or chat reviewer run `begin-review --approve-visual <candidate>`, let the reviewer commit and answer, then `record`. The approval applies only to exactly that work. Pass `--no-commit` only for a project or owner opt-out.
 
 The coordinator owns the dispatch. When the user decides something during a run, write it into the dispatch, dated, before telling the agent. When an agent reports the dispatch is wrong, correct it and say what changed. A task never changes another repository: stop, tell the user, and run that change as its own task there on their go-ahead. What makes it usable is read from that project's workflow or asked, never inferred from a passing pipeline.
 

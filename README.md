@@ -39,16 +39,13 @@ To supply invented values directly, see the [offline reporting example](benchmar
 
 **4.0.0** covers one task from dispatch to an accepted commit on its feature branch, with separate builder and reviewer agents, the project's own checks, and one saved result. Integration and promotion are a separate skill that only acts where the project opts in. See [what was tested](RELEASE.md#tested-platforms), the [known limits](RELEASE.md#known-limits) and the [changelog](CHANGELOG.md).
 
-Ten portable [Agent Skills](https://agentskills.io/specification) for setting up a repository workflow, discovering worthwhile work, and moving a task from backlog to implementation to independent audit. An optional coordinator runs the handoff loop across separate agents.
+Nine portable [Agent Skills](https://agentskills.io/specification) for setting up a repository workflow, discovering worthwhile work, and moving a task from backlog to implementation to independent audit. An optional coordinator runs the handoff loop across separate agents.
 
 ```
 setup → discover → backlog → dispatch → implement → audit → remediation or acceptance
 
 delivery-loop coordinates dispatch → implement → audit → remediation or acceptance.
-The accepted commit stays on its feature branch. The loop ends there.
-
-delivery-promote (only when you ask, only where the project records a branch chain)
-integrates accepted work and moves it along the chain, one step at a time
+The accepted commit stays on its feature branch. ADL ends there.
 ```
 
 The skills preserve a small handoff protocol. The backlog and repository are the durable sources of truth. Dispatch, implementation summaries and audit records are working files in `.agent-delivery/dispatch/` of the task worktree so separate agent sessions can coordinate without copying a prompt through chat. Before a merged task's worktree is removed, the loop copies those files into the project's evidence directory (by default `.agent-delivery/evidence/` in the main checkout, ignored by Git) so the audit trail outlives the worktree.
@@ -66,7 +63,6 @@ The skills preserve a small handoff protocol. The backlog and repository are the
 | [`delivery-docs`](skills/delivery-docs/SKILL.md) | Create or update canonical repository documentation, with evidence-based verification. |
 | [`delivery-diagrams`](skills/delivery-diagrams/SKILL.md) | Create or update editable architecture diagrams, process flowcharts and user flows, with rendering and semantic checks. |
 | [`delivery-evals`](skills/delivery-evals/SKILL.md) | Define and run repeatable quality evaluations against a baseline. |
-| [`delivery-promote`](skills/delivery-promote/SKILL.md) | Where the project records a branch chain, integrate accepted work and move it one authorized step at a time, after a readiness check against ADL results and the project\'s checks. |
 
 These are instruction-based skills: they use the agent's existing repository and shell tools. They do not require a particular model, vendor, language, or issue tracker. An agent must support the Agent Skills `SKILL.md` convention to discover them automatically; otherwise, point it at the relevant file explicitly.
 
@@ -86,7 +82,7 @@ For existing adopting projects, rerun setup to reconcile these conventions with 
 - **Your checks, run by ADL.** List them in [`ADL_CHECKS.json`](skills/delivery-loop/SKILL.md#project-checks). ADL runs them on the exact work under review and saves their real output.
 - **One result everywhere.** Delegated runs, native agents and chat reviews save the same plain accepted or rejected [result file](#handoff-files).
 - **Minor gaps do not stop finished work.** They are follow-ups with a reason.
-- **Finished work stays put.** The loop ends on the feature branch; promotion is its own opt-in skill.
+- **Finished work stays put.** ADL ends on the feature branch. Merging is up to you and your project; the promotion skill is gone.
 - **Planted agent settings are caught.** A task whose session changed agent settings is held before any provider CLI starts.
 - **Removed:** the protected runtime, the scheduler, result reuse, failure sorting and the check recorder, typed-field checks, quality gate risk levels, required test kinds and the fix-round plan step.
 
@@ -114,7 +110,7 @@ Keep evidence in the project’s designated location or, by default, under `.age
 
 ## Familiar commands
 
-In Claude Code, the skill directory name becomes its slash command. After installing the ten skills, use their full names; the three shorter commands are optional personal aliases:
+In Claude Code, the skill directory name becomes its slash command. After installing the nine skills, use their full names; the three shorter commands are optional personal aliases:
 
 ```text
 /delivery-setup
@@ -124,34 +120,33 @@ In Claude Code, the skill directory name becomes its slash command. After instal
 /delivery-implement <slug>
 /delivery-audit <slug>
 /delivery-loop <slug>
-/delivery-promote
 /delivery-docs <documentation request>
 /delivery-diagrams <diagram request>
 /delivery-evals <evaluation request>
 ```
 
-Install the ten reusable skills for each local agent, then use `/delivery-setup` to prepare a project's own workflow. The [Claude Code skills documentation](https://code.claude.com/docs/en/skills) confirms that symlinked skill folders are supported and that slash command names come from directory names. To keep this package agent-neutral, the repository holds the reusable skills in `skills/` and no agent-specific discovery folder. The installer creates personal links for supported local agents. Project-specific discovery links belong in each adopting project.
+Install the nine reusable skills for each local agent, then use `/delivery-setup` to prepare a project's own workflow. The [Claude Code skills documentation](https://code.claude.com/docs/en/skills) confirms that symlinked skill folders are supported and that slash command names come from directory names. To keep this package agent-neutral, the repository holds the reusable skills in `skills/` and no agent-specific discovery folder. The installer creates personal links for supported local agents. Project-specific discovery links belong in each adopting project.
 
-Codex invokes the core skills as `$delivery-setup`, `$delivery-discover`, `$delivery-backlog`, `$delivery-implement`, `$delivery-audit`, `$delivery-loop`, `$delivery-promote`, `$delivery-docs`, `$delivery-diagrams`, and `$delivery-evals`, or through a natural-language request. The slash command spelling is a Claude Code interface; the workflow and handoff files are shared.
+Codex invokes the core skills as `$delivery-setup`, `$delivery-discover`, `$delivery-backlog`, `$delivery-implement`, `$delivery-audit`, `$delivery-loop`, `$delivery-docs`, `$delivery-diagrams`, and `$delivery-evals`, or through a natural-language request. The slash command spelling is a Claude Code interface; the workflow and handoff files are shared.
 
 ## Use in a repository
 
-1. Obtain a local copy of this repository and keep it in place: the personal skill links point to it. From the `agent-delivery-loop` repository root, check the ten links for Codex and Claude Code, then install missing ones:
+1. Obtain a local copy of this repository and keep it in place: the personal skill links point to it. From the `agent-delivery-loop` repository root, check the nine links for Codex and Claude Code, then install missing ones:
 
    ```sh
    python3 scripts/install.py
    python3 scripts/install.py --install
    ```
 
-   Run `python3 scripts/install.py` again to verify all twenty links. The check exits nonzero for missing or conflicting entries. Installation creates only missing links in `~/.agents/skills/` (Codex) and `~/.claude/skills/` (Claude Code); it never replaces an existing file, directory, or link. On Windows, where creating a symbolic link needs elevated rights or Developer Mode, the installer falls back to a directory junction and reports `INSTALLED (junction)`; the check accepts either. Use `--agent codex` or `--agent claude` to target one agent. Inspect any reported conflict before changing it. The personal Claude commands use their full names, such as `/delivery-backlog` and `/delivery-loop`. For another agent, use that agent's documented skills directory or supply the ten `SKILL.md` paths directly.
+   Run `python3 scripts/install.py` again to verify all eighteen links. The check exits nonzero for missing or conflicting entries. Installation creates only missing links in `~/.agents/skills/` (Codex) and `~/.claude/skills/` (Claude Code); it never replaces an existing file, directory, or link. On Windows, where creating a symbolic link needs elevated rights or Developer Mode, the installer falls back to a directory junction and reports `INSTALLED (junction)`; the check accepts either. Use `--agent codex` or `--agent claude` to target one agent. Inspect any reported conflict before changing it. The personal Claude commands use their full names, such as `/delivery-backlog` and `/delivery-loop`. For another agent, use that agent's documented skills directory or supply the nine `SKILL.md` paths directly.
 
    To use the familiar `/backlog`, `/implement`, and `/audit` commands in Claude Code, install optional personal aliases. Each is a short command file in `~/.claude/commands/` that forwards to the full skill. If the checker reports a legacy alias, move the named link out of `~/.claude/skills/` before installing the command. Claude can otherwise let the short name shadow the full name when both link to the same file. The installer preserves existing entries.
 
    ```sh
    python3 scripts/install.py --agent claude --claude-aliases --install
    ```
-2. Check the ten full skill names in each agent's skill inventory or in a fresh session. In Codex, check for the ten `delivery-*` skills. In Claude Code, check for the ten `/delivery-*` commands. The shorter `/backlog`, `/implement`, and `/audit` names require the optional aliases above. If discovery fails, point the agent at the relevant `skills/<name>/SKILL.md` file and check the installation path. Claude Code's personal skills apply to local projects on that machine; Claude cloud sessions do not load files from `~/.claude/skills`.
-3. Run `$delivery-setup` (or `/delivery-setup` in Claude Code) in the target folder. In an existing project, it inspects workflow documents, agent rules, skills, commands, and checks; it merges compatible rules and asks you to resolve material conflicts. In an empty folder, it asks what you want to build and turns the first agreed outcomes into specific tasks in `BACKLOG.md`. In either case, it creates or refreshes `AGENT_WORKFLOW.md`, one thin project-local `skills/project-delivery/SKILL.md`, relative links at `.agents/skills/project-delivery` and `.claude/skills/project-delivery`, and the `.agent-delivery/dispatch/` ignore rule. It also checks that both agents can find the ten reusable skills. These relative project links can be committed and work after cloning; personal links to this checkout are machine-specific. The task skills still work without these project files: each dispatch carries scope and checks.
+2. Check the nine full skill names in each agent's skill inventory or in a fresh session. In Codex, check for the nine `delivery-*` skills. In Claude Code, check for the nine `/delivery-*` commands. The shorter `/backlog`, `/implement`, and `/audit` names require the optional aliases above. If discovery fails, point the agent at the relevant `skills/<name>/SKILL.md` file and check the installation path. Claude Code's personal skills apply to local projects on that machine; Claude cloud sessions do not load files from `~/.claude/skills`.
+3. Run `$delivery-setup` (or `/delivery-setup` in Claude Code) in the target folder. In an existing project, it inspects workflow documents, agent rules, skills, commands, and checks; it merges compatible rules and asks you to resolve material conflicts. In an empty folder, it asks what you want to build and turns the first agreed outcomes into specific tasks in `BACKLOG.md`. In either case, it creates or refreshes `AGENT_WORKFLOW.md`, one thin project-local `skills/project-delivery/SKILL.md`, relative links at `.agents/skills/project-delivery` and `.claude/skills/project-delivery`, and the `.agent-delivery/dispatch/` ignore rule. It also checks that both agents can find the nine reusable skills. These relative project links can be committed and work after cloning; personal links to this checkout are machine-specific. The task skills still work without these project files: each dispatch carries scope and checks.
 4. Follow the quick start below for individual handoffs or a coordinated loop. Setup and backlog editing can begin in an empty folder; dispatch needs a Git repository with an initial commit for a reliable feature-branch base.
 
 The skills respect repository instructions such as `AGENTS.md` and the user's current request. `AGENT_WORKFLOW.md` is the canonical project configuration; the project-local skill points to it. The project-local skill links serve Codex and Claude Code; other agents need their own documented discovery path or the skill file supplied explicitly. A successful audit authorizes the local task commit by default, but setup alone does not. Pushes, deployments, publication, and access changes remain separate actions.
@@ -201,7 +196,7 @@ How you start the loop is intended to be the same everywhere. The table describe
 
 | Part | macOS, Linux, WSL | Native Windows |
 | --- | --- | --- |
-| The ten skills, with the host's own agents | Yes | Yes |
+| The nine skills, with the host's own agents | Yes | Yes |
 | `scripts/install.py` | Yes | Yes (directory junctions when symbolic links need elevated rights) |
 | Assigning a role to a provider (`skills/delivery-loop/scripts/delegate.py`) | Yes | No: the launcher replies `blocked`. Run the loop from WSL |
 | This repository's tests and benchmarks | Yes | No: run them from WSL |
@@ -225,7 +220,6 @@ Run these in the **project you want to work on**, not in this skillset repositor
 | Create or update documentation | `$delivery-docs <request>` | `/delivery-docs <request>` |
 | Create or update diagrams | `$delivery-diagrams <request>` | `/delivery-diagrams <request>` |
 | Design or run an evaluation | `$delivery-evals <request>` | `/delivery-evals <request>` |
-| Integrate or promote accepted work, where the project allows | `$delivery-promote` | `/delivery-promote` |
 
 The audit is weighed, not uniform. Every audit runs a short set of core steps. The deeper reviews live in separate files under `skills/delivery-audit/references/` and are opened only when the change calls for them, at compact or full depth: the dispatch records the expected depth, and the auditor may raise it when the diff touches more than expected. The verdict states which reviews ran and which were skipped and why.
 
@@ -249,7 +243,7 @@ Every task gets its own feature branch in its own new worktree, created directly
 
 What ADL saves lives in the repository's Git folder, where delegated sessions cannot write: the task's state in `adl-tasks/` and each review's plain result in `adl-results/`. A result records the task, base and reviewed commits, the verdict, findings, follow-ups with their reasons, the checks with their saved output, and the session IDs. Results are local to the clone.
 
-Accepted work stays on its feature branch. When you ask, and the project's workflow records a branch chain, `delivery-promote` checks that every commit to be moved is covered by an accepted result with passing checks, then integrates or promotes one step. A project without that chain or without `ADL_CHECKS.json` keeps its work on the feature branch.
+Accepted work stays on its feature branch. ADL does not merge or promote it: you, or whatever tool or process your project uses, decide where it goes.
 
 ## Validate changes to this skill set
 
