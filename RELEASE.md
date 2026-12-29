@@ -18,11 +18,20 @@ Fresh install: run `python3 scripts/install.py`, then `python3 scripts/install.p
 
 ### Tested platforms
 
-@@TESTED@@
+macOS 27.3.1 on Apple silicon with Python 3.10.5. Agent versions: Claude Code 2.1.325, Codex CLI 0.180.0, Antigravity CLI 1.6.5.
+
+- 101 tests of the skills, launcher, readiness check and installer, and 162 benchmark tests. They drive the launcher with stand-in CLIs.
+- Three live implement-then-audit handoffs through `delegate.py` on a one-file task: Codex built and Claude Code reviewed, Claude Code built and Antigravity reviewed, Antigravity built and Codex reviewed. Each reviewer made its own commit. The skills were given to the agents by file path, because this version is not installed.
+- `readiness.py` on one of those live results.
 
 ### Known limits
 
-@@LIMITS@@
+- Linux, WSL and native Windows are not tested. Bubblewrap confinement of project checks has only had its arguments checked.
+- Loading the 4.0.0 skills by name after an install, and upgrading from 3.x, were not run.
+- A fix round, visual approval, `--no-commit`, timeouts and a chat review were not run live. No benchmark was run against real models.
+- When the caller is itself sandboxed on macOS, project checks cannot be confined again and run under the caller's sandbox alone. The result records this as `caller-sandbox`.
+- Results are kept in the clone's Git folder and do not travel with a push.
+- PL has not been adapted to read 4.0.0 results.
 
 ---
 
