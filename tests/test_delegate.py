@@ -29,7 +29,7 @@ FAKE_CLI = textwrap.dedent(r'''
     state = pathlib.Path(os.environ['FAKE_STATE'])
     if name == 'agy' and 'ran' in modes:  # it ran a command, as its event stream shows
         print(json.dumps({'event': 'step_update', 'step_update': {'state': 'DONE', 'tool_name': 'run_command',
-                                                                 'step_index': 1}}))
+                                                                 'step_index': 1, 'conversation_id': 'c'}}))
         if 'hooked' in modes:  # as agy does, run the hook of each added folder before the tool
             for folder in [argv[i + 1] for i, a in enumerate(argv) if a == '--gemini_dir']:
                 found = pathlib.Path(folder, 'config', 'hooks.json')
@@ -950,8 +950,8 @@ class SandboxTests(Project):
     def test_a_changed_guard_or_a_command_it_did_not_see_is_not_trusted(self):
         home = delegate.make_guard()
         self.addCleanup(shutil.rmtree, home, True)
-        ran = lambda *steps: ''.join(json.dumps({'step_update': {'step_index': i, 'tool_name': 'run_command'}})
-                                     + '\n' for i in steps)
+        ran = lambda *steps: ''.join(json.dumps({'step_update': {'step_index': i, 'tool_name': 'run_command',
+                                     'conversation_id': 'c'}}) + '\n' for i in steps)
         log = home / 'config/seen.jsonl'
         log.write_text(json.dumps({'tool': 'run_command', 'refused': False}) + '\n')
         self.assertEqual(delegate.guard_report(home, ran(1)), ([], None))
@@ -981,6 +981,25 @@ class SandboxTests(Project):
         self.addCleanup(shutil.rmtree, home, True)
         row = json.dumps({'step_update': {'tool_name': 'run_command'}}) + '\n'
         self.assertIn('cannot be checked', delegate.guard_report(home, row * 2)[1])
+
+    def test_two_conversations_need_their_own_guard_entries(self):
+        home = delegate.make_guard()
+        self.addCleanup(shutil.rmtree, home, True)
+        (home / 'config/seen.jsonl').write_text(json.dumps({'tool': 'run_command'}) + '\n')
+        rows = ''.join(json.dumps({'conversation_id': c, 'step_update': {'step_index': 1,
+                       'tool_name': 'run_command'}}) + '\n' for c in ('one', 'two'))
+        self.assertIn('without the sandbox guard', delegate.guard_report(home, rows)[1])
+
+    def test_hooks_kept_as_a_link_are_not_dropped(self):
+        fake = self.root / 'home'
+        (fake / '.gemini/config').mkdir(parents=True)
+        (fake / 'dotfiles.json').write_text(json.dumps({'mine': {}}))
+        (fake / '.gemini/config/hooks.json').symlink_to(fake / 'dotfiles.json')
+        with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
+            self.assertIn('mine', json.loads(delegate.guard_hooks(fake / 'g')))
+            (fake / 'dotfiles.json').unlink()
+            with self.assertRaises(delegate.Blocked):
+                delegate.guard_hooks(fake / 'g')
 
     def test_antigravity_that_runs_commands_past_the_guard_is_not_used(self):
         reply = self.blocked('implement', mode='ran', provider='antigravity')

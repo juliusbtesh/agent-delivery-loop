@@ -885,11 +885,11 @@ def guard_base():
 
 def guard_hooks(home):
     """The private folder's hooks.json: the user's own hooks, and the guard."""
-    try:
-        data = read(Path.home() / '.gemini' / 'config' / 'hooks.json')
-        hooks = json.loads(data) if data is not None else {}
+    path = Path.home() / '.gemini' / 'config' / 'hooks.json'
+    try:  # the user may keep it as a link; only a file that is not there at all counts as no hooks
+        hooks = json.loads(path.read_bytes()) if os.path.lexists(path) else {}
         assert isinstance(hooks, dict)
-    except (ValueError, AssertionError) as exc:
+    except (OSError, ValueError, AssertionError) as exc:
         raise Blocked('~/.gemini/config/hooks.json cannot be read, so Antigravity is not launched without your '
                       'hooks') from exc
     command = shlex.join([sys.executable, '-I', '-c', GUARD, str(Path(home) / 'config' / 'seen.jsonl')])
@@ -925,11 +925,12 @@ def make_guard():
 
 def guard_report(home, output):
     """(requests the guard refused, why the session cannot be trusted or None)."""
-    ran = [step for step in (mapping(row.get('step_update')) for row in rows(output))
-           if step.get('tool_name') == 'run_command']
-    if any(type(step.get('step_index')) is not int for step in ran):
+    ran = [(row.get('conversation_id'), step) for row in rows(output)
+           for step in [mapping(row.get('step_update'))] if step.get('tool_name') == 'run_command']
+    ran = [(step.get('conversation_id') or outer, step.get('step_index')) for outer, step in ran]
+    if any(not isinstance(conversation, str) or type(index) is not int for conversation, index in ran):
         return [], 'Antigravity reported a command in a form that cannot be checked against the sandbox guard'
-    steps = {(str(step.get('conversation_id')), step['step_index']) for step in ran}
+    steps = set(ran)
     hooks, log = Path(home) / 'config' / 'hooks.json', Path(home) / 'config' / 'seen.jsonl'
     try:
         if hooks.is_symlink() or log.is_symlink() or log.stat().st_nlink != 1 or hooks.read_text() != guard_hooks(home):
