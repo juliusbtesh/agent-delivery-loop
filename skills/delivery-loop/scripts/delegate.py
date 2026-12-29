@@ -883,6 +883,11 @@ def guard_base():
     return Path.home() / '.cache' / 'adl-agy'
 
 
+def user_hooks():
+    """Where the user's Antigravity hooks really are."""
+    return (Path.home() / '.gemini' / 'config' / 'hooks.json').resolve()
+
+
 def guard_hooks(home):
     """The private folder's hooks.json: the user's own hooks, and the guard."""
     path = Path.home() / '.gemini' / 'config' / 'hooks.json'
@@ -1346,7 +1351,7 @@ def check_writable(state, folders):
     """An extra writable folder may never open what runs outside a sandbox: agent or Git settings."""
     home = Path.home().resolve()
     guarded = [*(home / name for name in (*AGENT_DIRS, '.config', '.gitconfig')), guard_base().resolve(),
-               state['git_common_dir']]
+               user_hooks(), state['git_common_dir']]
     for folder in folders:
         path = Path(folder).expanduser().resolve()
         if home.is_relative_to(path) or any(path.is_relative_to(other) or other.is_relative_to(path)
@@ -1370,6 +1375,8 @@ def launch_agent(args, state, prompt, stem, resume=None):
         write_record(state, schema, json.dumps(review.SCHEMA))
     guard = None
     if args.provider == 'antigravity':  # one folder for the whole role, so a session can be resumed
+        if user_hooks().is_relative_to(state['tree']):
+            raise Blocked('~/.gemini/config/hooks.json points into the task worktree, which the session writes')
         guard = state.get('agy_home') or make_guard()
         state['agy_home'] = guard
         (guard / 'config' / 'seen.jsonl').write_text('')

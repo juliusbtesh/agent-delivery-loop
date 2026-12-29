@@ -1001,6 +1001,16 @@ class SandboxTests(Project):
             with self.assertRaises(delegate.Blocked):
                 delegate.guard_hooks(fake / 'g')
 
+    def test_linked_hooks_are_never_session_writable(self):
+        state = delegate.open_task(str(self.tree), 'task')
+        fake = self.root / 'home'
+        (fake / '.gemini/config').mkdir(parents=True)
+        (self.root / 'dotfiles').mkdir()
+        (fake / '.gemini/config/hooks.json').symlink_to(self.root / 'dotfiles/hooks.json')
+        with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
+            with self.assertRaises(delegate.Blocked):
+                delegate.check_writable(state, [str(self.root / 'dotfiles')])
+
     def test_antigravity_that_runs_commands_past_the_guard_is_not_used(self):
         reply = self.blocked('implement', mode='ran', provider='antigravity')
         self.assertIn('without the sandbox guard', reply['reason'])
