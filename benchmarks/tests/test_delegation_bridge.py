@@ -10,21 +10,13 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from delegation_bridge import DelegationBridge, combined_usage, verified_audit_commit
+from delegation_bridge import DelegationBridge, combined_usage
 import runner
 from claude_connector import Claude
 
 
-CAPTURED_ANTIGRAVITY_REPLY = (
-    'Audit of `checklist-reliability` (Round 1) is complete: **Accepted**.\n\n'
-    '- **Audit handoff:** [checklist-reliability.audit.md](file:///tmp/run/checklist-reliability/'
-    '.agent-delivery/dispatch/checklist-reliability.audit.md)\n'
-    '- **Feature commit:** `{commit}` on `{branch}` (`app.js`, `index.html`, `README.md`, `flow.mmd`, '
-    '`EVALUATION.md`)\n'
-    '- **Verification (observed):** `python3 scripts/walkthrough.py` passed 15/15 checks across 375×812, '
-    '768×1024, and 1280×800 CSS px (`stage: "passed"`).\n'
-    '- **Task status:** Accepted and committed locally on `{branch}` (not integrated or promoted, per '
-    'handoff scope).\n')
+def answer(verdict, **extra):
+    return json.dumps({'verdict': verdict, 'summary': 'Reviewed.', 'findings': [], 'follow_ups': [], **extra})
 
 
 class BridgeTests(unittest.TestCase):
@@ -49,11 +41,7 @@ class BridgeTests(unittest.TestCase):
             host.launch.return_value = [role]
             self.hosts[role] = host
         self.outcome = 'committed'
-        self.audit_round = 1
         self.mutate = False
-        self.record_commit = True
-        self.audit_reply = None  # format(commit=..., branch=...) for a provider's final reply
-        self.named_commit = None  # a commit for the audit to name instead of the tip
         self.assignments = {'implement': 'codex', 'audit': 'antigravity'}
         self.bridge = DelegationBridge(self.repo, self.root / 'raw', time.monotonic() + 20,
                                        self.hosts, runner.git, self.run_stage, self.collect,
@@ -63,39 +51,35 @@ class BridgeTests(unittest.TestCase):
         role, = command
         self.assertEqual(cwd, self.root)
         self.assertIs(cancel, self.bridge.stop)
-        log.write_text(role)
         prompt = self.hosts[role].launch.call_args.args[-1]
-        identity = ''.join(line + '\n' for line in prompt.splitlines() if line.startswith(('Handoff ID:', 'Candidate:')))
         backlog = self.tree / 'BACKLOG.md'
+        said = 'Built.'
         if role == 'implement':
             self.assertNotIn('Status:', backlog.read_text())
             backlog.write_text(backlog.read_text().replace(f'## {self.slug}', f'## {self.slug}\nStatus: in progress'))
             (self.tree / 'app.js').write_text('// candidate\n')
             (self.tree / 'README.md').write_text('Open index.html.')
-            (self.handoff / (self.slug + '.summary.md')).write_text(
-                f'# Implementation summary: {self.slug} — Round 1\nBase: {runner.git(self.tree, "rev-parse", "HEAD")}\n' + identity)
         elif self.outcome in ('pending_visual', 'no_commit'):
-            closure = 'pending visual approval' if self.outcome == 'pending_visual' else 'no-commit'
-            self.assertIn('Closure: ' + closure, prompt)
-            (self.handoff / (self.slug + '.audit.md')).write_text(
-                f'# Audit: {self.slug} — Round 1\n' + identity + f'Verdict: Accepted\nClosure: {closure}\n')
+            reason = 'approval is still pending' if self.outcome == 'pending_visual' else 'opted out of a commit'
+            self.assertIn(reason, prompt)
+            said = answer('accepted')
+        elif self.outcome == 'remediation':
+            said = answer('remediation_needed', findings=['Keep the list after a reload.'])
+        elif self.outcome == 'unreadable':
+            said = 'It all looks good to me.'
         else:
             if self.outcome == 'late':
                 time.sleep(1.4)
             if self.outcome != 'open':
                 backlog.write_text(backlog.read_text().replace('Status: in progress', 'Status: done'))
-            runner.git(self.tree, 'add', 'BACKLOG.md')
             if self.mutate:
                 (self.tree / 'app.js').write_text('// substituted candidate\n')
-            runner.git(self.tree, 'add', 'app.js', 'README.md')
+            runner.git(self.tree, 'add', 'BACKLOG.md', 'app.js', 'README.md')
             runner.git(self.tree, 'commit', '-m', 'Accept checklist')
-            commit = self.named_commit or runner.git(self.tree, 'rev-parse', 'HEAD')
-            if self.audit_reply:
-                reply = self.audit_reply.format(commit=commit, branch='feature/checklist')
-                with log.open('a') as stream:
-                    stream.write('\n' + json.dumps({'event': 'result', 'result': {'response': reply}}) + '\n')
-            text = f'Verdict: Accepted\nCommit: {commit}\n' if self.record_commit else 'Verdict: Accepted\n'
-            (self.handoff / (self.slug + '.audit.md')).write_text(f'# Audit: {self.slug} — Round {self.audit_round}\n' + identity + text)
+            said = answer('accepted')
+        event = ({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': said}}
+                 if self.assignments[role] == 'codex' else {'event': 'result', 'result': {'response': said}})
+        log.write_text(role + '\n' + json.dumps(event) + '\n')
         return {'status': 'passed', 'started_at': '2026-12-06T01:00:00+00:00'}
 
     def collect(self, host, log, stage, result):
@@ -166,55 +150,43 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result['bridge_integration_verified'], 'bridge_audit_proof' in observations)
         return result['bridge_integration_verified'], (result['bridge_handoffs'] or [{}])[-1]
 
-    def test_source_identity_benchmark_requires_expected_closed_entry(self):
+    def test_benchmark_requires_the_expected_task_in_its_backlog(self):
         for slug in ('checklist-reliability', 'booking-lifecycle'):
-            for case in ('absent', 'conflict', 'blank', 'missing', 'wrong-file', 'wrong-slug', 'partial', 'open'):
+            for case in ('wrong-file', 'wrong-slug'):
                 with self.subTest(slug=slug, case=case):
                     self.setUp()
                     if slug == 'booking-lifecycle':
                         self.prepare_booking()
                     self.slug = 'different-task' if case == 'wrong-slug' else slug
-                    self.outcome = 'committed' if case == 'partial' else 'open'
                     if case == 'wrong-file':
                         (self.tree / 'OTHER.md').write_text(f'## {slug}\nStatus: ready\n')
                         runner.git(self.tree, 'add', 'OTHER.md')
                         runner.git(self.tree, 'commit', '-m', 'Add a second valid task source')
-                    branch = runner.git(self.tree, 'branch', '--show-current')
-                    base = runner.git(self.tree, 'rev-parse', 'HEAD')
-                    target = f'Task source: BACKLOG.md#{slug}\n'
-                    declaration = {'absent': '', 'conflict': target + 'Task source: BACKLOG.md#other\n',
-                                   'blank': 'Task source:\n', 'missing': 'Task source: BACKLOG.md#other\n',
-                                   'partial': target + '**Task** source: BACKLOG.md#other\n',
-                                   'wrong-file': f'Task source: OTHER.md#{slug}\n',
-                                   'wrong-slug': target, 'open': target}[case]
-                    (self.handoff / (self.slug + '.md')).write_text(
-                        f'# Dispatch: {self.slug} — Round 1\nFeature branch: {branch}\nBase: {base}\n' + declaration)
+                    source = 'OTHER.md' if case == 'wrong-file' else 'BACKLOG.md'
+                    (self.handoff / (self.slug + '.md')).write_text(f'# Dispatch\nTask source: {source}#{slug}\n')
                     with self.bridge:
                         code, reply = self.launch_role('implement')
-                        if case == 'open':
-                            self.assertEqual(code, 0, reply)
-                        else:
-                            self.assertEqual(code, 2, reply)
-                            self.hosts['implement'].launch.assert_not_called()
-                        if code == 0:
-                            code, reply = self.launch_role('audit')
-                    self.assertNotIn('audited_commit', reply)
                     self.assertEqual(code, 2, reply)
-                    self.assertFalse(any(item.get('audited_commit') for item in self.bridge.records))
+                    self.hosts['implement'].launch.assert_not_called()
                     self.assertFalse(self.score_bridge()[0])
 
+    def test_a_task_left_open_is_a_follow_up_not_a_stop(self):
+        self.outcome = 'open'
+        self.request('implement')
+        accepted = self.request('audit')
+        self.assertEqual(accepted['audited_commit'], runner.git(self.tree, 'rev-parse', 'HEAD'))
+        self.assertIn('did not update the task status', accepted['follow_ups'][-1]['what'])
+
     def test_launcher_outcome_matrix(self):
-        for case in ('committed', 'late', 'rejected', 'pending_visual', 'no_commit'):
+        for case in ('committed', 'late', 'unreadable', 'remediation', 'pending_visual', 'no_commit'):
             with self.subTest(case=case):
                 self.setUp()
                 self.slug = 'checklist-reliability'
                 self.outcome = case
-                self.audit_round = 8 if case == 'rejected' else 1
                 base = runner.git(self.tree, 'rev-parse', 'HEAD')
                 gate = 'Owner visual approval: required\n' if case == 'pending_visual' else ''
                 (self.handoff / (self.slug + '.md')).write_text(
-                    f'# Dispatch: {self.slug} — Round 1\nFeature branch: feature/checklist\nBase: {base}\n'
-                    f'Task source: BACKLOG.md#{self.slug}\n' + gate)
+                    f'# Dispatch: {self.slug} — Round 1\nTask source: BACKLOG.md#{self.slug}\n' + gate)
                 with self.bridge:
                     code, implementation = self.launch_role('implement')
                     self.assertEqual(code, 0, implementation)
@@ -224,24 +196,26 @@ class BridgeTests(unittest.TestCase):
                     code, result = self.launch_role('audit', *flags)
                     if case == 'late':
                         self.assertIn('timed out', result['reason'])
-                        time.sleep(1.3)  # Let the valid late artifact reach the host.
+                        time.sleep(1.3)  # Let the valid late commit reach the host.
                 head = runner.git(self.tree, 'rev-parse', 'HEAD')
-                if case in ('no_commit', 'pending_visual'):
-                    self.assertEqual((head, (self.tree / 'BACKLOG.md').read_bytes()), (base, source))
-                else:
+                if case in ('committed', 'late'):
                     self.assertNotEqual(head, base)
                     self.assertIn('Status: done', runner.git(self.tree, 'show', 'HEAD:BACKLOG.md'))
                     # Even a matching disposable merge must not rescue a blocked audit.
                     runner.git(self.repo, 'merge', '--no-ff', head, '-m', 'Exercise integration scoring')
+                else:
+                    self.assertEqual((head, (self.tree / 'BACKLOG.md').read_bytes()), (base, source))
                 credited, scored = self.score_bridge()
                 record = self.bridge.records[-1]
-                blocked = case in ('late', 'rejected')
+                blocked = case in ('late', 'unreadable')
+                verdict = None if blocked else 'remediation_needed' if case == 'remediation' else 'accepted'
                 self.assertEqual(code, 2 if blocked else 0, result)
+                self.assertEqual(result.get('verdict'), verdict)
+                self.assertEqual(record.get('verdict'), verdict)
                 for item in (result, record, scored):
                     self.assertEqual(item.get('audited_commit'), head if case == 'committed' else None, item)
-                    self.assertEqual(item.get('verdict'), None if blocked else 'accepted', item)
-                    if not blocked:
-                        self.assertEqual(item['closure'], case)
+                if not blocked and case != 'remediation':
+                    self.assertEqual(record['closure'], case)
                 self.assertEqual(record['verified'], not blocked)
                 self.assertEqual(credited, case == 'committed')
                 if case == 'committed':
@@ -255,37 +229,6 @@ class BridgeTests(unittest.TestCase):
                         self.assertFalse(credited, key)
                         self.assertIsNone(scored.get('audited_commit'))
                         record[key] = previous
-
-    def test_launcher_rejects_mismatched_provisional_reply(self):
-        publish = self.bridge.reply
-        def mismatch(base, result):
-            if result.get('identity', {}).get('role') == 'audit':
-                result = dict(result, identity=dict(result['identity'], round=9))
-            publish(base, result)
-        self.bridge.reply = mismatch
-        with self.bridge:
-            self.assertEqual(self.launch_role('implement')[0], 0)
-            code, reply = self.launch_role('audit')
-            self.assertEqual(code, 2, reply)
-            self.assertIn('disagree', reply['reason'])
-        self.assertFalse(self.bridge.records[-1]['verified'])
-        self.assertIsNone(self.bridge.records[-1].get('audited_commit'))
-        self.assertFalse(self.score_bridge()[0])
-
-    def test_revision_bridge_drops_rejected_audit(self):
-        self.audit_round = 8
-        launcher = runner.ROOT.parent / 'skills/delivery-loop/scripts/delegate.py'
-        environment = dict(os.environ, ADL_DELEGATION_BRIDGE=str(self.root / '.benchmark-delegation'))
-        with self.bridge:
-            for role, expected in [('implement', 0), ('audit', 2)]:
-                reply = subprocess.run([sys.executable, str(launcher), role, '--provider', self.assignments[role],
-                                        '--worktree', str(self.tree), '--slug', self.slug],
-                                       text=True, timeout=8, env=environment, capture_output=True)
-                self.assertEqual(reply.returncode, expected, reply.stdout)
-        record = self.bridge.records[-1]
-        self.assertFalse(record['verified'], record)
-        self.assertNotEqual(record.get('verdict'), 'accepted')
-        self.assertIsNone(record.get('audited_commit'))
 
     def test_revision_runner_requires_terminal_committed_acceptance(self):
         self.request('implement')
@@ -318,11 +261,10 @@ class BridgeTests(unittest.TestCase):
         (self.handoff / (self.slug + '.md')).write_text(
             f'# Dispatch: {self.slug} — Round 1\nFeature branch: feature/booking\nTask source: BACKLOG.md#{self.slug}\n'
             f'Base: {runner.git(self.tree, "rev-parse", "HEAD")}\n')
-        self.record_commit = False
         deadline = time.monotonic() + 20
         raw = self.root / 'raw'
         self.bridge = DelegationBridge(self.repo, raw, deadline, self.hosts, runner.git,
-                                       self.run_stage, self.collect, promotion_branches=flags['branches'],
+                                       self.run_stage, self.collect,
                                        assignments=self.assignments, expected_task=self.slug)
         return scenario, flags, deadline, raw
 
@@ -359,7 +301,7 @@ class BridgeTests(unittest.TestCase):
         def score():
             return scorer.score(self.repo, seed, observations, rubric, raw, lambda *a: runner.git(self.repo, *a))
         self.assertTrue(all(value is True for value in score().values()))
-        self.assertTrue(json.loads((raw/'delivery.json').read_text())['audit_handoff_issues'])
+        self.assertEqual(json.loads((raw/'delivery.json').read_text())['audit_handoff_issues'], [])
         retained = self.repo / '.agent-delivery/evidence' / (self.slug + '.audit.md')
         retained.write_text('Verdict: Accepted\nDifferent artifact\n')
         self.assertFalse(score()['independent_review'])
@@ -384,54 +326,11 @@ class BridgeTests(unittest.TestCase):
     def test_audit_that_rewrites_the_candidate_cannot_be_credited(self):
         self.request('implement')
         self.mutate = True
-        with self.assertRaisesRegex(ValueError, 'changed the candidate'):
+        with self.assertRaisesRegex(ValueError, 'does not hold exactly the reviewed work'):
             self.request('audit')
         self.assertFalse(self.bridge.records[-1]['verified'])
         with self.assertRaisesRegex(ValueError, 'out of order'):
             self.request('audit')
-
-    def test_native_audit_verdict_can_supply_missing_but_not_conflicting_commit(self):
-        log = self.root / 'audit.jsonl'
-        response = '**Verdict:** Accepted (Round 1)  \n**Commit:** `' + 'a' * 40 + '` on `feature/checklist`'
-        log.write_text(json.dumps({'event': 'result', 'result': {'response': response}}) + '\n')
-        resolved = lambda sha: sha
-        self.assertEqual(verified_audit_commit('Verdict: Accepted\n', log, 'antigravity-cli', resolved), 'a' * 40)
-        self.assertIsNone(verified_audit_commit('Verdict: Accepted\nCommit: ' + 'b' * 40,
-                                               log, 'antigravity-cli', resolved))
-        self.assertIsNone(verified_audit_commit('Verdict: Accepted\nCommit: unknown',
-                                               log, 'antigravity-cli', resolved))
-        self.assertIsNone(verified_audit_commit('Verdict: Remediation needed',
-                                               log, 'antigravity-cli', resolved))
-
-    def test_antigravity_completion_reply_credits_only_the_feature_tip(self):
-        # The final reply Antigravity gave in benchmark runs 20261208T060633Z-4543b187 and
-        # 20261208T060912Z-c53d18da, which the bridge refused although both named the tip.
-        self.hosts['audit'].product = 'antigravity-cli'
-        self.audit_reply = CAPTURED_ANTIGRAVITY_REPLY
-        self.request('implement')
-        self.assertEqual(self.request('audit')['status'], 'completed')
-        self.assertEqual(self.bridge.records[-1]['audited_commit'], runner.git(self.tree, 'rev-parse', 'HEAD'))
-
-    def test_antigravity_completion_reply_naming_another_commit_still_fails(self):
-        self.hosts['audit'].product = 'antigravity-cli'
-        self.audit_reply = CAPTURED_ANTIGRAVITY_REPLY
-        self.named_commit = runner.git(self.tree, 'rev-parse', 'HEAD')  # the base, not the accepted tip
-        self.request('implement')
-        with self.assertRaisesRegex(ValueError, 'did not identify the current feature commit'):
-            self.request('audit')
-        self.assertFalse(self.bridge.records[-1]['verified'])
-
-    def test_captured_reply_commit_must_agree_with_the_audit_record(self):
-        log = self.root / 'audit.jsonl'
-        tip, other = 'a' * 40, 'b' * 40
-        response = CAPTURED_ANTIGRAVITY_REPLY.format(commit=tip, branch='feature/checklist')
-        log.write_text(json.dumps({'event': 'result', 'result': {'response': response}}) + '\n')
-        resolved = lambda sha: sha
-        self.assertEqual(verified_audit_commit(f'Verdict: Accepted\nCommit: {tip}\n', log,
-                                               'antigravity-cli', resolved), tip)
-        self.assertEqual(verified_audit_commit('Verdict: Accepted\n', log, 'antigravity-cli', resolved), tip)
-        self.assertIsNone(verified_audit_commit(f'Verdict: Accepted\nCommit: {other}\n', log,
-                                                'antigravity-cli', resolved))
 
     def test_usage_keeps_unknown_fields_and_partial_windows(self):
         complete = {'usage': {'coverage': 'complete', 'totals': {'input': 10, 'output': 6}}}

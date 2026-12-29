@@ -11,11 +11,9 @@ from threading import Event, Thread
 import skill_delivery
 import time
 
-from audit_history import AUDIT_COMMIT_FIELDS, audit_candidate, audit_verdict, read_handoff
-from safe_read import product_value
+from audit_history import read_handoff
 from claude_connector import pinned_read
 from codex_usage import events
-from markdown_evidence import metadata_values
 
 
 SKILL_LAUNCHER = Path(__file__).resolve().parent.parent / 'skills/delivery-loop/scripts/delegate.py'
@@ -38,45 +36,6 @@ WORKTREE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}')
 
 def bounded_file(path, root):
     return read_handoff(path, root=root)
-
-
-def verified_audit_commit(text, log, product, resolve_commit, *, closure_commit=None):
-    """A completed provider verdict can supply a SHA omitted from its audit file."""
-    declared = audit_candidate(text)
-    if audit_verdict(text) != 'accepted' or (
-            not declared and metadata_values(text, *AUDIT_COMMIT_FIELDS)):
-        return None
-    with log.open() as stream:
-        rows = list(events(stream))
-    if product == 'antigravity-cli':
-        response = next((row.get('result', {}).get('response') for row in reversed(rows)
-                         if row.get('event') == 'result'), None)
-    elif product == 'claude-code':
-        response = next((row.get('result') for row in reversed(rows) if row.get('type') == 'result'), None)
-    else:
-        response = None
-    if not isinstance(response, str):
-        response = ''
-    candidate = audit_candidate(response)
-    if ((verdict := audit_verdict(response)) and verdict != 'accepted'
-            or (not candidate and metadata_values(response, *AUDIT_COMMIT_FIELDS))):
-        return None
-    commits = {resolve_commit(sha) for sha in (declared, candidate) if sha}
-    if commits:
-        return commits.pop() if len(commits) == 1 else None
-    return closure_commit
-
-
-def product_snapshot(tree, read_git):
-    """Record candidate contents independent of the pre-audit Git index state."""
-    paths = read_git(tree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', binary=True)
-    snapshot = {}
-    for name in sorted(set(paths.split(b'\0')) - {b'', b'BACKLOG.md'}):
-        decoded = os.fsdecode(name)
-        value = product_value(tree, decoded)
-        if value is not None:
-            snapshot[decoded] = hashlib.sha256(value).hexdigest()
-    return snapshot
 
 
 def combined_usage(items):
@@ -106,8 +65,8 @@ class DelegationBridge:
     """Host-side dispatcher. Requests choose only a known ADL role and local dispatch."""
 
     def __init__(self, repo, raw, deadline, connectors, read_git, run_stage, collect,
-                 *, promotion_branches=('staging', 'production'), assignments=None, expected_task=None,
-                 host_skill_delivery=False, snapshot_runtime=launcher.SNAPSHOT_RUNTIME_LEGACY):
+                 *, assignments=None, expected_task=None,
+                 host_skill_delivery=False):
         self.repo = repo
         self.root = repo.parent
         self.raw = raw
@@ -118,19 +77,16 @@ class DelegationBridge:
         self.git = read_git
         self.run_stage = run_stage
         self.collect = collect
-        self.protected_refs = ('development', *promotion_branches)
         self.stop = Event()
         self.thread = Thread(target=self.serve)
         self.seen = set()
         self.records = []
         self.expected_task = expected_task
         self.host_skill_delivery = host_skill_delivery
-        self.snapshot_runtime = snapshot_runtime
         self.task = None
         self.next_role = 'implement'
 
     def __enter__(self):
-        launcher.require_runtime_route(self.snapshot_runtime)
         directory = self.root / REQUEST_DIR
         directory.mkdir()
         self.fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -149,21 +105,17 @@ class DelegationBridge:
             json.dump(result, stream)
         os.replace(pending, reply, src_dir_fd=self.fd, dst_dir_fd=self.fd)
 
-    def confirm(self, base, identity):
-        # A valid artifact is provisional until the caller has verified it and
-        # saved its receipt. Check once even on shutdown to drain a timely ack.
-        self.reply(base, {'status': 'provisional', 'identity': identity})
+    def deliver(self, base, response):
+        """Send the result and count it only once the calling launcher says it read it."""
+        self.reply(base, response)
         while True:
             stopping = self.stop.is_set() or time.monotonic() >= self.deadline
             try:
-                with os.fdopen(os.open(base + '.ack', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                                       dir_fd=self.fd)) as stream:
-                    if json.loads(stream.read(4096)) != identity:
-                        raise ValueError('Mismatched launcher acknowledgement')
-                    return
+                os.stat(base + '.ack', dir_fd=self.fd, follow_symlinks=False)
+                return
             except FileNotFoundError:
                 if stopping:
-                    raise ValueError('Missing launcher acknowledgement') from None
+                    raise ValueError('The launcher stopped waiting before it read the reply') from None
                 self.stop.wait(.05)
 
     def serve(self):
@@ -179,8 +131,6 @@ class DelegationBridge:
                     with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                                           dir_fd=self.fd)) as stream:
                         request = json.loads(stream.read(2048))
-                    if not re.fullmatch('[0-9a-f]{32}', request['launch_id']):
-                        raise ValueError('Invalid launcher identity')
                     self.dispatch(request, base)
                 except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
                     try:
@@ -190,9 +140,6 @@ class DelegationBridge:
             self.stop.wait(.05)
 
     def resolve(self, request):
-        # Host route is selected independently; an omitted/legacy request
-        # cannot downgrade a protected host. Reject before Git or raw paths.
-        launcher.require_runtime_route(self.snapshot_runtime, request.get('snapshot_runtime'))
         role, worktree, slug = (request[key] for key in ('role', 'worktree', 'slug'))
         if role not in ROLES or role != self.next_role:
             raise ValueError('The requested role is out of order or its run stopped')
@@ -225,15 +172,9 @@ class DelegationBridge:
         role, self.task, handoff = self.resolve(request)
         tree, branch, slug = self.task
         self.next_role = None  # Transport failures and unverifiable outcomes are terminal.
-        connector = self.connectors[role]
+        connector, provider = self.connectors[role], self.assignments[role]
         summary = handoff.with_name(slug + '.summary.md')
-        audit = handoff.with_name(slug + '.audit.md')
-        evidence_path = summary if role == 'implement' else audit
-        previous = bounded_file(evidence_path, tree)
-        refs = self.protected_refs
-        tips = [self.git(self.repo, 'rev-parse', 'refs/heads/' + ref) for ref in refs]
-        candidate = product_snapshot(tree, self.git) if role == 'audit' else None
-        audit_base = self.git(tree, 'rev-parse', 'HEAD') if role == 'audit' else None
+        evidence_path = summary if role == 'implement' else handoff.with_name(slug + '.audit.md')
         if role == 'audit' and not bounded_file(summary, tree):
             raise ValueError('Audit requires the implementation summary')
         skill = 'delivery-' + role
@@ -245,21 +186,25 @@ class DelegationBridge:
         skill_instruction = f'Use the pinned {skill} skill from {skill_file}'
         if connector.product == 'claude-code':
             skill_instruction = launcher.skill_instruction('claude', role)
-        # Verify on the host before giving the benchmark any credit. The calling
-        # launcher may reject a reply after the host has written its records.
-        state = launcher.task_state(role, tree, slug, bridge_launch=request.get("launch_id") if base is not None else None)
+        # The host runs the launcher's own steps, so the benchmark measures what a user's run does.
+        state = launcher.open_task(str(tree), slug, pin=role == 'implement')
         expected = self.expected_task or slug
-        if slug != expected or launcher.pinned_source(state['pin']) != ('BACKLOG.md', expected):
-            raise ValueError(f'Benchmark requires the pinned task BACKLOG.md#{expected}')
-        if role == 'audit':
-            launcher.prepare_closure(state, no_commit=request.get('no_commit') is True)
-        if 'launch_id' in request:
-            if base is None:
-                raise ValueError('Launcher requests require an acknowledgement channel')
-            if request.get('candidate') != state.get('candidate_id'):
-                raise ValueError('Launcher and bridge disagree on the candidate')
-            state['launch_id'] = request['launch_id']
-        prompt = launcher.role_prompt(role, skill_instruction, handoff, tree, branch, state)
+        if slug != expected or state['task']['task_source'] != 'BACKLOG.md':
+            raise ValueError(f'Benchmark requires the task {expected} tracked in BACKLOG.md')
+        ctx = None
+        if role == 'implement':
+            launcher.prepare_implement(state)
+        else:
+            ctx = launcher.begin_review(state, no_commit=request.get('no_commit') is True)
+            if failed := launcher.reject_failed_checks(state, ctx):
+                self.next_role = 'implement'
+                response = {'status': 'completed', 'role': role, 'provider': connector.provider,
+                            'handoff': str(evidence_path), 'verdict': failed['verdict'], 'audited_commit': None}
+                if base is not None:
+                    self.deliver(base, response)
+                return response
+        launcher.seal(state)
+        prompt = launcher.role_prompt(role, skill_instruction, state, ctx)
         delivery_manifest = None
         if self.host_skill_delivery:
             if connector.product != 'codex-cli':
@@ -267,7 +212,7 @@ class DelegationBridge:
             prompt, delivery_manifest = skill_delivery.build_prompt(
                 prompt, {skill: pinned}, role=role,
                 binding={'launch_id': state['launch_id'], 'slug': slug,
-                         'candidate': state.get('candidate_id') if role == 'audit' else None})
+                         'candidate': ctx['candidate'] if ctx else None})
         folder = self.raw / 'delegation' / f'{len(self.records) + 1:02d}-{role}'
         folder.mkdir(parents=True)
         (folder / 'agent-input.txt').write_text(prompt)
@@ -276,7 +221,7 @@ class DelegationBridge:
                   'requested_settings': connector.settings, 'verified': False, 'worktree': str(tree)}
         self.records.append(record)
         try:
-            launcher.claim_bridge_transition(state)
+            launcher.check_agent_config(state)
             command = connector.launch(self.repo, self.root, prompt)
             if delivery_manifest:
                 skill_delivery.assert_actual_command(command, prompt, delivery_manifest)
@@ -318,59 +263,40 @@ class DelegationBridge:
                     or any(row.get('parent_thread_id') for row in (record['usage'] or {}).get('sessions', []))):
                 raise ValueError(observed.get('launcher_blocker') or
                                  f'{role} completion, model or required skill could not be verified')
-            launcher.check_protected(state)
-            if tips != [self.git(self.repo, 'rev-parse', 'refs/heads/' + ref) for ref in refs]:
-                raise ValueError('A delegated session moved an integration or promotion branch')
-            if self.git(tree, 'branch', '--show-current') != branch:
-                raise ValueError('A delegated session changed the task branch')
-            outcome = bounded_file(evidence_path, tree)
-            if not outcome or outcome == previous:
-                raise ValueError(f'{role} did not leave a fresh handoff')
-            (folder / evidence_path.name).write_bytes(outcome)
-            commit = None
-            if role == 'audit':
-                text = outcome.decode(errors='replace')
-                verdict = audit_verdict(text)
-                head = self.git(tree, 'rev-parse', 'HEAD')
-                if verdict == 'accepted' and (head != audit_base or audit_candidate(text)):
-                    def resolve_commit(sha):
-                        return self.git(tree, 'rev-parse', '--verify', sha + '^{commit}')
-
-                    if self.git(tree, 'status', '--porcelain'):
-                        raise ValueError('Accepted feature worktree still contains uncommitted changes')
-                    after = product_snapshot(tree, self.git)
-                    changed = sorted(path for path in candidate.keys() | after.keys()
-                                     if candidate.get(path) != after.get(path))
-                    if changed:
-                        raise ValueError('Accepted audit changed the candidate: ' + ', '.join(changed))
-                    parents = self.git(tree, 'rev-list', '--parents', '-n', '1', head).split()
-                    closure = head if parents == [head, audit_base] else None
-                    commit = verified_audit_commit(text, log, connector.product, resolve_commit,
-                                                   closure_commit=closure)
-                    if commit != head:
-                        raise ValueError('Accepted audit did not identify the current feature commit')
-            verified = launcher.verify_outcome(state)
-            if state['outcome'] != outcome:
-                raise ValueError('Handoff changed during verification')
-            if role == 'audit' and (verified['verdict'] != verdict or verified.get('audited_commit') != commit):
-                raise ValueError('Audit verdict or closure disagrees with the launcher')
-            identity = launcher.bridge_acknowledgement(state, verified)
-            if base is None:
-                # Direct host runs use the launcher in process.
-                launcher.save_verified(state, verified)
+            launcher.check_integrity(state)
+            output = log.read_text(errors='replace')
+            if role == 'implement':
+                outcome = launcher.complete_implement(state, native_session,
+                                                      launcher.final_message(provider, output))
             else:
-                self.confirm(base, identity)
+                verdict, problem = launcher.review.parse(launcher.final_answer(provider, output))
+                if not verdict:
+                    raise ValueError('The review answer could not be read: ' + problem)
+                outcome = launcher.complete_review(state, ctx, verdict, native_session)
+            evidence = bounded_file(evidence_path, tree)
+            if not evidence:
+                raise ValueError(f'{role} did not leave a handoff')
+            (folder / evidence_path.name).write_bytes(evidence)
+            identity = {'launch_id': state['launch_id'], 'role': role, 'slug': slug, 'round': outcome['round'],
+                        'worktree': str(tree), 'branch': branch, 'candidate': outcome['candidate'],
+                        'handoff_sha256': hashlib.sha256(evidence).hexdigest(),
+                        'verdict': outcome.get('verdict'), 'closure': outcome.get('closure'),
+                        'audited_commit': outcome.get('audited_commit')}
+            response = {'status': 'completed', 'role': role, 'provider': connector.provider,
+                        'candidate': identity['candidate'], 'handoff': str(evidence_path),
+                        'verdict': identity['verdict'],
+                        'audited_commit': identity['audited_commit'], 'follow_ups': outcome['follow_ups']}
+            if base is not None:
+                self.deliver(base, response)
             record.update(identity, acknowledgement=identity)
             if role == 'implement':
                 self.next_role = 'audit'
-            elif verified.get('audited_commit'):
+            elif identity['audited_commit']:
                 record['audit_sha256'] = identity['handoff_sha256']
-            elif verdict == 'remediation_needed' and len(self.records) == 2:
+            elif identity['verdict'] == 'remediation_needed' and len(self.records) == 2:
                 self.next_role = 'implement'
             record['verified'] = True
-            return {'status': 'completed', 'role': role, 'provider': connector.provider,
-                    'handoff': str(evidence_path), 'verdict': record.get('verdict'),
-                    'audited_commit': record.get('audited_commit')}
+            return response
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
             record['blocker'] = str(exc)
             raise

@@ -9,8 +9,6 @@ import os
 import stat
 
 HANDOFF_CAP = 65_536
-PRODUCT_CAP = 1_000_000
-SKILL_LINKS = {'.agents/skills/project-delivery', '.claude/skills/project-delivery'}
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
@@ -78,35 +76,6 @@ def read_regular(path, *, root, cap, previous=None, executable=False):
             return bytes(data), identity, mode
         finally:
             os.close(fd)
-
-
-def product_value(tree, name):
-    """Read ordinary product data, or expected skill link metadata only.
-    Missing tracked files retain existing deletion semantics.
-    """
-    tree = Path(tree)
-    relative = Path(name)
-    if relative.is_absolute() or not relative.parts or '..' in relative.parts:
-        raise UnsafeRead('Invalid product path')
-    path = scoped_path(tree / relative, tree)
-    try:
-        with directory(path.parent) as parent:
-            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-            if stat.S_ISLNK(info.st_mode):
-                if name not in SKILL_LINKS or info.st_nlink != 1:
-                    raise UnsafeRead('Unexpected product symlink')
-                target = os.readlink(path.name, dir_fd=parent)
-                if (target not in ('../../skills/project-delivery', str(tree / 'skills/project-delivery'))
-                        or fingerprint(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) != fingerprint(info)):
-                    raise UnsafeRead('Unexpected or changed skill link metadata')
-                # Preserve existing identity comparison, without reading the target.
-                return b'link\0' + os.fsencode(target)
-            if not stat.S_ISREG(info.st_mode):
-                raise UnsafeRead('Expected regular product file')
-        data, _, mode = read_regular(path, root=tree, cap=PRODUCT_CAP, executable=True)
-        return (b'executable\0' if mode == '100755' else b'file\0') + data
-    except FileNotFoundError:
-        return None
 
 
 def walk_markdown(base, *, root):

@@ -1,5 +1,4 @@
 """Actual common wrapper read boundary, no provider/browser or candidate execution."""
-import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -8,7 +7,7 @@ import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from audit_history import AuditHistory, read_handoff
-from delegation_bridge import product_snapshot, bounded_file
+from delegation_bridge import bounded_file
 from safe_read import read_regular, UnsafeRead, HANDOFF_CAP
 
 
@@ -29,40 +28,6 @@ class Boundary(unittest.TestCase):
     def git(tree, *args, binary=False):
         data = subprocess.check_output(['git','-C',str(tree),*args])
         return data if binary else data.decode().strip()
-    def test_product_regular_mode_and_missing_parity(self):
-        path = self.tree / 'lookup.py'
-        self.assertEqual(product_snapshot(self.tree, self.git),
-                         {'lookup.py':hashlib.sha256(b'file\0'+path.read_bytes()).hexdigest()})
-        path.chmod(0o755)
-        self.assertEqual(product_snapshot(self.tree, self.git),
-                         {'lookup.py':hashlib.sha256(b'executable\0'+path.read_bytes()).hexdigest()})
-        path.unlink()
-        self.assertEqual(product_snapshot(self.tree,self.git),{})
-    def test_product_hardlink_and_symlink_block_before_bytes(self):
-        path = self.tree/'lookup.py'
-        outer = self.other/'private-test.txt'
-        outer.write_bytes(b'harmless outside content')
-        path.unlink();os.link(outer,path)
-        with self.assertRaises((OSError,UnsafeRead)):
-            product_snapshot(self.tree,self.git)
-        path.unlink();path.symlink_to(outer)
-        with self.assertRaises((OSError,UnsafeRead)):
-            product_snapshot(self.tree,self.git)
-    def test_product_linked_parent_refused(self):
-        inner = self.tree/'dir';inner.mkdir()
-        (inner/'x').write_bytes(b'ordinary')
-        self.git(self.tree,'add','dir/x')
-        (self.other/'x').write_bytes(b'outside')
-        (inner/'x').unlink();inner.rmdir();inner.symlink_to(self.other,target_is_directory=True)
-        with self.assertRaises((OSError,UnsafeRead)):
-            product_snapshot(self.tree,self.git)
-    def test_expected_skill_link_metadata_only(self):
-        p=self.tree/'.agents/skills/project-delivery';p.parent.mkdir(parents=True)
-        p.symlink_to('../../skills/project-delivery')
-        self.assertEqual(product_snapshot(self.tree,self.git)['.agents/skills/project-delivery'],
-                         hashlib.sha256(b'link\0../../skills/project-delivery').hexdigest())
-        p.unlink();p.symlink_to(self.other,target_is_directory=True)
-        with self.assertRaises((OSError,UnsafeRead)):product_snapshot(self.tree,self.git)
     def test_handoff_ordinary_and_linked_files(self):
         p=self.tree/'audit.md';p.write_bytes(b'Verdict: Accepted\n')
         self.assertEqual(read_handoff(p,root=self.tree),b'Verdict: Accepted\n')

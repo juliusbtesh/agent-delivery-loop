@@ -24,20 +24,14 @@ from audit_history import AuditHistory
 
 
 class RunnerTests(unittest.TestCase):
-    def test_bridge_ack_binds_optional_quality_and_legacy_shape(self):
+    def test_bridge_receipt_binds_the_record_being_scored(self):
         receipt = dict(launch_id="l", role="audit", slug="task", round=1, worktree="/test",
                        branch="feature/task", candidate="c", handoff_sha256="h",
                        verdict="accepted", closure="committed", audited_commit="commit")
-        legacy = dict(receipt, acknowledgement=receipt, audit_sha256="h")
-        self.assertTrue(r.bridge_receipt_agrees(legacy))
-        quality = dict(risk="R3", receipt_sha256="1"*64, readiness="audited_candidate")
-        upgraded_ack = dict(receipt, quality=quality)
-        upgraded = dict(legacy, acknowledgement=upgraded_ack, quality=quality)
-        self.assertTrue(r.bridge_receipt_agrees(upgraded))
-        for bad in (dict(upgraded, acknowledgement=receipt),
-                    dict(legacy, acknowledgement=upgraded_ack),
-                    dict(upgraded, quality=dict(quality, receipt_sha256="0"*64)),
-                    dict(upgraded, quality=None), dict(upgraded, audit_sha256="wrong")):
+        record = dict(receipt, acknowledgement=receipt, audit_sha256="h")
+        self.assertTrue(r.bridge_receipt_agrees(record))
+        for bad in (dict(record, audited_commit="other"), dict(record, acknowledgement=None),
+                    dict(record, audit_sha256="wrong")):
             self.assertFalse(r.bridge_receipt_agrees(bad))
 
     def test_proposed_changes_snapshot_saves_the_exact_uncommitted_tree(self):
