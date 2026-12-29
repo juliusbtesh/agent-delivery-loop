@@ -85,6 +85,11 @@ class DelegationBridge:
         self.host_skill_delivery = host_skill_delivery
         self.task = None
         self.next_role = 'implement'
+        # The host runs a project's checks, so only the list the fixture was seeded with is ever run.
+        self.seeded_checks = self.checks_at(repo, 'HEAD')
+
+    def checks_at(self, tree, commit):
+        return self.git(tree, 'ls-tree', commit, '--', launcher.checks.FILE)
 
     def __enter__(self):
         directory = self.root / REQUEST_DIR
@@ -191,6 +196,8 @@ class DelegationBridge:
         expected = self.expected_task or slug
         if slug != expected or state['task']['task_source'] != 'BACKLOG.md':
             raise ValueError(f'Benchmark requires the task {expected} tracked in BACKLOG.md')
+        if self.checks_at(tree, state['task']['base']) != self.seeded_checks:
+            raise ValueError('The task lists checks the fixture was not seeded with; the host does not run them')
         ctx = None
         if role == 'implement':
             launcher.prepare_implement(state)

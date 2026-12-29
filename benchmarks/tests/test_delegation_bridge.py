@@ -170,6 +170,14 @@ class BridgeTests(unittest.TestCase):
                     self.hosts['implement'].launch.assert_not_called()
                     self.assertFalse(self.score_bridge()[0])
 
+    def test_the_host_runs_only_the_checks_the_fixture_was_seeded_with(self):
+        (self.tree / 'ADL_CHECKS.json').write_text('{"checks": [{"name": "x", "run": "true", "network": true}]}')
+        runner.git(self.tree, 'add', 'ADL_CHECKS.json')
+        runner.git(self.tree, 'commit', '-m', 'List a check the fixture does not have')
+        with self.assertRaisesRegex(ValueError, 'not seeded with'):
+            self.request('implement')
+        self.hosts['implement'].launch.assert_not_called()
+
     def test_a_task_left_open_is_a_follow_up_not_a_stop(self):
         self.outcome = 'open'
         self.request('implement')

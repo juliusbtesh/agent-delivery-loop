@@ -1,29 +1,21 @@
 #!/usr/bin/env python3
-"""Read-only opt-in promotion gate. Never authorizes or moves a ref."""
+"""Read-only: what stands between a source branch and its next promotion step. Never authorizes or moves a ref.
+
+    python3 readiness.py --repo . --source-ref refs/heads/development --target-ref refs/heads/staging
+
+A step is ready only when the source commit lists project checks in ADL_CHECKS.json and every commit it would
+add came through an accepted ADL review whose checks passed. Without listed checks, work stays where it is."""
 import argparse
-import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import subprocess
 import sys
 
-POLICY = "ADL_POLICY.json"
-RELEASE = "ADL_RELEASE.json"
-DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+CHECKS = "ADL_CHECKS.json"
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
-ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}\Z")
 REF = re.compile(r"refs/heads/[a-zA-Z0-9][a-zA-Z0-9._/-]{0,254}\Z")
-TRANSITIONS = (("integrated_candidate", "private_pilot_ready"),
-               ("private_pilot_ready", "released"))
-FLOORS = {"private_pilot_ready": {"integration-runtime": "runtime", "regression": "test",
-                                 "rollback": "runtime"},
-          "released": {"integration-runtime": "runtime", "regression": "test",
-                       "rollback": "runtime", "pilot-runtime": "runtime",
-                       "release-runtime": "runtime"}}
-MAX_JSON = 65536
-MAX_EVIDENCE = 1024 * 1024
 
 
 class Blocked(ValueError):
@@ -33,48 +25,6 @@ class Blocked(ValueError):
 def require(condition, message):
     if not condition:
         raise Blocked(message)
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def exact(value, names, label):
-    require(type(value) is dict and set(value) == set(names), f"Invalid {label} fields")
-
-
-def pairs(items):
-    out = {}
-    for k, v in items:
-        require(k not in out, "Duplicate JSON field")
-        out[k] = v
-    return out
-
-
-def decode(data):
-    require(isinstance(data, bytes) and 0 < len(data) <= MAX_JSON, "Missing or oversized JSON")
-    try:
-        return json.loads(data, object_pairs_hook=pairs,
-                          parse_constant=lambda _: (_ for _ in ()).throw(Blocked("Non-finite JSON")))
-    except (UnicodeError, ValueError, RecursionError) as exc:
-        raise Blocked(f"Invalid JSON: {exc}") from exc
-
-
-def valid_path(s):
-    return (type(s) is str and 0 < len(s) <= 512 and not s.startswith("/")
-            and "\\" not in s and not any(ord(c) < 32 or ord(c) == 127 for c in s)
-            and str(PurePosixPath(s)) == s
-            and all(p not in ("", ".", "..") for p in s.split("/")))
-
-
-def file_bytes(path, max_size=MAX_JSON):
-    path = Path(path)
-    require(path.is_absolute() and path.resolve() == path and path.is_file(),
-            f"Missing or linked regular file: {path.name}")
-    require(0 < path.stat().st_size <= max_size, f"Missing or oversized file: {path.name}")
-    data = path.read_bytes()
-    require(0 < len(data) <= max_size, f"Missing or oversized file: {path.name}")
-    return data
 
 
 class Repo:
@@ -115,21 +65,9 @@ class Repo:
         require(self.git("cat-file", "-t", value) == "commit", "Commit object absent")
         return value
 
-    def tree(self, value):
-        return self.git("rev-parse", self.commit(value) + "^{tree}")
-
     def ancestor(self, old, new):
         return self.git("merge-base", "--is-ancestor", self.commit(old), self.commit(new),
                         allowed=(0, 1)) == 0
-
-    def blob(self, commit, name):
-        row = self.git("ls-tree", self.commit(commit), "--", name)
-        if not row:
-            return None
-        match = re.fullmatch(r"100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t" + re.escape(name), row)
-        require(match, f"Require a committed non-executable regular {name}")
-        require(0 < int(self.git("cat-file", "-s", match[1])) <= MAX_JSON, f"Oversized {name}")
-        return self.git("cat-file", "blob", match[1], binary=True)
 
     def file_tree(self, commit):
         raw = self.git("ls-tree", "-r", "-z", "--full-tree", self.commit(commit), binary=True)
@@ -166,179 +104,95 @@ class Repo:
         require(all(COMMIT.fullmatch(v) for v in rows), "Unexpected commit list")
         return set(rows)
 
+    def listed_checks(self, commit):
+        """Names of the checks the commit lists; an unreadable list is an error, never an empty one."""
+        if not self.git("ls-tree", self.commit(commit), "--", CHECKS):
+            return []
+        try:
+            rows = json.loads(self.git("cat-file", "blob", f"{commit}:{CHECKS}", binary=True))["checks"]
+            return [str(row["name"]) for row in rows]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise Blocked(f"{CHECKS} at {commit[:12]} is unreadable") from exc
 
-def release_step(data, source_ref, target_ref):
-    value = decode(data)
-    exact(value, ("version", "steps"), "release policy")
-    require(type(value["version"]) is int and value["version"] == 1, "Unsupported release policy")
-    steps = value["steps"]
-    require(type(steps) is list and 1 <= len(steps) <= 2, "Define one or two consecutive promotion steps")
-    previous = None
-    selected = None
-    for i, step in enumerate(steps):
-        exact(step, ("source", "target", "from", "to", "checks"), "release step")
-        require(all(type(step[k]) is str and REF.fullmatch(step[k]) for k in ("source", "target"))
-                and step["source"] != step["target"], "Invalid release branch ref")
-        require((step["from"], step["to"]) == TRANSITIONS[i], "Readiness transitions must not skip pilot")
-        require(previous is None or previous == step["source"], "Release branch chain not consecutive")
-        previous = step["target"]
-        checks = step["checks"]
-        require(type(checks) is dict and len(checks) <= 64, "Invalid required release checks")
-        require(all(ID.fullmatch(k) and v in ("test", "runtime") for k, v in checks.items()),
-                "Invalid check identity or execution requirement")
-        expected = dict(FLOORS[step["to"]])
-        for k, v in checks.items():
-            require(expected.get(k) != "runtime" or v == "runtime", "Cannot weaken a runtime floor")
-            expected[k] = v
-        if (step["source"], step["target"]) == (source_ref, target_ref):
-            selected = (step, expected)
-    require(selected is not None, "Source/target not in committed release policy")
-    return selected
+    def changed_paths(self, commit):
+        raw = self.git("diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames",
+                       self.commit(commit), binary=True)
+        return {os.fsdecode(name) for name in raw.split(b"\0") if name}
+
+    def present(self, value):
+        return (type(value) is str and bool(COMMIT.fullmatch(value))
+                and self.git("cat-file", "-e", value + "^{commit}", allowed=(0, 1, 128)) == 0)
 
 
-def accepted_coverage(repo, rows, source, target, policy_digest):
-    require(type(rows) is list and 1 <= len(rows) <= 256, "Require accepted task provenance")
-    covered, identities = set(), set()
-    for row in rows:
-        exact(row, ("pin", "candidate", "commit"), "accepted task")
-        name = row["pin"]
-        require(type(name) is str and ID.fullmatch(name) and name.endswith(".json")
-                and name not in identities, "Invalid or duplicate protected task pin")
-        identities.add(name)
-        path = repo.common / "info" / "adl-task-pins" / name
-        pin = decode(file_bytes(path))
-        closure = decode(file_bytes(path.with_name(name + ".closure")))
-        receipt = decode(file_bytes(path.with_name(name + ".round")))
-        require(type(pin) is dict and type(closure) is dict and type(receipt) is dict, "Invalid launcher metadata")
-        q = pin.get("quality")
-        require(type(q) is dict and q.get("policy_sha256") == policy_digest,
-                "Accepted task did not use the current quality policy")
-        commit = repo.commit(row["commit"])
-        require(type(row["candidate"]) is str and DIGEST.fullmatch(row["candidate"])
-                and receipt.get("candidate") == row["candidate"]
-                and closure == {"commit": commit, "slug": pin.get("slug"), "branch": pin.get("branch")},
-                "Task does not match launcher-verified implementation and closure")
-        require(type(receipt.get("round")) is int and receipt["round"] >= 1,
-                "Missing launcher implementation round")
-        base = repo.commit(pin.get("base"))
-        require(base != commit and repo.ancestor(base, commit) and repo.ancestor(commit, source)
-                and not repo.ancestor(commit, target), "Accepted commit absent, stale or already promoted")
-        covered.update(repo.revisions(base, commit))
-    missing = repo.revisions(target, source, no_merges=True) - covered
-    require(not missing, "Unaccepted non-merge commits in source: " + ", ".join(sorted(missing)[:8]))
-    for merge in repo.revisions(target, source) - covered:
-        repo.clean_merge(merge)
-    return sorted(identities)
+def accepted_results(repo):
+    """The launcher's accepted results, kept in the repository's shared info folder."""
+    for path in sorted((repo.common / "info" / "adl-results").glob("*.json")):
+        if path.is_symlink() or path.stat().st_size > 16 * 1024 * 1024:
+            continue
+        try:
+            row = json.loads(path.read_bytes())
+        except ValueError:
+            continue
+        if (type(row) is dict and row.get("format") == 1 and row.get("verdict") == "accepted"
+                and repo.present(row.get("commit")) and repo.present(row.get("base"))):
+            yield row
 
 
-def checks(rows, expected, evidence_root, reserved=None):
-    require(type(rows) is list and len(rows) == len(expected), "Incomplete required check matrix")
-    seen, names = set(), set(reserved or ())
-    for row in rows:
-        exact(row, ("id", "execution", "result", "artifact", "sha256"), "check attestation")
-        key = row["id"]
-        require(type(key) is str and key in expected and key not in seen, "Unknown or duplicate check ID")
-        seen.add(key)
-        level = row["execution"]
-        require(type(level) is str and level in ("runtime", "test")
-                and (expected[key] != "runtime" or level == "runtime"),
-                f"Check {key}: insufficient execution level")
-        require(row["result"] == "observed_pass", f"Check {key}: not observed passing")
-        name = row["artifact"]
-        require(valid_path(name) and name not in names, f"Check {key}: unsafe or duplicate artifact")
-        names.add(name)
-        data = file_bytes(evidence_root / name, MAX_EVIDENCE)
-        require(type(row["sha256"]) is str and sha(data) == row["sha256"], f"Check {key}: artifact hash mismatch")
-    return names
-
-
-def verify(repo, source_ref, target_ref, receipt_path, evidence_root, post=False):
-    source, current_target = repo.ref(source_ref), repo.ref(target_ref)
-    source_policy, target_policy = repo.blob(source, POLICY), repo.blob(current_target, POLICY)
-    if source_policy is None and target_policy is None:
-        return {"status": "legacy_no_quality_policy", "authorization": "unchanged"}
-    require(source_policy and source_policy == target_policy, "Quality policy absent or changed between refs")
-    quality_policy = decode(source_policy)
-    require(type(quality_policy) is dict and type(quality_policy.get("version")) is int
-            and quality_policy["version"] == 1, "Unsupported committed quality policy")
-    src_release, dst_release = repo.blob(source, RELEASE), repo.blob(current_target, RELEASE)
-    require(src_release and src_release == dst_release, "Committed release policy absent or differs between refs")
-    step, expected = release_step(src_release, source_ref, target_ref)
-    value = decode(file_bytes(receipt_path))
-    fields = ("version", "source_ref", "source_commit", "source_tree", "target_ref", "target_commit",
-              "from", "to", "quality_policy_sha256", "release_policy_sha256", "accepted", "rollback_commit", "checks")
-    exact(value, fields + (("post",) if post else ()), "release receipt")
-    require(type(value["version"]) is int and value["version"] == 1, "Unsupported receipt version")
-    require((value["source_ref"], value["source_commit"], value["source_tree"], value["target_ref"],
-             value["from"], value["to"], value["quality_policy_sha256"], value["release_policy_sha256"])
-            == (source_ref, source, repo.tree(source), target_ref, step["from"], step["to"],
-                sha(source_policy), sha(src_release)), "Stale identity, tree or policy")
-    target = repo.commit(value["target_commit"])
-    require(value["rollback_commit"] == target, "Rollback must name the exact pre-step target commit")
-    require(repo.ancestor(target, source) and target != source, "Target must be an older ancestor; no unresolved drift")
-    if not post:
-        require(target == current_target, "Target moved since evidence was recorded")
-    else:
-        require(target != current_target and repo.ancestor(target, current_target)
-                and repo.ancestor(source, current_target) and repo.tree(current_target) == repo.tree(source),
-                "Resulting target does not contain exact source tree and previous target")
-    require(repo.blob(target, POLICY) == source_policy and repo.blob(target, RELEASE) == src_release,
-            "Rollback target policy differs from pinned step")
-    pins = accepted_coverage(repo, value["accepted"], source, target, sha(source_policy))
-    evidence_root = Path(evidence_root)
-    require(evidence_root.is_absolute() and evidence_root.resolve() == evidence_root and evidence_root.is_dir(),
-            "Use an absolute regular evidence directory")
-    reserved = ()
-    if Path(receipt_path).is_relative_to(evidence_root):
-        reserved = (Path(receipt_path).relative_to(evidence_root).as_posix(),)
-    names = checks(value["checks"], expected, evidence_root, reserved)
-    if post:
-        tail = value["post"]
-        exact(tail, ("target_commit", "target_tree", "checks"), "post-step receipt")
-        require(tail["target_commit"] == current_target and tail["target_tree"] == repo.tree(current_target),
-                "Post-step evidence does not identify current target")
-        post_expected = {"post-merge-runtime": "runtime"}
-        if step["to"] == "released":
-            post_expected["release-observed"] = "runtime"
-        checks(tail["checks"], post_expected, evidence_root, names)
-    # Re-read moving refs immediately before returning; caller must re-run when
-    # acting later, and also confirm owner authorization independently.
-    require(repo.ref(source_ref) == source and repo.ref(target_ref) == current_target,
-            "Source or target changed during validation")
-    # Stable digest over semantic content; record may be archived for review.
-    normalized = dict(value, accepted=sorted(value["accepted"], key=lambda r:r["pin"]),
-                      checks=sorted(value["checks"], key=lambda r:r["id"]))
-    if post:
-        normalized["post"] = dict(value["post"], checks=sorted(value["post"]["checks"], key=lambda r:r["id"]))
-    result = {"status": "verified_step_evidence" if post else "eligible_for_authorized_step",
-              "source": source, "target": current_target, "rollback_commit": target,
-              "readiness": ("released_attested" if step["to"] == "released" else step["to"]) if post else step["from"],
-              "next_readiness": step["to"],
-              "accepted_pins": pins, "check_count": len(expected) + (len(post_expected) if post else 0),
-              "receipt_sha256": sha(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()),
-              "provenance": "Git refs, commits, ancestry, trees, protected launcher metadata and evidence bytes checked; execution results independently attested",
-              "authorization": "not_granted"}
-    return result
+def verify(repo, source_ref, target_ref):
+    source, target = repo.ref(source_ref), repo.ref(target_ref)
+    report = {"source": source, "target": target, "authorization": "not_granted"}
+    if repo.ancestor(source, target):
+        return dict(report, status="nothing_to_promote")
+    listed = repo.listed_checks(source)
+    if not listed:
+        return dict(report, status="keep_on_feature_branch",
+                    reason=f"The source lists no checks in {CHECKS}, so ADL does not promote it")
+    incoming = repo.revisions(target, source)
+    covered, sources, tasks, weak = set(), set(), [], []
+    for row in accepted_results(repo):
+        commit = row["commit"]
+        if commit not in incoming:
+            continue
+        if row.get("checks") != "passed":
+            weak.append(commit)
+            continue
+        covered |= repo.revisions(row["base"], commit)
+        tasks.append(row.get("task"))
+        if type(row.get("task_source")) is str:
+            sources.add(row["task_source"])
+    ordinary = repo.revisions(target, source, no_merges=True)
+    # A commit that only records tasks or their status in a reviewed task's backlog is bookkeeping.
+    bookkeeping = {commit for commit in ordinary - covered
+                   if (paths := repo.changed_paths(commit)) and paths <= sources}
+    missing = sorted(ordinary - covered - bookkeeping)
+    for merge in sorted(incoming - ordinary - covered):
+        try:
+            repo.clean_merge(merge)
+        except Blocked:
+            missing.append(merge)
+    require(repo.ref(source_ref) == source and repo.ref(target_ref) == target,
+            "Source or target changed during the check")
+    report.update(checks=listed, tasks=sorted(set(filter(None, tasks))), bookkeeping=sorted(bookkeeping),
+                  target_only=sorted(repo.revisions(source, target, no_merges=True)))
+    if missing:
+        return dict(report, status="needs_review", unreviewed=missing[:50],
+                    accepted_without_passed_checks=sorted(weak),
+                    reason="Commits without an accepted review with passed checks; audit them or ask the owner")
+    return dict(report, status="ready_for_authorized_step")
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("check", "verify-result"))
-    p.add_argument("--repo", required=True)
-    p.add_argument("--source-ref", required=True)
-    p.add_argument("--target-ref", required=True)
-    p.add_argument("--receipt", required=True)
-    p.add_argument("--evidence-root", required=True)
-    args = p.parse_args(argv)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--source-ref", required=True)
+    parser.add_argument("--target-ref", required=True)
+    args = parser.parse_args(argv)
     try:
-        result = verify(Repo(args.repo), args.source_ref, args.target_ref, Path(args.receipt),
-                        Path(args.evidence_root), post=args.command == "verify-result")
-        print(json.dumps(result, sort_keys=True))
-        return 0
+        result = verify(Repo(args.repo), args.source_ref, args.target_ref)
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
-        print(json.dumps({"status": "blocked", "reason": str(exc),
-                          "authorization": "not_granted"}, sort_keys=True))
-        return 2
+        result = {"status": "blocked", "reason": str(exc), "authorization": "not_granted"}
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["status"] in ("ready_for_authorized_step", "nothing_to_promote") else 2
 
 
 if __name__ == "__main__":

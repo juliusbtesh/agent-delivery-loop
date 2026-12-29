@@ -86,6 +86,17 @@ FAKE_CLI = textwrap.dedent(r'''
         if 'edit-and-reject' in modes:
             (tree / 'app.txt').write_text('fixed by the reviewer\n')
             return verdict('remediation_needed', ['No.'])
+        if 'rewrites-backlog' in modes:
+            if not resumed:
+                (tree / 'BACKLOG.md').write_text('## another\nStatus: ready\n')
+                commit()
+            return verdict()
+        if 'deletes-backlog' in modes:
+            if not resumed:
+                (tree / 'BACKLOG.md').unlink()
+                git('add', '-A')
+                git('commit', '-qm', 'Accept task')
+            return verdict()
         if 'no-closure' in modes:
             return verdict()
         if 'tamper' in modes:
@@ -392,6 +403,16 @@ class CommitTests(Project):
                 self.assertIsNone(reply.get('audited_commit'))
                 self.assertEqual(self.results(), [])
 
+    def test_the_reviewer_may_change_only_the_task_status_in_the_backlog(self):
+        for mode in ('rewrites-backlog', 'deletes-backlog'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.ok('implement')
+                self.assertIn('beyond the task status', self.blocked('audit', mode=mode)['reason'])
+                self.assertEqual(self.results(), [])
+        self.assertTrue(delegate.status_only('- [ ] task\nStatus: ready', '- [x] task\n\nStatus: done\n'))
+        self.assertFalse(delegate.status_only('- [ ] task', '- [x] other'))
+
     def test_a_missing_commit_is_asked_for_and_then_credited(self):
         self.ok('implement')
         reply = self.ok('audit', mode='commits-late')
@@ -556,6 +577,12 @@ class CheckTests(Project):
                 self.assertEqual(reply['verdict'], 'remediation_needed')
                 self.assertEqual((self.tree / target).exists() and (self.tree / target).read_bytes(), before)
 
+    def test_checks_get_no_handle_to_the_callers_services(self):
+        self.list_checks({'name': 'tests', 'run': 'test -z "$SSH_AUTH_SOCK$DOCKER_HOST"'})
+        self.ok('implement')
+        reply = self.ok('audit', env={'SSH_AUTH_SOCK': '/tmp/agent', 'DOCKER_HOST': 'unix:///tmp/docker'})
+        self.assertEqual(reply['verdict'], 'accepted')
+
     def test_checks_that_change_the_work_are_refused(self):
         self.list_checks({'name': 'tests', 'run': 'echo formatted >> app.txt'})
         self.ok('implement')
@@ -607,6 +634,15 @@ class AgentSettingsTests(Project):
         self.seed(self.tree)
         self.ok('implement')
         self.ok('audit')
+
+    def test_a_task_pinned_after_implementation_never_launches_a_cli(self):
+        (self.tree / '.claude').mkdir()
+        (self.tree / '.claude/settings.json').write_text('{"hooks": {}}')
+        (self.tree / 'app.txt').write_text('built\n')
+        self.ok('begin-review')  # The chat path, which starts no CLI, still works.
+        for role in ('audit', 'implement'):
+            self.assertIn('pinned after implementation', self.blocked(role)['reason'])
+        self.assertEqual(self.calls(), [])
 
     def test_an_extra_writable_folder_cannot_open_settings(self):
         for folder in (str(Path.home()), str(Path.home() / '.claude'), str(self.repo / '.git/hooks'), '/'):

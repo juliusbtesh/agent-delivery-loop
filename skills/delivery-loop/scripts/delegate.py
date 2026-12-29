@@ -70,6 +70,7 @@ AGENT_FILES = ('.mcp.json',)
 # A task never runs on a branch other work is integrated or released from.
 SHARED_BRANCHES = ('main', 'master', 'trunk', 'development', 'develop', 'staging', 'production')
 STATUS_LINE = re.compile(r'[\s>*+_-]*status[\s*_]*:', re.I)
+CHECKBOX = re.compile(r'^(\s*(?:[-*+]|\d+\.)\s+\[)[ xX](\])')
 
 
 class Blocked(ValueError):
@@ -307,7 +308,11 @@ def agent_config(tree):
 def check_agent_config(state):
     """A provider CLI runs hooks from these files outside its own sandbox, so a session may only ever see what
     was there before any session of this task ran."""
-    before, now = state['task']['agent_config'], agent_config(state['tree'])
+    before = state['task']['agent_config']
+    if before is None:
+        raise Blocked('This task was pinned after implementation, so ADL cannot tell which agent settings were '
+                      'there before it. No agent CLI is launched for it; review it in a chat')
+    now = agent_config(state['tree'])
     if now != before:
         changed = sorted(path for path in now.keys() | before.keys() if now.get(path) != before.get(path))
         raise Blocked('Agent settings in the worktree changed since the task was pinned (' + ', '.join(changed[:8])
@@ -357,7 +362,7 @@ def new_task(state, task_source=None, visual=False, *, late=False):
     return {'format': 1, 'slug': state['slug'], 'branch': state['branch'], 'worktree': str(tree), 'base': base,
             'task_source': task_source or declared_task_source(state),
             'visual': bool(visual or needs_visual(state['dispatch'])), 'late': late,
-            'agent_config': agent_config(tree), 'round': 1, 'builder': None, 'rejected': None,
+            'agent_config': None if late else agent_config(tree), 'round': 1, 'builder': None, 'rejected': None,
             'pending_visual': None, 'review': None}
 
 
@@ -632,6 +637,7 @@ def save_result(state, ctx, verdict, commit, reviewer, notes):
     result = {'format': 1, 'task': state['slug'], 'verdict': 'accepted' if accepted else 'rejected',
               'commit': commit, 'builder': state['task']['builder'], 'reviewer': reviewer,
               'branch': state['branch'], 'base': state['task']['base'], 'round': state['task']['round'],
+              'task_source': state['task']['task_source'],
               'checks': ('none' if not ctx['checks'] else
                          'passed' if all(row['exit_code'] == 0 for row in ctx['checks']) else 'failed'),
               'check_runs': ctx['checks'], 'summary': verdict['summary'], 'findings': verdict['findings'],
@@ -651,6 +657,11 @@ def check_commit(state, ctx):
                           f'{ctx["head"][:12]}; squash or amend into a single commit')
     committed = commit_tree(state, head)
     source = state['task']['task_source']
+    before, after = ctx['tree'].get(source), committed.get(source)
+    if source and before != after and not (before and after and before[0] == after[0] and status_only(
+            ctx['source'], pinned_git(state, 'cat-file', 'blob', after[1]))):
+        raise Unready(f'commit {head[:12]} changes {source} beyond the task status; keep the file and change only '
+                      'its status line')
     changed = [path for path in differences(ctx['tree'], committed) if path != source]
     if changed:
         what = 'the reviewed work is not committed' if head == ctx['head'] else (
@@ -661,23 +672,22 @@ def check_commit(state, ctx):
     return head
 
 
+def status_only(before, after):
+    """True when the two texts of a backlog differ only in status lines, ticked boxes and blank lines."""
+    old, new = ([CHECKBOX.sub(r'\1 \2', line) for line in text.splitlines()
+                 if line.strip() and not STATUS_LINE.match(line)] for text in (before, after))
+    return old == new
+
+
 def source_notes(state, ctx, commit):
-    """Task status is bookkeeping: a gap in it is noted, never a reason to discard reviewed work."""
+    """Task status is bookkeeping: a status left as it was is noted, never a reason to discard reviewed work."""
     source = state['task']['task_source']
     if not source:
         return []
-    committed = commit_tree(state, commit).get(source)
-    reviewed = ctx['tree'].get(source)
-    if committed in (reviewed, commit_tree(state, state['task']['base']).get(source)):
+    if commit_tree(state, commit).get(source) in (ctx['tree'].get(source),
+                                                  commit_tree(state, state['task']['base']).get(source)):
         return [note(f'The review did not update the task status in {source}',
                      'check it says done, or mark it in a bookkeeping change')]
-    if committed and reviewed:
-        # The reviewed version may never have been written to Git, so its text was kept at begin-review.
-        old = ctx['source'].splitlines()
-        new = pinned_git(state, 'cat-file', 'blob', committed[1]).splitlines()
-        if len(old) != len(new) or any(a != b and not (STATUS_LINE.match(a) and STATUS_LINE.match(b))
-                                       for a, b in zip(old, new)):
-            return [note(f'The reviewer changed {source} beyond a status line', 'read that change in the commit')]
     return []
 
 

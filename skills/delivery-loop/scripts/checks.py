@@ -18,6 +18,8 @@ FILE = 'ADL_CHECKS.json'
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._ -]{0,63}')
 SEATBELT = '/usr/bin/sandbox-exec'
 DEFAULT_TIMEOUT = 900
+# Handles to the caller's agents and services, which the code under review has no business reaching.
+HANDLES = ('SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'GPG_AGENT_INFO', 'DBUS_SESSION_BUS_ADDRESS', 'DOCKER_HOST')
 
 
 class Invalid(ValueError):
@@ -66,6 +68,7 @@ def confine(command, tree, denied, extra_writable=(), network=False):
     temporary = {os.path.realpath(path) for path in (tempfile.gettempdir(), '/tmp')}
     writable = [str(tree), *sorted(temporary), *(os.path.realpath(path) for path in extra_writable)]
     denied = [os.path.realpath(path) for path in denied]
+    command = ['/usr/bin/env', *(part for name in HANDLES for part in ('-u', name)), *command]
     if os.access(SEATBELT, os.X_OK):
         probe = subprocess.run([SEATBELT, '-p', '(version 1)(allow default)', '/usr/bin/true'], capture_output=True)
         if probe.returncode == 0:
@@ -76,7 +79,10 @@ def confine(command, tree, denied, extra_writable=(), network=False):
             return command, 'caller-sandbox'
     bwrap = shutil.which('bwrap')
     if bwrap:
-        args = [bwrap, '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--die-with-parent']
+        args = [bwrap, '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--die-with-parent',
+                '--unshare-pid', '--unshare-ipc']
+        # Service sockets live under /run; only a check allowed to use the network may need what is there.
+        args += [] if network else ['--tmpfs', '/run']
         for path in writable:
             args += ['--bind', path, path]
         for path in denied:
