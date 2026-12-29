@@ -696,10 +696,14 @@ class AgentSettingsTests(Project):
     def test_every_way_of_asking_for_visual_approval_is_a_gate(self):
         for text in ('Owner visual approval is required before commit.', 'Visual approval required before commit: yes',
                      'Wait for my visual approval before committing.', '- **Owner visual approval:** required',
-                     'Owner visual review before commit'):
+                     'Owner visual review before commit', 'Do not commit without my visual approval',
+                     'Never commit without visual approval.', 'Visual approval: not yet given',
+                     'Visual approval: not required unless the layout moves',
+                     'No visual approval needed until the redesign, then wait for it'):
             self.assertTrue(delegate.needs_visual(text.encode()), text)
         for text in ('Owner visual approval: not required', 'No visual approval needed.', 'Visual approval is not needed',
-                     '**Owner visual approval**: none', 'Walkthrough: skip'):
+                     '**Owner visual approval**: none', 'Walkthrough: skip',
+                     'Owner visual approval: not required — nothing rendered changes'):
             self.assertFalse(delegate.needs_visual(text.encode()), text)
 
     def test_a_gate_added_after_the_pin_still_holds_the_commit(self):
@@ -711,7 +715,10 @@ class AgentSettingsTests(Project):
         self.ok('implement')
         (self.tree / '__pycache__').mkdir()
         (self.tree / '__pycache__/app.cpython-310.pyc').write_bytes(b'cache')
-        self.assertEqual(self.ok('audit', mode='skips-caches')['verdict'], 'accepted')
+        reply = self.ok('audit', mode='skips-caches')
+        self.assertEqual(reply['verdict'], 'accepted')
+        self.assertIn('__pycache__/app.cpython-310.pyc', reply['follow_ups'][-1]['what'])
+        self.assertFalse(delegate.runtime_cache('pkg/helper.pyc'))
 
     def test_another_tasks_state_is_not_tampering(self):
         self.ok('implement')

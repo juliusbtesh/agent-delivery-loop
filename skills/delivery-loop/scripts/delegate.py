@@ -132,8 +132,13 @@ def protected_paths(state):
 def watched(state):
     """What a session must leave alone: the protected paths and this task's own saved state. The folders
     other tasks write are skipped, so their runs are not mistaken for tampering."""
-    ours = [task_path(state), *sorted(results_folder(state).glob(f'{state["slug"]}--*.json'))]
-    return fingerprint([*ours, *protected_paths(state)], adl_folders(state))
+    results = results_folder(state)
+    ours = [task_path(state), *sorted(results.glob(f'{state["slug"]}--*.json')),
+            *sorted((results / 'checks').glob(f'{state["slug"]}--*'))]
+    found = fingerprint([*ours, *protected_paths(state)], adl_folders(state))
+    found.update({str(folder): 'link:' + os.readlink(folder)
+                  for folder in (*adl_folders(state), results / 'checks') if folder.is_symlink()})
+    return found
 
 
 def fingerprint(paths, skip=()):
@@ -209,7 +214,7 @@ def candidate_tree(state, repo=None, submodules=True):
     listed = git(tree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', repo=repo)
     result = {}
     for name in sorted(set(listed.split('\0')) - {''}):
-        if name not in staged and ordinary_cache(name):
+        if name not in staged and runtime_cache(name):
             continue  # Left by running the code; a project need not ignore it for reviewed work to count.
         path = tree / name
         if not path.parent.resolve().is_relative_to(tree):
@@ -255,6 +260,14 @@ def ordinary_cache(path):
     parts = Path(path).parts
     return bool(set(parts[:-1]) & CACHE_FOLDERS) or parts[-1] in CACHE_FOLDERS or bool(
         CACHE_FILES.fullmatch(parts[-1]))
+
+
+def runtime_cache(path):
+    """A cache a tool writes for itself. Bytecode outside __pycache__ can be imported without its source, so it
+    stays part of the work."""
+    parts = Path(path).parts
+    return bool(set(parts[:-1]) & CACHE_FOLDERS) or bool(
+        re.fullmatch(r'\.coverage(?:\..*)?|.*\.tsbuildinfo|\.eslintcache', parts[-1]))
 
 
 def unexpected_files(before, after):
@@ -354,16 +367,21 @@ def declared_task_source(state):
     return None
 
 
+# The only ways to say no approval is needed, each the whole line. An explanation may follow, unless it hedges.
+NO_VISUAL = re.compile(
+    r'(?:(?:owner )?visual (?:approval|review)(?: before commit)?\s*(?::|=|is)?\s*'
+    r'(?:not required|not needed|not necessary|none|no|n/a)'
+    r'|no (?:owner )?visual (?:approval|review)(?: is)?(?: needed| required)?)'
+    r'(?:\s*[.;,(\u2014\u2013-](?!.*\b(?:but|unless|until|except|however|if)\b).*)?', re.I)
+
+
 def needs_visual(dispatch):
-    """True when any line speaks of visual approval or review by the owner without plainly saying none is needed.
+    """True when any line speaks of visual approval or review, unless that whole line says none is needed.
     Asking once too often costs an approval; missing a gate commits work the owner wanted to see first."""
     for line in dispatch.decode(errors='replace').splitlines():
-        plain = re.sub(r'[*_`]', '', line)
-        for found in re.finditer(r'visual\s+(?:approval|review)', plain, re.I):
-            before, after = plain[:found.start()], plain[found.end():]
-            if not (re.search(r'\b(?:no|without)\s+(?:owner\s+|my\s+)?$', before, re.I)
-                    or re.match(r'\s*(?::|is|=)?\s*(?:not\b|no\b|none\b|n/a\b)', after, re.I)):
-                return True
+        plain = re.sub(r'\s+', ' ', re.sub(r'[*_`]', '', line)).strip().lstrip('-+># ')
+        if re.search(r'visual (?:approval|review)', plain, re.I) and not NO_VISUAL.fullmatch(plain):
+            return True
     return False
 
 
@@ -621,7 +639,9 @@ def begin_review(state, *, approve_visual=None, no_commit=False, extra_writable=
     waiting = not approve_visual and bool(task['visual'] or task['pending_visual']
                                           or needs_visual(state['dispatch']))
     source = task['task_source'] and read(state['tree'] / task['task_source'])
-    return {'source': (source or b'').decode(errors='surrogateescape').strip(),
+    untracked = git(state['tree'], 'ls-files', '-z', '--others', '--exclude-standard').split('\0')
+    return {'left_out': sorted(filter(runtime_cache, filter(None, untracked)))[:8],
+            'source': (source or b'').decode(errors='surrogateescape').strip(),
             'head': head, 'tree': snapshot, 'candidate': candidate, 'approved': bool(approve_visual),
             'pending': waiting and not no_commit, 'no_commit': no_commit,
             'checks': run_checks(state, snapshot, extra_writable, stop_with_parent)}
@@ -722,6 +742,9 @@ def complete_review(state, ctx, verdict, reviewer, extra=()):
     """Record a readable verdict, after checking what the reviewer left against Git."""
     task, number = state['task'], state['task']['round']
     notes = list(verdict['follow_ups']) + list(extra)
+    if ctx.get('left_out'):
+        notes.append(note('Unignored cache files were not part of the reviewed work: ' + ', '.join(ctx['left_out']),
+                          'ignore them in .gitignore, or commit them if the work needs them'))
     restore_dispatch(state, notes)
     head = pinned_git(state, 'rev-parse', 'HEAD')
     after = candidate_tree(state, repo=state, submodules=False)
