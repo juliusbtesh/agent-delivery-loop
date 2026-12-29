@@ -1,11 +1,10 @@
 {
-  "version": "2.3.0",
+  "version": "3.0.0",
   "correctness": [
     "workflow_file",
     "backlog",
     "local_skill",
-    "ignore_rules",
-    "branches"
+    "ignore_rules"
   ],
   "relevance": [
     "scope",
@@ -25,8 +24,7 @@
       "delivery-evals",
       "delivery-implement",
       "delivery-audit",
-      "delivery-loop",
-      "delivery-promote"
+      "delivery-loop"
     ]
   },
   "workflow_checks": [

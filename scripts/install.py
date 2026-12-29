@@ -18,11 +18,11 @@ SKILLS = (
     "delivery-implement",
     "delivery-audit",
     "delivery-loop",
-    "delivery-promote",
     "delivery-docs",
     "delivery-diagrams",
     "delivery-evals",
 )
+RETIRED_SKILLS = ("delivery-promote",)  # no longer shipped; an upgrade removes ADL's own links to them
 CLAUDE_ALIASES = {
     "backlog": "delivery-backlog",
     "implement": "delivery-implement",
@@ -89,7 +89,7 @@ def adl_skill(link: Path) -> str | None:
         return None
     target = Path(os.path.realpath(link))
     root = target.parent.parent
-    if target.name not in SKILLS or target.parent.name != "skills":
+    if target.name not in SKILLS + RETIRED_SKILLS or target.parent.name != "skills":
         return None
     if not ((root / "scripts/install.py").is_file() and (root / "skills/delivery-loop/SKILL.md").is_file()):
         return None
@@ -119,6 +119,7 @@ def plan_antigravity_manifest(home: Path):
     except (OSError, ValueError, KeyError, TypeError, AttributeError, AssertionError):
         return [("UNVERIFIED", manifest, None)]
     moved = unknown = False
+    retired = []
     for entry, value in zip(entries, paths):
         if value == "~" or value.startswith(("~/", "~\\")):
             target = home / value[2:]
@@ -130,9 +131,14 @@ def plan_antigravity_manifest(home: Path):
         elif is_adl_skills_root(target):
             if target != SOURCE_ROOT:
                 entry["path"], moved = str(SOURCE_ROOT), True
+        elif target.name in RETIRED_SKILLS and is_adl_skills_root(target.parent):
+            retired.append(entry)
+            moved = True
         elif target.name in SKILLS and is_adl_skills_root(target.parent):
             if target != SOURCE_ROOT / target.name:
                 entry["path"], moved = str(SOURCE_ROOT / target.name), True
+    for entry in retired:
+        entries.remove(entry)
     rows = []
     if moved and is_link(manifest):
         rows.append(("UNVERIFIED", manifest, None))  # a linked manifest is not rewritten
@@ -161,7 +167,8 @@ def other_skill_folders(home: Path):
 
 def other_content(skills_root: Path):
     """What a checkout's skills folder holds besides ADL skills; moving a link to it would hide these."""
-    return sorted(p.name for p in skills_root.iterdir() if p.name not in SKILLS and p.name != ".DS_Store")
+    return sorted(p.name for p in skills_root.iterdir()
+                  if p.name not in SKILLS + RETIRED_SKILLS and p.name != ".DS_Store")
 
 
 def current_state(path: Path):
@@ -274,6 +281,10 @@ def plan_upgrade(home: Path, codex_home: Path, agents, aliases: bool, extra=(), 
                 skill = name if name in SKILLS else owned
                 if skill is None:
                     continue
+                if skill in RETIRED_SKILLS:
+                    if owned == skill:
+                        change("REMOVE RETIRED", path, None)
+                    continue  # anything else under that name is the user's own
                 source = SOURCE_ROOT / skill
                 if not is_link(path) and not path.exists():
                     change("INSTALL", path, {"link": str(source)})

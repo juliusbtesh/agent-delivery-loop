@@ -1,48 +1,47 @@
-"""The delivery skills' written contract for owed verification and cleanup, which the launcher relies on."""
+"""What the delivery skills promise, which the launcher relies on."""
 from pathlib import Path
 import re
 import unittest
 
 SKILLS = Path(__file__).resolve().parents[1] / 'skills'
+REMOVED = ('ADL_POLICY', 'QUALITY-POLICY', 'quality policy', 'scheduler', 'evidence_reuse', 'EVIDENCE-REUSE',
+           'PROTECTED-RUNTIME', 'protected runtime', 'REMEDIATION-PREFLIGHT', '--confirm-verdict', 'ADL_RELEASE',
+           'Handoff ID', 'audit_outcome', 'delivery-promote', 'promotion chain')
 
 
 def text(name):
     return re.sub(r'\s+', ' ', (SKILLS / name / 'SKILL.md').read_text())
 
 
-class OwedVerificationContract(unittest.TestCase):
-    def test_auditor_records_owed_verification_in_its_record_not_the_task_source(self):
+class LoopContract(unittest.TestCase):
+    def test_finished_work_stays_on_its_branch(self):
+        loop = text('delivery-loop')
+        self.assertIn('A finished task stays on its feature branch. ADL ends there: it never merges or promotes', loop)
+        self.assertNotIn('git merge', loop)
+        self.assertFalse((SKILLS / 'delivery-promote').exists())
+
+    def test_models_judge_and_code_records(self):
         audit = text('delivery-audit')
-        self.assertNotIn('add a task to the task source saying what is owed', audit)
-        self.assertIn('that status line is the only task-source change the closure makes', audit)
-        self.assertIn('do not add it to the task source yourself', audit)
-        self.assertIn('`Owed verification: <what is owed> \u2014 waits for <what>`', audit)
-        self.assertIn('`Owed verification: None`', audit)
+        self.assertIn('You judge; ADL records.', audit)
+        for field in ('"verdict"', '"summary"', '"findings"', '"follow_ups"'):
+            self.assertIn(field, audit)
+        self.assertIn('do not write the audit record', audit)
+        self.assertIn('A minor gap is a follow-up with its reason, not a rejection.', audit)
+        self.assertIn('There are two fix rounds', text('delivery-loop'))
 
-    def test_coordinator_records_it_after_closure_and_stops_before_integration_otherwise(self):
-        loop = text('delivery-loop')
-        self.assertIn('add a task to the task source that says what is owed and what it waits for', loop)
-        self.assertIn('in one bookkeeping commit directly on the accepted commit that adds only those entries', loop)
-        self.assertIn('stop that task before integration and report **accepted, owed verification not recorded**',
-                      loop)
-        self.assertIn('A task whose owed verification was not recorded is not integrated.', loop)
+    def test_chat_and_native_reviews_save_the_same_result(self):
+        for name in ('delivery-loop', 'delivery-audit'):
+            self.assertIn('begin-review', text(name))
+            self.assertIn('record', text(name))
 
+    def test_agents_are_told_to_leave_branches_and_settings_alone(self):
+        self.assertIn('Do not create, move or delete any other branch', text('delivery-implement'))
+        self.assertIn('touch another branch', text('delivery-audit'))
 
-class TaskStatusContract(unittest.TestCase):
-    def test_only_the_audit_closure_marks_a_task_done(self):
-        implement = text('delivery-implement')
-        self.assertIn('Keep the task in progress until an independent audit accepts it', implement)
-        self.assertIn("Never set the task's status to done, accepted, complete or the like", implement)
-        loop = text('delivery-loop')
-        self.assertIn('Only a verified audit closure marks the task done.', loop)
-        self.assertIn("is the pinned entry's own `Status:` field changing to done or accepted", loop)
-        self.assertIn('before the first subsection, and outside code blocks, quotes and comments', loop)
-
-    def test_the_task_is_pinned_before_implementation(self):
-        loop = text('delivery-loop')
-        self.assertIn('A pin is taken only before implementation', loop)
-        self.assertIn('before a native implementer starts, run `delegate.py pin', loop)
-        self.assertIn('ask the user whether to re-dispatch the task or have it audited without the launcher', loop)
+    def test_removed_features_are_not_mentioned(self):
+        for path in SKILLS.rglob('*.md'):
+            for gone in REMOVED:
+                self.assertNotIn(gone.lower(), path.read_text().lower(), f'{path}: {gone}')
 
 
 class PlatformContract(unittest.TestCase):

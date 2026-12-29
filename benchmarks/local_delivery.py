@@ -157,7 +157,7 @@ def score(repo, seed, observations, rubric, raw, read_git, *, slug):
     trace = observations.get('workflow_trace')
     delegates = observations.get('workflow_delegation', observations.get('delegation', []))
     dispatches = verified_dispatches(repo, raw, seed, observations, retained_digest, slug=slug)
-    flow = verified_delivery(trace, delegates, require_promotion=False, accepted_dispatches=dispatches)
+    flow = verified_delivery(trace, delegates, accepted_dispatches=dispatches)
     review = independent_review(trace, delegates)
     interruptions = observations.get('interruptions')
     values.update(

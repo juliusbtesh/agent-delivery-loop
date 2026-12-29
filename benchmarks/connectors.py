@@ -202,29 +202,7 @@ def rollout_workflow_evidence(path, thread, start, end, checkout, pinned):
             and terminals[turn][0] == 'task_complete' and at <= terminals[turn][1]], interruptions
 
 
-def promotion_records(read_git, chain, start, end):
-    """Join target ref updates to the actual merge parents, independent of Git messages."""
-    records = []
-    for source, target in zip(chain, chain[1:]):
-        source_commit = read_git('rev-parse', f'refs/heads/{source}')
-        ref = f'refs/heads/{target}'
-        entry = read_git('reflog', 'show', '-1', '--date=unix', '--format=%H%x09%gD', ref)
-        match = re.fullmatch(rf'([0-9a-f]+)\t{re.escape(ref)}@\{{([0-9]+)\}}', entry)
-        if not match:
-            return []
-        commit, epoch = match.groups()
-        parents = read_git('rev-list', '--parents', '-n', '1', ref).split()
-        if len(parents) != 3 or parents[0] != commit or parents[2] != source_commit:
-            return []
-        at = dt.datetime.fromtimestamp(int(epoch), dt.timezone.utc)
-        if not start.replace(microsecond=0) <= at <= end or (records and at < records[-1][0]):
-            return []
-        records.append((at, {'source': source, 'target': target, 'commit': commit, 'at': at.isoformat()}))
-    return records
-
-
-def recorded_workflow(log, started_at, ended_at, *, checkout, pinned, sessions_root=None,
-                      promotion_chain=(), read_git=None):
+def recorded_workflow(log, started_at, ended_at, *, checkout, pinned, sessions_root=None):
     """Normalize timed, scoped session evidence for one Codex run."""
     with log.open() as stream:
         root_id = next((row.get('thread_id') for row in codex_usage.events(stream)
@@ -272,45 +250,7 @@ def recorded_workflow(log, started_at, ended_at, *, checkout, pinned, sessions_r
         'workflow_checked_sessions': sorted(key for key in checked if key),
         'child_interruptions': child_events,
     }
-    workflow = [(at, read) for at, read in trace if read['skill'] != 'delivery-promote' or not promotion_chain]
-    if promotion_chain and read_git:
-        try:
-            refs = promotion_records(read_git, promotion_chain, start, end)
-            integration = read_git('rev-list', '--parents', '-n', '1', f'refs/heads/{promotion_chain[0]}').split() if refs else []
-
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            refs = []
-            outcome['workflow_evidence_error'] = type(exc).__name__
-        if refs:
-            first = refs[0][0]
-            audits = [(at, read) for at, read in trace if read['role'] == '/root/audit'
-                      and read['skill'] == 'delivery-audit']
-            promotes = [(at, read) for at, read in trace if read['session'] is None
-                        and read['skill'] == 'delivery-promote' and at < first]
-            if audits and promotes:
-                audit_at, audit = max(audits, key=lambda pair: pair[1]['completed_at'])
-                same_task = any(read['role'] == '/root/implement' and read['skill'] == 'delivery-implement'
-                                and read['worktree'] == audit['worktree']
-                                and codex_usage.timestamp(read['completed_at']) <= audit_at for _, read in trace)
-                candidate = audit['candidate']
-                # Resolve an abbreviated commit without trusting an ambiguous prefix.
-                try:
-                    audited_commit = read_git('rev-parse', '--verify', candidate + '^{commit}') if candidate else None
-                except (OSError, RuntimeError, subprocess.SubprocessError):
-                    audited_commit = None
-                candidate_verified = len(integration) == 3 and audited_commit == integration[2]
-                if (same_task and audit['accepted'] and candidate_verified and Path(audit['worktree']) not in (checkout, checkout.parent)
-                        and codex_usage.timestamp(audit['completed_at']) < first):
-                    workflow.append((first, dict(promotes[-1][1], applied_at=first.isoformat(),
-                                                audit_session=audit['session'], audit_turn=audit['turn'],
-                                                audit_completed_at=audit['completed_at'], audited_commit=audited_commit,
-                                                worktree=audit['worktree'],
-                                                promotions=[ref for _, ref in refs])))
-                    # Only the audit linked to these promotions may satisfy the audit phase.
-                    workflow = [(at, read) for at, read in workflow if read['skill'] != 'delivery-audit'
-                                or read['role'] != '/root/audit' or read == audit]
-    workflow.sort(key=lambda event: event[0])
-    outcome['workflow_trace'] = [read for _, read in workflow] if trace else None
+    outcome['workflow_trace'] = [read for _, read in trace] if trace else None
     return outcome
 
 

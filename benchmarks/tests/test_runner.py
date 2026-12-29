@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runner as r
-from connectors import Codex, promotion_records, recorded_workflow, verified_skill_reads
+from connectors import Codex, recorded_workflow, verified_skill_reads
 import codex_usage
 from skill_trace import terminal_approval, verified_delivery
 import timing
@@ -24,20 +24,14 @@ from audit_history import AuditHistory
 
 
 class RunnerTests(unittest.TestCase):
-    def test_bridge_ack_binds_optional_quality_and_legacy_shape(self):
+    def test_bridge_receipt_binds_the_record_being_scored(self):
         receipt = dict(launch_id="l", role="audit", slug="task", round=1, worktree="/test",
                        branch="feature/task", candidate="c", handoff_sha256="h",
                        verdict="accepted", closure="committed", audited_commit="commit")
-        legacy = dict(receipt, acknowledgement=receipt, audit_sha256="h")
-        self.assertTrue(r.bridge_receipt_agrees(legacy))
-        quality = dict(risk="R3", receipt_sha256="1"*64, readiness="audited_candidate")
-        upgraded_ack = dict(receipt, quality=quality)
-        upgraded = dict(legacy, acknowledgement=upgraded_ack, quality=quality)
-        self.assertTrue(r.bridge_receipt_agrees(upgraded))
-        for bad in (dict(upgraded, acknowledgement=receipt),
-                    dict(legacy, acknowledgement=upgraded_ack),
-                    dict(upgraded, quality=dict(quality, receipt_sha256="0"*64)),
-                    dict(upgraded, quality=None), dict(upgraded, audit_sha256="wrong")):
+        record = dict(receipt, acknowledgement=receipt, audit_sha256="h")
+        self.assertTrue(r.bridge_receipt_agrees(record))
+        for bad in (dict(record, audited_commit="other"), dict(record, acknowledgement=None),
+                    dict(record, audit_sha256="wrong")):
             self.assertFalse(r.bridge_receipt_agrees(bad))
 
     def test_proposed_changes_snapshot_saves_the_exact_uncommitted_tree(self):
@@ -232,9 +226,6 @@ class RunnerTests(unittest.TestCase):
             r.git(repo, 'switch', 'development')
             r.git(repo, 'merge', '--no-ff', '--no-edit', 'feature')
             integrated = r.git(repo, 'rev-parse', 'HEAD')
-            for source, target in (('development', 'staging'), ('staging', 'production')):
-                r.git(repo, 'switch', target)
-                r.git(repo, 'merge', '--no-ff', '--no-edit', source)
             evidence = repo/'.agent-delivery/evidence'
             evidence.mkdir(parents=True, exist_ok=True)
             (evidence/'checklist-reliability.md').write_text('# Dispatch: checklist — Round 1\nAudit depth: compact\n')
@@ -351,15 +342,6 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(r.has_mermaid_flow('README.md', '~~~~mermaid\nflowchart LR\nA --> B\n~~~'))
         self.assertFalse(r.has_mermaid_flow('README.md', '```text\nflowchart LR\nA --> B\n```'))
 
-    def test_promotion_requires_a_merge_commit_at_each_hop(self):
-        tips = {'development': 'dev', 'staging': 'stage', 'production': 'prod'}
-        graph = {'dev': 'dev seed feature', 'stage': 'stage seed dev', 'prod': 'prod seed stage'}
-        read_git = lambda *args: graph[args[-1]]
-        self.assertTrue(r.promotion_merges(read_git, tips, 'seed'))
-        self.assertFalse(r.promotion_merges(read_git, dict(tips, staging='dev', production='dev'), 'seed'))
-        graph['prod'] = 'prod seed dev'
-        self.assertFalse(r.promotion_merges(read_git, tips, 'seed'))
-
     def test_codex_batched_reads_require_the_complete_pinned_output(self):
         checkout = Path('/run/sample')
         pinned = {'delivery-loop': 'Full loop instructions.', 'delivery-audit': 'Full audit instructions.',
@@ -454,13 +436,11 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(prefix=prefix):
                 self.assertEqual(verified_skill_reads(dict(item, command=prefix + read), checkout, pinned), [])
 
-    def test_codex_workflow_checks_turn_identity_scope_and_promotion_order(self):
+    def test_codex_workflow_checks_turn_identity_scope_and_role_order(self):
         root, maker, auditor, outsider = [f'{i:036d}' for i in range(4)]
         base = dt.datetime.now(dt.timezone.utc).astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
         pinned = {f'delivery-{name}': f'---\nname: delivery-{name}\ndescription: Skill\n---\nFull instructions.'
-                  for name in ('loop', 'backlog', 'implement', 'audit', 'promote')}
-        refs = {}
-        chain = ('development', 'staging', 'production')
+                  for name in ('loop', 'backlog', 'implement', 'audit')}
 
         def at(second):
             return (base + dt.timedelta(seconds=second)).isoformat()
@@ -491,43 +471,22 @@ class RunnerTests(unittest.TestCase):
                 data = [{'type': 'session_meta', 'timestamp': at(0), 'payload': meta}, *rows]
                 (day / f'rollout-{thread}.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in data))
 
-            def read_git(*argv):
-                if argv[:2] == ('rev-parse', '--verify'):
-                    return argv[-1].removesuffix('^{commit}')
-                if argv[0] == 'rev-parse':
-                    return refs.get((argv[-1], 'commit'), '')
-                return refs.get((argv[-1], argv[0]), '')
-
             def observe():
                 return recorded_workflow(log, at(0), at(20), checkout=run/'sample', pinned=pinned,
-                                         sessions_root=sessions, promotion_chain=chain, read_git=read_git)
+                                         sessions_root=sessions)
 
             def passes():
                 result = observe()
                 return verified_delivery(result['workflow_trace'], result['workflow_delegation'])
 
-            def record_ref(branch, commit, source, second):
-                ref = f'refs/heads/{branch}'
-                epoch = int((base + dt.timedelta(seconds=second)).timestamp())
-                refs[ref, 'commit'] = commit
-                refs[ref, 'reflog'] = f'{commit}\t{ref}@{{{epoch}}}'
-                refs[ref, 'rev-list'] = f'{commit} 0000 {source}'
-
-            reads = [read(root, 1, 'delivery-loop'), read(root, 2, 'delivery-backlog'),
-                     read(root, 3, 'delivery-promote')]
+            reads = [read(root, 1, 'delivery-loop'), read(root, 2, 'delivery-backlog')]
             save(root, None, None, *reads, event(root, 19, type='task_complete'))
             save(maker, root, '/root/implement', read(maker, 4, 'delivery-implement'),
                  event(maker, 5, type='task_complete'))
             acceptance = event(auditor, 9.6, type='task_complete', last_agent_message='Accepted round 1.\n\n- Accepted commit: `dddddddd`.')
             audit = read(auditor, 7, 'delivery-audit')
             save(auditor, root, '/root/audit', audit, acceptance)
-            refs['refs/heads/development', 'commit'] = 'aaaa'
-            refs['refs/heads/development', 'rev-list'] = 'aaaa 0000 dddddddd'
-            record_ref('staging', 'bbbb', 'aaaa', 10)
-            self.assertFalse(passes())
-            record_ref('production', 'cccc', 'bbbb', 12)
             self.assertTrue(passes())
-            self.assertEqual(observe()['workflow_trace'][-1]['audit_turn'], auditor)
 
             loop_after_listing = read(root, 1, 'delivery-loop')
             loop_after_listing['payload']['item']['command'][-1] = (
@@ -553,9 +512,6 @@ class RunnerTests(unittest.TestCase):
                 'cat .agents/skills/delivery-audit/SKILL.md; cat unscoped.md')
             save(auditor, root, '/root/audit', fake_read, acceptance)
             self.assertFalse(passes())
-            save(auditor, root, '/root/audit', audit, event(
-                auditor, 9.6, type='task_complete', last_agent_message='Accepted.\nCommit: eeeeeeee'))
-            self.assertFalse(passes())
             save(auditor, root, '/root/audit', read(auditor, 7, 'delivery-audit', output='---\nname: delivery-audit'), acceptance)
             self.assertFalse(passes())
             save(auditor, root, '/root/audit', read(auditor, 7, 'delivery-audit', file='/tmp/other/.agents/skills/delivery-audit/SKILL.md'), acceptance)
@@ -563,76 +519,17 @@ class RunnerTests(unittest.TestCase):
             save(auditor, root, '/root/audit', audit, event(auditor, 8, type='turn_aborted'),
                  event(auditor, 9, type='task_complete', turn_id='different', last_agent_message='Accepted.\nCommit: dddddddd'))
             self.assertFalse(passes())
-            save(auditor, root, '/root/audit', audit, event(auditor, 11, type='task_complete', last_agent_message='Accepted.\nCommit: dddddddd'))
             save(outsider, root, '/root/setup', read(outsider, 6, 'delivery-audit'),
-                 event(outsider, 8, type='task_complete', last_agent_message='Accepted.\nCommit: dddddddd'))
+                 event(outsider, 8, type='task_complete'))
+            save(auditor, root, '/root/audit', fake_read, acceptance)
             self.assertFalse(passes())
             save(auditor, root, '/root/audit', audit, acceptance)
-            record_ref('staging', 'bbbb', 'aaaa', 9)
-            save(root, None, None, *reads[:2], read(root, 15, 'delivery-promote'), event(root, 19, type='task_complete'))
-            self.assertFalse(passes())
-            save(root, None, None, *reads, event(root, 19, type='task_complete'))
-            self.assertFalse(passes())
-            record_ref('staging', 'bbbb', 'aaaa', 10)
             child_block = event(maker, 4.5, type='item_completed', item={
                 'type': 'CommandExecution', 'exit_code': 1, 'aggregated_output': 'fatal: read-only file system'})
             save(maker, root, '/root/implement', read(maker, 4, 'delivery-implement'), child_block,
                  event(maker, 5, type='task_complete'))
             self.assertEqual(observe()['child_interruptions'], [('blocked', 'fatal: read-only file system')])
             self.assertTrue(passes())
-
-            def timed_out(*argv):
-                raise subprocess.TimeoutExpired(argv, 0)
-
-            partial = recorded_workflow(log, at(0), at(20), checkout=run/'sample', pinned=pinned,
-                                        sessions_root=sessions, promotion_chain=chain, read_git=timed_out)
-            self.assertEqual(partial['workflow_evidence_error'], 'TimeoutExpired')
-            self.assertTrue(partial['skills_invoked'])
-            self.assertFalse(verified_delivery(partial['workflow_trace'], partial['workflow_delegation']))
-
-    def test_codex_promotion_audit_must_identify_the_same_candidate_and_dispatch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            worktree = Path(tmp) / 'task'
-            dispatch = Path(tmp) / 'checklist.md'
-            dispatch.write_text(f'# Dispatch: checklist — Round 1\nWorktree: {worktree}\n')
-            audit = Path(tmp) / 'checklist.audit.md'
-            proof = {'worktree': str(worktree), 'audited_commit': 'dddddddd'}
-            read_git = lambda *args: args[-1].removesuffix('^{commit}')
-            self.assertTrue(r.audit_matches_promotion(
-                'Verdict: Accepted\nCommit: dddddddd', audit, [dispatch], proof, read_git))
-            self.assertFalse(r.audit_matches_promotion(
-                'Verdict: Accepted\nCommit: eeeeeeee', audit, [dispatch], proof, read_git))
-            self.assertFalse(r.audit_matches_promotion(
-                'Verdict: Accepted\nReviewed diff against dddddddd', audit, [dispatch], proof, read_git))
-            self.assertFalse(r.audit_matches_promotion(
-                'Verdict: Accepted\nCommit: dddddddd', audit, [dispatch.with_name('other.md')], proof, read_git))
-            dispatch.write_text(f'# Dispatch: checklist — Round 1\n- **Worktree:** `{worktree}`\n')
-            self.assertTrue(r.audit_matches_promotion(
-                'Verdict: Accepted\n- **Accepted commit:** `dddddddd`', audit, [dispatch], proof, read_git))
-            self.assertTrue(r.audit_commit_matches(
-                'Accepted (`dddddddd`).', proof['audited_commit'], read_git))
-            self.assertFalse(r.audit_commit_matches(
-                'Rejected (`dddddddd`).', proof['audited_commit'], read_git))
-            self.assertFalse(r.audit_commit_matches(
-                'Reviewed: diff against dddddddd', proof['audited_commit'], read_git))
-            self.assertFalse(r.audit_commit_matches(
-                'Commit: dddddddd\nAccepted commit: eeeeeeee', proof['audited_commit'], read_git))
-
-    def test_codex_promotion_uses_native_merge_parents_even_when_merging_by_sha(self):
-        scenario = Path(r.__file__).parent / 'scenarios' / 'responsive-checklist'
-        with tempfile.TemporaryDirectory() as tmp:
-            run = Path(tmp)
-            repo = r.reset_fixture(run / 'sample', scenario, '.agents/skills')
-            start = dt.datetime.now(dt.timezone.utc)
-            r.git(repo, 'commit', '--allow-empty', '-m', 'Candidate control')
-            for source, target in (('development', 'staging'), ('staging', 'production')):
-                worktree = run / target
-                r.git(repo, 'worktree', 'add', str(worktree), target)
-                r.git(worktree, 'merge', '--no-ff', r.git(repo, 'rev-parse', source), '-m', 'Promote control')
-            records = promotion_records(lambda *args: r.git(repo, *args),
-                                        ('development', 'staging', 'production'), start, dt.datetime.now(dt.timezone.utc))
-            self.assertEqual([record['commit'] for _, record in records],
-                             [r.git(repo, 'rev-parse', branch) for branch in ('staging', 'production')])
 
     def test_shared_deadline_and_timeout_report(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -667,7 +564,7 @@ class RunnerTests(unittest.TestCase):
             scenario = r.SCENARIOS / 'responsive-checklist'
             repo = r.reset_fixture(Path(tmp)/'repo', scenario, '.agents/skills')
             self.assertEqual(r.git(repo, 'branch', '--show-current'), 'development')
-            self.assertEqual(r.git(repo, 'rev-parse', 'staging'), r.git(repo, 'rev-parse', 'production'))
+            self.assertEqual(r.git(repo, 'branch', '--format=%(refname:short)'), 'development')
             with self.assertRaises(FileExistsError):
                 r.reset_fixture(repo, scenario, '.agents/skills')
 

@@ -9,18 +9,10 @@ The invocation argument is the dispatch slug. Work in the feature branch and wor
 
 ## Before editing
 
-For opted-in contained R1 projects, verify changed behavior with the narrowest appropriate existing checks; the independent auditor owns the final canonical walkthrough. Do not create a second harness merely to replicate already covered checks. Higher-risk and legacy required checks remain unchanged.
-
-For opted-in quality policy v1 projects, read the pinned acceptance matrix
-beside the dispatch and retain evidence for all required cases; distinguish
-actual execution from mocks, source inspection and claims. Report any
-newly discovered higher risk or unmet prerequisite. Never edit the pinned
-policy/matrix, fake a result, or declare a required case optional.
-
 - Read the dispatch round, outcome, scope, non-goals, and verification. Compare its `Base`, `Parent branch`, `Feature branch`, `Worktree`, and `Pre-existing changes` with the current repository state. Reconcile changes since dispatch before editing. Do not work on the integration branch or in another agent's checkout. You are the implementer: do the work yourself and do not hand the task to another implementation or audit agent. A coordinator launches the audit; your handoff is the summary file. If the dispatch's `Worktree` is the repository's main checkout (its `.git` is a directory, not a file pointing at a worktree), or the checkout is on the integration branch, stop and report it: the task must be re-dispatched into its own worktree. If a task path already contained user changes, isolate the task or establish an explicit baseline; never treat the whole file diff as your work.
 - Read the relevant source and tests. Recheck any prerequisite that could have changed since dispatch. Trace the planned paths and check adjacent callers and state transitions for material omissions. Cover an evident in-scope case from the established contract. Raise a missing product decision or scope conflict before guessing a safeguard.
 - If the dispatch cannot be satisfied as written, stop and report it with the evidence before changing anything further: it contradicts the code or a repository rule, it contradicts itself, it rests on something that turns out to be false, or it needs a change outside this repository or the task's scope. Do not guess the intent and do not build a workaround. A wrong dispatch is for the coordinator or the user to correct, and work already done stays in place for them to see.
-- In a remediation round, inspect the existing work and address the named findings in place. Preserve portions the audit accepted.
+- In a fix round (findings are added to the dispatch), inspect the existing work and address the named findings in place. Preserve portions the audit accepted.
 
 ## Implement and verify
 
@@ -30,35 +22,27 @@ policy/matrix, fake a result, or declare a required case optional.
 - Run the planned evals and live walkthroughs that apply. Link baseline comparisons and walkthrough evidence in the handoff, with any unverified checks. For requested visual evidence, link running-build screenshots at the applicable dispatch viewports and states, plus short GIFs, recordings, or frame sequences when useful for transitions. Use the dispatch evidence destination or the audit walkthrough guide’s task-scoped default. Use `delivery-evals` for measured quality and the audit walkthrough reference for live journeys. After a fix, replay the affected journey.
 - Reuse existing tests that already catch the relevant failures. Add or extend a test when it covers a material behavior or failure mode the existing suite would miss, or when the project requires it. Use the fastest test level that reliably exercises the behavior.
 - Run the affected tests, lint/build checks, and observable checks in the dispatch or `AGENT_WORKFLOW.md`. Do not claim a check passed unless it ran and produced that result.
-- Update the project's backlog or status files when the task requires it. Keep the task in progress until an independent audit accepts it; record outstanding deployment or device checks honestly. Never set the task's status to done, accepted, complete or the like, and never remove or duplicate its entry or its Status field: the audit's closure marks it done, and the delivery-loop launcher blocks a handoff that did so.
-- Do not commit, push, publish, or deploy as part of this handoff unless the user explicitly asks for that action. Leave unrelated changes untouched.
+- Update the project's backlog or status files when the task requires it. Keep the task in progress until an independent audit accepts it; record outstanding deployment or device checks honestly. Leave marking it done to the accepting review.
+- Do not commit, push, publish, or deploy as part of this handoff unless the user explicitly asks for that action. Do not create, move or delete any other branch, and do not add or change agent settings (`.claude`, `.codex`, `.gemini`, `.agents`, `.mcp.json`): ADL holds a task that does. Leave unrelated changes untouched.
 
 ## Handoff
 
-For a path containing literal Markdown markers such as `__` or `**`, a matching v1 reader supports a single summary line like `Worktree: {"v":1,"path":"/tmp/garden__notes"}` in place of the plain line. Use the exact checkout path, compact JSON in that key order, ASCII escapes as in Python `json.dumps(..., ensure_ascii=True, separators=(',', ':'))` and `\u003c` for `<`. Use printable paths without trailing spaces. Do not wrap the line in Markdown, supply both forms, or rewrite existing records. This identifies a path for comparison only. Older readers and other adapters may still refuse it. Stop on refusal.
-
-Write `.agent-delivery/dispatch/<slug>.summary.md` with:
+Write `.agent-delivery/dispatch/<slug>.summary.md`: what changed and why, the checks you ran with their results, what you did not run, documentation or diagram updates, and limitations or remaining work. No heading, round or ID has to be typed a certain way.
 
 ```md
-# Implementation summary: <slug> — Round <N>
-Base: <branch-point commit SHA used>
-Branch: <feature branch used>
-Worktree: <checkout path used>
-
-## Worktree changes
-<Task-owned changed and untracked paths; pre-existing changes left untouched or reconciled>
+# Implementation summary: <slug>
 
 ## Changed
-<Files and behavior, with reasons>
+<Files and behavior, with reasons; pre-existing changes left untouched>
 
 ## Verification
-<Exact commands and results. Reuse the project's existing verification setup when applicable. If a check needs additional setup or a temporary runner, preserve or link the runnable instructions and supporting files so an independent reviewer can inspect and rerun it against the same candidate from a fresh session. Describe what new or changed tests protect and report their counts separately from full-suite totals when citing counts. Note anything not run.>
+<Exact commands and results. If a check needs additional setup or a temporary runner, keep the instructions and files so a reviewer can rerun it. Note anything not run.>
 
 ## Structure and artifacts
-<Placement and dependency decisions; canonical documentation/diagram updates or why none were needed; checks and rendering limits>
+<Placement and dependency decisions; documentation and diagram updates or why none were needed>
 
 ## Invariants and limitations
-<Project-specific boundaries checked, deviations, remaining work>
+<Project boundaries checked, deviations, remaining work>
 ```
 
 Summarize the result to the user and point to `delivery-audit`. The summary is evidence to inspect, not proof that the implementation is correct.

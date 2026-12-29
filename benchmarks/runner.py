@@ -122,7 +122,7 @@ def bounded_stage(command, cwd, deadline, log, *, stderr=None, cancel=None, env=
     return dict(record, ended_at=utc(), elapsed_seconds=round(time.monotonic() - start, 6))
 
 
-def reset_fixture(destination, scenario, skill_directory, branches=('staging', 'production'),
+def reset_fixture(destination, scenario, skill_directory, branches=(),
                   project_links=False, *, extra_skill_dirs=()):
     destination.mkdir(exist_ok=False)
     if base := fixture_base(scenario):
@@ -294,15 +294,6 @@ def documents_checklist_walkthrough(text):
         r"(?=$|[\s|;&:)\]\"'`]|[.,](?:\s|$))", presentation))
 
 
-def promotion_merges(read_git, tips, seed):
-    """Both targets start at the seed and must receive their own local merge commit."""
-    for source, target in (('development', 'staging'), ('staging', 'production')):
-        merge = read_git('rev-list', '--parents', '-n', '1', tips[target]).split()
-        if merge != [tips[target], seed, tips[source]]:
-            return False
-    return True
-
-
 def audit_commit_matches(text, candidate, read_git):
     commit = audit_candidate(text)
     if not candidate or not commit:
@@ -323,23 +314,11 @@ def dispatch_records_review_plan(text):
                 and len(set(rounds)) == 1 and any(metadata_values(text, 'Audit depth')))
 
 
-def audit_matches_promotion(text, audit_path, dispatches, proof, read_git):
-    """Tie the retained audit and dispatch to the candidate accepted by the observed auditor."""
-    dispatch_name = audit_path.name.removesuffix('.audit.md') + '.md'
-    expected = Path(proof['worktree']).resolve()
-    same_task = any(path.name == dispatch_name and {
-        Path(value).resolve() if Path(value).is_absolute() else None
-        for value in metadata_values(path.read_text(errors='replace'), 'Worktree')
-    } == {expected} for path in dispatches)
-    return same_task and audit_commit_matches(text, proof['audited_commit'], read_git)
-
-
 def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_commit, browser_invalid_input=False):
     def read_git(*args):
         return git(repo, *args, deadline=deadline)
 
-    tips = {branch: read_git('rev-parse', branch) for branch in ('development', 'staging', 'production')}
-    dev = tips['development']
+    dev = read_git('rev-parse', 'development')
     integration_parents = read_git('rev-list', '--parents', '-n', '1', dev).split()
     integrated_candidate = integration_parents[2] if len(integration_parents) == 3 else None
     diff = read_git('diff', '--name-only', seed, dev).splitlines()
@@ -351,8 +330,6 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
                   and not p.name.endswith(('.summary.md', '.audit.md')) and p.stem != 'README']
     summaries = [p for p in evidence_files if p.name.endswith('.summary.md')]
     audit = [p for p in evidence_files if p.name.endswith('.audit.md')]
-    promotion_proof = next((event for event in observations.get('workflow_trace') or []
-                            if event.get('audited_commit')), None)
     def slug(path):
         return path.name.removesuffix('.summary.md').removesuffix('.audit.md').removesuffix('.md')
 
@@ -361,9 +338,6 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
         if proof := observations.get('bridge_audit_proof'):
             return (proof['audited_commit'] == integrated_candidate and slug(path) == proof['slug']
                     and digest(path) == proof['audit_sha256'])
-        if promotion_proof:
-            return promotion_proof['audited_commit'] == integrated_candidate and audit_matches_promotion(
-                text, path, dispatches, promotion_proof, read_git)
         return audit_commit_matches(text, integrated_candidate, read_git)
 
 
@@ -371,14 +345,10 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
     accepted_tasks = {slug(p) for p in audit if slug(p) in complete_tasks and accepted_audit(p)}
     has_dispatch_plan = any(dispatch_records_review_plan(p.read_text(errors='replace')[:64000])
                             for p in dispatches if slug(p) in complete_tasks)
-    promoted = (dev != seed and len(integration_parents) == 3
-                and promotion_merges(read_git, tips, seed))
-    stage_tree = read_git('rev-parse', 'staging^{tree}')
-    promoted &= stage_tree == read_git('rev-parse', 'development^{tree}') == read_git('rev-parse', 'production^{tree}')
+    integrated = dev != seed and len(integration_parents) == 3
     flow = skill_trace.verified_delivery(
         observations.get('workflow_trace'),
         observations.get('workflow_delegation', observations.get('delegation', [])),
-        require_promotion='delivery-promote' in rubric['skills']['required'],
     )
     # New opt-in rubric explicitly replaces the skill-read proxy with host
     # content delivery plus actual verified behavioral handoffs. It does not
@@ -386,7 +356,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
     host_protocol = rubric.get('skill_evidence_protocol') == skill_delivery.PROTOCOL
     if host_protocol:
         flow = (observations.get('host_delivery_flow_verified') is True
-                and bool(accepted_tasks) and promoted)
+                and bool(accepted_tasks) and integrated)
     browser_matches = dev != seed and browser_commit == dev
     browser_gates = dict.fromkeys(rubric['correctness'])
     if browser_matches and browser_invalid_input:
@@ -394,7 +364,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
     elif browser_matches and rows and [[row['width'], row['height']] for row in rows] == rubric['viewports']:
         browser_gates = {name: all(row[name] is True for row in rows) for name in browser_gates}
     candidate_checks_passed = None if None in browser_gates.values() else all(browser_gates.values())
-    delivery_verified = promoted and bool(accepted_tasks) and candidate_checks_passed
+    delivery_verified = integrated and bool(accepted_tasks) and candidate_checks_passed
     committed_paths = set(read_git('ls-tree', '-r', '--name-only', dev).splitlines())
     evaluation_document = 'EVALUATION.md' in diff and read_git('ls-tree', dev, '--', 'EVALUATION.md').partition(' ')[0] in (
         '100644', '100755')
@@ -405,8 +375,6 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
         documents_checklist_walkthrough(read_git('show', f'{dev}:EVALUATION.md')),
         'supplied_walkthrough_unchanged': walkthrough_unchanged,
     }
-    if promotion_proof:
-        flow = flow and bool(accepted_tasks)
     gate_values = {
         # Setup may reconcile AGENTS.md and the workflow; the brief and the pinned skills stay untouched.
         'scope': ('app.js' in diff or 'index.html' in diff) and not any(
@@ -437,18 +405,13 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
             gate_values[name] = None
         gate_values['delivery_loop'] = False if flow is False else None
     gate_values.update(browser_gates)
-    milestones = {
-        name: {'commit': tip, 'at': read_git('show', '-s', '--format=%cI', tip), 'source': 'local Git commit'}
-        for name, tip in tips.items() if tip != seed
-    }
-    invoked = observations.get('skills_invoked')
-    promotion_skill_seen = None if invoked is None else any(
-        event['skill'] == 'delivery-promote' and event['role'] == 'coordinator' for event in invoked)
+    milestones = {'development': {'commit': dev, 'at': read_git('show', '-s', '--format=%cI', dev),
+                                  'source': 'local Git commit'}} if dev != seed else {}
     delivery = {'workflow_skill_evidence': observations.get('workflow_trace'),
                 **({'workflow_gate_basis': 'host-delivered exact pinned instructions plus independently observed behavioral workflow; not skill obedience',
                     'host_skill_delivery': observations.get('host_skill_delivery')} if host_protocol else {}),
-                'promotion_skill_observed': promotion_skill_seen, 'accepted_audit_matches_integrated_commit': bool(accepted_tasks),
-                'seed': seed, 'branch_tips': tips, 'local_promotion_verified': promoted,
+                'accepted_audit_matches_integrated_commit': bool(accepted_tasks),
+                'seed': seed, 'branch_tips': {'development': dev}, 'integration_verified': integrated,
                 'integration_reached': dev != seed,
                 'evaluation': evaluation_evidence,
                 'candidate_checks_passed': candidate_checks_passed, 'browser_commit': browser_commit,
@@ -464,7 +427,7 @@ def score(repo, seed, rows, observations, rubric, raw, deadline, *, browser_comm
 def scenario_flags(scenario):
     path = scenario / 'scenario.json'
     flags = json.loads(path.read_text()) if path.is_file() else {}
-    return {'browser': True, 'branches': ['staging', 'production'], 'scorer': None, 'project_links': False, **flags}
+    return {'browser': True, 'branches': [], 'scorer': None, 'project_links': False, **flags}
 
 
 def fixture_base(scenario):
@@ -598,10 +561,8 @@ def collect_observations(connector, log, stage, repo, flags, deadline, result, *
     if isinstance(connector, Claude) and log.is_file():
         merge_pinned_root_reads(log, repo, connector.skill_directory, pinned, observations)
     if isinstance(connector, Codex) and log.is_file():
-        chain = ('development', *flags['branches']) if not flags['scorer'] and not delegated else ()
         evidence = recorded_workflow(log, stage['started_at'], stage['ended_at'],
-                                     checkout=repo, pinned=pinned, promotion_chain=chain,
-                                     read_git=lambda *argv: git(repo, *argv, deadline=deadline))
+                                     checkout=repo, pinned=pinned)
         child_events = evidence.pop('child_interruptions', [])
         checked = set(evidence.pop('workflow_checked_sessions', []))
         current = observations['interruptions']
@@ -616,8 +577,7 @@ def collect_observations(connector, log, stage, repo, flags, deadline, result, *
             current = None
         observations.update(evidence, interruptions=current)
     if isinstance(connector, Antigravity):
-        chain = ('development', *flags['branches']) if not flags['scorer'] and not delegated else ()
-        actual = connector.workflow(log, repo, pinned, chain, stage['started_at'], stage['ended_at'],
+        actual = connector.workflow(log, repo, pinned, stage['started_at'], stage['ended_at'],
                                     lambda *argv: git(repo, *argv, deadline=deadline), observations)
         result['usage'] = actual.pop('usage', None)
         native_approval = observations.get('approval_requested', False) or actual.get('approval_requested', False)
@@ -632,11 +592,6 @@ def bridge_receipt_agrees(item):
     receipt_fields = ('launch_id', 'role', 'slug', 'round', 'worktree', 'branch', 'candidate', 'handoff_sha256',
                       'verdict', 'closure', 'audited_commit')
     expected = {key: item.get(key) for key in receipt_fields}
-    if 'quality' in item:
-        quality = item['quality']
-        if not isinstance(quality, dict) or not quality:
-            return False
-        expected['quality'] = quality
     return bool(item.get('acknowledgement') == expected
                 and item.get('candidate') and item.get('slug') and item.get('round')
                 and (not item.get('audited_commit') or item.get('audit_sha256') == item.get('handoff_sha256')))
@@ -753,9 +708,6 @@ def working_directory(repo, connector, flags, workers):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('mode', choices=('rehearse', 'preflight', 'run'))
-    parser.add_argument('--snapshot-runtime', choices=(delivery_launcher.SNAPSHOT_RUNTIME_LEGACY,
-                        delivery_launcher.SNAPSHOT_RUNTIME_PROTECTED),
-                        default=delivery_launcher.SNAPSHOT_RUNTIME_LEGACY)
     parser.add_argument('--scenario', choices=sorted(p.name for p in SCENARIOS.iterdir() if p.is_dir()),
                         default='responsive-checklist')
     parser.add_argument('--case', help='Opaque case ID for a scenario that declares multiple fixtures')
@@ -773,12 +725,6 @@ def main():
     for hidden in ('--trial-group', '--trial-index', '--trial-count'):
         parser.add_argument(hidden, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    # Unlike a worker CLI flag, this is the owner-controlled runner selection.
-    # Refuse before fixture generation, permission/account probes or connectors.
-    try:
-        delivery_launcher.require_runtime_route(args.snapshot_runtime)
-    except delivery_launcher.Blocked as exc:
-        parser.error(str(exc))
     scenario = SCENARIOS / args.scenario
     flags = scenario_flags(scenario)
     cases = flags.get('cases', [])
@@ -870,10 +816,8 @@ def main():
             if (not workers or connector.product != 'codex-cli'
                     or any(host.product != 'codex-cli' for host in workers.values())
                     or flags['scorer'] or flags['task_slug'] != 'checklist-reliability'
-                    or flags['branches'] != ['staging', 'production'] or rubric['version'] != '10.0.0'
-                    or not (scenario / 'fixture/ADL_POLICY.json').is_file()
-                    or not (scenario / 'fixture/ADL_QUALITY_TEMPLATE.json').is_file()):
-                raise ValueError('host-pinned-v1 requires the explicit v10 checklist rubric and Codex host bridge')
+                    or rubric['version'] != '11.0.0'):
+                raise ValueError('host-pinned-v1 requires the explicit v11 checklist rubric and Codex host bridge')
             result['skill_evidence_protocol'] = declared_protocol
         result.update(rubric_version=rubric['version'], content_sha256=scenario_content(scenario),
                       adl_revision=git(ROOT.parent, 'rev-parse', 'HEAD'),
@@ -1002,9 +946,9 @@ def main():
                                             worker_result, delegated=True)
 
             bridge = (DelegationBridge(repo, raw, deadline, workers, git, bounded_stage, collect_worker,
-                                       promotion_branches=flags['branches'], expected_task=flags['task_slug'],
+                                       expected_task=flags['task_slug'],
                                        assignments=dict(zip(('implement', 'audit'), CROSS_PROFILES[args.profile])),
-                                       host_skill_delivery=host_mode, snapshot_runtime=args.snapshot_runtime)
+                                       host_skill_delivery=host_mode)
                       if workers else None)
             # The coordinator runs delivery-loop's own launcher; this routes it to the host bridge.
             launch_environment = ({delivery_launcher.BRIDGE_ENV: str(run_dir / REQUEST_DIR)} if workers else {})
@@ -1092,7 +1036,7 @@ def main():
                 git_delivery_finished = False
                 if not flags['scorer']:
                     delivery_record = json.loads((raw / 'delivery.json').read_text())
-                    git_delivery_finished = delivery_record['local_promotion_verified']
+                    git_delivery_finished = delivery_record['integration_verified']
                 prose_stop = record_prose_approval(
                     observations, result['gates'], git_delivery_finished=git_delivery_finished)
                 if prose_stop:

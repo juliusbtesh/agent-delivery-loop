@@ -106,9 +106,12 @@ class InstallerTests(unittest.TestCase):
         old = Path(temp.name).resolve()
         shutil.copytree(ROOT / "skills", old / "skills")
         shutil.copytree(ROOT / "scripts", old / "scripts")
+        # A 3.x copy also ships a skill this version dropped; upgrades must take its links away.
+        (old / "skills/delivery-promote").mkdir()
+        (old / "skills/delivery-promote/SKILL.md").write_text("---\nname: delivery-promote\n---\n")
         for folder in (".agents/skills", ".claude/skills", ".codex/skills"):
             (self.home / folder).mkdir(parents=True)
-            for name in names or SOURCES:
+            for name in [*(names or SOURCES), "delivery-promote"]:
                 (self.home / folder / name).symlink_to(old / "skills" / name, target_is_directory=True)
         return old
 
@@ -140,8 +143,9 @@ class InstallerTests(unittest.TestCase):
         before = self.snapshot()
         self.run_installer("--upgrade", expected=1)
         self.assertEqual(self.snapshot(), before)
-        self.assertIn("Upgrade complete", self.run_installer("--upgrade", "--install"))
+        self.assertIn("REMOVE RETIRED", self.run_installer("--upgrade", "--install"))
         for folder in (".agents/skills", ".claude/skills", ".codex/skills"):
+            self.assertFalse((self.home / folder / "delivery-promote").is_symlink(), folder)
             for path in (self.home / folder).iterdir():
                 if path.is_symlink():
                     self.assertTrue(path.resolve().is_relative_to(ROOT), path)
@@ -155,6 +159,19 @@ class InstallerTests(unittest.TestCase):
         self.run_installer("--rollback", record, expected=1)
         self.run_installer("--rollback", record, "--install")
         self.assertEqual(self.snapshot(), before)
+
+    @unittest.skipIf(sys.platform == "win32", "Creating test symlinks may require Windows privileges")
+    def test_upgrade_drops_a_retired_antigravity_entry_and_keeps_a_users_own_skill_of_that_name(self):
+        old = self.old_install("delivery-setup")
+        own = self.home / ".agents/skills/delivery-promote"
+        own.unlink()
+        own.mkdir()
+        manifest = self.home / ".gemini/config/skills.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"entries": [{"path": str(old / "skills/delivery-promote")}]}))
+        self.run_installer("--upgrade", "--install")
+        self.assertTrue(own.is_dir() and not own.is_symlink())
+        self.assertEqual(json.loads(manifest.read_text())["entries"], [])
 
     @unittest.skipIf(sys.platform == "win32", "Creating test symlinks may require Windows privileges")
     def test_upgrade_changes_nothing_when_a_skill_slot_is_not_adl(self):

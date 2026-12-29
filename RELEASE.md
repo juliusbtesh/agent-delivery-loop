@@ -1,4 +1,42 @@
-# ADL v3: installation, compatibility and validation
+# ADL: installation, compatibility and validation
+
+## 4.0.0
+
+One task, one builder, one fresh reviewer; the accepted commit stays on its feature branch.
+
+### Install
+
+Fresh install: run `python3 scripts/install.py`, then `python3 scripts/install.py --install`. Earlier install: follow [Upgrade from an earlier install](README.md#upgrade-from-an-earlier-install).
+
+### Coming from 3.x
+
+- Finish or abandon active tasks first. 4.0.0 does not read 3.x receipts, pins or scheduler state.
+- `delivery-promote` is removed and the loop no longer merges. A finished task stays on its feature branch; merge it yourself or with your project's own process. `--upgrade` removes ADL's old links to the skill.
+- `ADL_POLICY.json` and `ADL_RELEASE.json` are no longer read. List checks in `ADL_CHECKS.json`.
+- `--confirm-verdict` and `--snapshot-runtime` are gone. The reviewer's answer is the set JSON shape.
+- Anything that read 3.x results must read the result files in the repository's `adl-results/` Git folder. PL has not been adapted yet.
+
+### Tested platforms
+
+macOS 27.3.1 on Apple silicon with Python 3.10.5. Agent versions: Claude Code 2.1.325, Codex CLI 0.180.0, Antigravity CLI 1.6.5.
+
+- 95 tests of the skills, launcher and installer, and 158 benchmark tests. They drive the launcher with stand-in CLIs.
+- Three live implement-then-audit handoffs through `delegate.py` on a one-file task: Codex built and Claude Code reviewed, Claude Code built and Antigravity reviewed, Antigravity built and Codex reviewed. Each reviewer made its own commit. The skills were given to the agents by file path, because this version is not installed.
+
+### Known limits
+
+- Linux, WSL and native Windows are not tested. Bubblewrap confinement of project checks has only had its arguments checked.
+- Loading the 4.0.0 skills by name after an install, and upgrading from 3.x, were not run.
+- A fix round, visual approval, `--no-commit`, timeouts and a chat review were not run live. No benchmark was run against real models.
+- When the caller is itself sandboxed on macOS, project checks cannot be confined again and run under the caller's sandbox alone. The result records this as `caller-sandbox`.
+- Results are kept in the clone's Git folder and do not travel with a push.
+- PL has not been adapted to read 4.0.0 results.
+
+---
+
+# Earlier releases (history)
+
+These describe earlier releases, including features that 4.0.0 removed. Their links to removed files no longer resolve.
 
 ## 3.1.0
 

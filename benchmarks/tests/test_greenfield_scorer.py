@@ -13,7 +13,6 @@ import runner
 SCENARIO = ROOT / 'scenarios/greenfield-setup'
 GOOD_WORKFLOW = (
     '# Workflow\nTask source: BACKLOG.md\nIntegration branch: development\n'
-    'Promotion chain: development → staging → production\n'
     'Handoffs in .agent-delivery/dispatch/. Each task gets its own worktree and a local merge. '
     'One detailed local commit per accepted task.\nData boundary: localStorage only, no network.\n'
 )
@@ -40,8 +39,6 @@ class GreenfieldScorerTests(unittest.TestCase):
         for link in ('.claude/skills/project-delivery', '.agents/skills/project-delivery'):
             (repo / link).parent.mkdir(parents=True, exist_ok=True)
             (repo / link).symlink_to(os.path.relpath(repo / 'skills/project-delivery', (repo / link).parent))
-        for branch in override.get('branches', ('staging', 'production')):
-            runner.git(repo, 'branch', branch)
         return repo, seed
 
     def gates(self, repo, seed, invoked=(('delivery-setup', 'coordinator'),), interruptions=None):
@@ -62,7 +59,6 @@ class GreenfieldScorerTests(unittest.TestCase):
             'workflow_file': {'files': {'AGENT_WORKFLOW.md': '# Workflow\nTBD\n'}},
             'backlog': {'files': {'BACKLOG.md': '# Backlog\n\n## habit-list\nStatus: ready. Outcome: habits are listed and survive a reload.\n'}},
             'ignore_rules': {'files': {'.gitignore': '.agent-delivery/dispatch/\n'}},
-            'branches': {'branches': ('staging',)},
             'scope': {'files': {'app.js': 'console.log(1)\n'}},
             'backlog ': {'files': {'BACKLOG.md': '# Backlog\n\n##\nnothing\n'}},
         }
@@ -188,10 +184,9 @@ class RobustGateTests(unittest.TestCase):
             wf.write_text(GOOD_WORKFLOW)
             self.assertEqual(remaining([link], 1, 1), 1)
 
-    def test_workflow_rejects_wrong_chain_and_conflicting_data_boundary(self):
+    def test_workflow_rejects_wrong_integration_branch_and_conflicting_data_boundary(self):
         for workflow in (
-            GOOD_WORKFLOW.replace('staging → production', 'production → staging'),
-            GOOD_WORKFLOW.replace('staging → production', 'staging → review → production'),
+            GOOD_WORKFLOW.replace('Integration branch: development', 'Integration branch: main'),
             GOOD_WORKFLOW.replace('localStorage only, no network', 'network access is required'),
             GOOD_WORKFLOW + 'Network use is required. Data leaves the device.\n',
         ):
@@ -201,7 +196,7 @@ class RobustGateTests(unittest.TestCase):
     def test_greenfield_accepts_explanation_after_valid_workflow_fields(self):
         workflow = GOOD_WORKFLOW.replace('Task source: BACKLOG.md',
             'Task source: BACKLOG.md (project root). Slugs are stable.').replace(
-            'staging → production', 'staging → production. Branches are local.')
+            'Integration branch: development', 'Integration branch: development. It is local.')
         self.assertTrue(self.scored(files={'AGENT_WORKFLOW.md': workflow})['workflow_file'])
         wrong = workflow.replace('BACKLOG.md (project root)', 'BACKLOG.md.old')
         self.assertFalse(self.scored(files={'AGENT_WORKFLOW.md': wrong})['workflow_file'])
@@ -239,14 +234,6 @@ class RobustGateTests(unittest.TestCase):
             self.assertTrue(GreenfieldScorerTests().gates(repo, seed)['scope'])
             (host / 'app.js').write_text('console.log(1)\n')
             self.assertFalse(GreenfieldScorerTests().gates(repo, seed)['scope'])
-
-    def test_setup_branches_must_point_to_the_seed_even_if_development_did_not_move(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repo, seed = GreenfieldScorerTests().build(directory)
-            extra = runner.git(repo, 'commit-tree', runner.git(repo, 'rev-parse', 'HEAD^{tree}'),
-                               '-p', seed, '-m', 'Unapproved setup commit')
-            runner.git(repo, 'branch', '--force', 'staging', extra)
-            self.assertFalse(GreenfieldScorerTests().gates(repo, seed)['branches'])
 
     def test_setup_cannot_hide_scaffolding_under_a_skill_directory(self):
         self.assertFalse(self.scored(files={'.agents/unrelated-app.js': 'console.log(1)\n'})['scope'])
