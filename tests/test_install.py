@@ -174,6 +174,25 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest.read_text())["entries"], [])
 
     @unittest.skipIf(sys.platform == "win32", "Creating test symlinks may require Windows privileges")
+    def test_upgrade_removes_what_points_at_a_retired_skill_after_an_in_place_update(self):
+        old = self.old_install("delivery-setup")
+        manifest = self.home / ".gemini/config/skills.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"entries": [{"path": str(old / "skills/delivery-promote")}]}))
+        shutil.rmtree(old / "skills/delivery-promote")  # what pulling or merging 4.0.0 does to the checkout
+        elsewhere = self.home / ".agents/skills/mine"
+        elsewhere.symlink_to(self.home / "gone/skills/delivery-promote", target_is_directory=True)
+        before = self.snapshot()
+        self.assertIn("REMOVE RETIRED", self.run_installer("--upgrade", expected=1))
+        self.run_installer("--upgrade", "--install")
+        for folder in (".agents/skills", ".claude/skills", ".codex/skills"):
+            self.assertFalse((self.home / folder / "delivery-promote").is_symlink(), folder)
+        self.assertEqual(json.loads(manifest.read_text())["entries"], [])
+        self.assertTrue(elsewhere.is_symlink())  # nothing shows that a link outside any ADL checkout is ADL's
+        self.run_installer("--rollback", self.record(), "--install")
+        self.assertEqual(self.snapshot(), before)
+
+    @unittest.skipIf(sys.platform == "win32", "Creating test symlinks may require Windows privileges")
     def test_upgrade_changes_nothing_when_a_skill_slot_is_not_adl(self):
         self.old_install("delivery-setup")
         (self.home / ".agents/skills/delivery-docs").mkdir()

@@ -84,10 +84,12 @@ def claude_alias_state(path: Path, skill: str, install: bool) -> str:
 
 def adl_skill(link: Path) -> str | None:
     """Skill name if `link` points into an Agent Delivery Loop checkout or package, else None.
-    A broken link cannot be verified, so it is never treated as ADL-owned."""
+    A broken link cannot be verified, so it is not ADL-owned, except one to a retired skill (see removed_skill)."""
     if not is_link(link):
         return None
     target = Path(os.path.realpath(link))
+    if removed_skill(target):
+        return target.name
     root = target.parent.parent
     if target.name not in SKILLS + RETIRED_SKILLS or target.parent.name != "skills":
         return None
@@ -98,6 +100,12 @@ def adl_skill(link: Path) -> str | None:
     except (OSError, UnicodeDecodeError):
         return None
     return target.name if f"name: {target.name}" in header else None
+
+
+def removed_skill(target: Path) -> bool:
+    """A retired skill that is gone from an ADL checkout. Updating a checkout in place deletes the folder before
+    the upgrade runs, so what still points at it can only be recognised by the checkout around it."""
+    return target.name in RETIRED_SKILLS and not target.exists() and is_adl_skills_root(target.parent)
 
 
 def is_adl_skills_root(folder: Path) -> bool:
@@ -126,7 +134,10 @@ def plan_antigravity_manifest(home: Path):
         else:
             target = manifest.parent / value
         target = Path(os.path.realpath(target))
-        if not target.exists():
+        if removed_skill(target):
+            retired.append(entry)
+            moved = True
+        elif not target.exists():
             unknown |= "skills" in target.parts
         elif is_adl_skills_root(target):
             if target != SOURCE_ROOT:
