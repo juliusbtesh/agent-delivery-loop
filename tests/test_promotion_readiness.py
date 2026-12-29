@@ -106,10 +106,49 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(self.check()['unreviewed'], [self.git('rev-parse', 'HEAD')])
 
     def test_recording_tasks_in_the_backlog_is_bookkeeping(self):
+        self.commit('BACKLOG.md', '## one\nStatus: ready\n')
+        self.git('branch', '-f', 'staging')
         self.task()
-        noted = self.commit('BACKLOG.md', '## owed\nStatus: ready\n')
+        noted = self.commit('BACKLOG.md', '## one\nStatus: done\n\n## owed\nStatus: ready\n')
         report = self.check()
         self.assertEqual((report['status'], report['bookkeeping']), ('ready_for_authorized_step', [noted]))
+
+    def test_a_backlog_commit_that_does_more_than_add_or_set_a_status_needs_review(self):
+        for change in ('rewrite', 'delete', 'mode', 'code'):
+            with self.subTest(change=change):
+                self.setUp()
+                self.commit('BACKLOG.md', '## owed\nStatus: ready\nMust stay offline.\n')
+                self.git('branch', '-f', 'staging')
+                self.task()
+                if change == 'rewrite':
+                    self.commit('BACKLOG.md', '## owed\nStatus: done\nMay use the network.\n')
+                elif change == 'delete':
+                    self.git('rm', '-q', 'BACKLOG.md')
+                    self.git('commit', '-qm', 'Delete the backlog')
+                elif change == 'mode':
+                    self.git('update-index', '--chmod=+x', 'BACKLOG.md')
+                    self.git('commit', '-qm', 'Make it executable')
+                else:
+                    self.commit('other.md', 'not a backlog\n')
+                head = self.git('rev-parse', 'HEAD')
+                self.assertEqual(self.check()['unreviewed'], [head])
+
+    def test_what_a_merge_brought_into_a_task_is_not_credited_to_it(self):
+        base = self.git('rev-parse', 'development')
+        self.git('switch', '-q', '-c', 'side')
+        side = self.commit('side.txt', 'never reviewed\n')
+        self.git('switch', '-q', 'development')
+        commit = self.task('one')
+        self.git('reset', '-q', '--hard', base)
+        self.git('switch', '-q', 'feature/one')
+        self.git('merge', '-q', '--no-ff', 'side', '-m', 'Bring in side')
+        tip = self.git('rev-parse', 'HEAD')
+        folder = self.repo / '.git/info/adl-results'
+        (folder / f'one--{commit[:16]}.json').write_text(json.dumps(
+            {'format': 1, 'task': 'one', 'verdict': 'accepted', 'commit': tip, 'base': base, 'checks': 'passed'}))
+        self.git('switch', '-q', 'development')
+        self.git('merge', '-q', '--no-ff', 'feature/one', '-m', 'Integrate one')
+        self.assertEqual(self.check()['unreviewed'], [side])
 
     def test_it_never_moves_a_ref(self):
         self.task()

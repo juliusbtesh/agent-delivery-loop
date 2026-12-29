@@ -1,4 +1,34 @@
-# ADL v3: installation, compatibility and validation
+# ADL: installation, compatibility and validation
+
+## 4.0.0
+
+One task, one builder, one fresh reviewer; the accepted commit stays on its feature branch.
+
+### Install
+
+Fresh install: run `python3 scripts/install.py`, then `python3 scripts/install.py --install`. Earlier install: follow [Upgrade from an earlier install](README.md#upgrade-from-an-earlier-install).
+
+### Coming from 3.x
+
+- Finish or abandon active tasks first. 4.0.0 does not read 3.x receipts, pins or scheduler state.
+- The loop no longer integrates or promotes. Ask `delivery-promote`, which needs a branch chain recorded in `AGENT_WORKFLOW.md`.
+- `ADL_POLICY.json` and `ADL_RELEASE.json` are no longer read. List checks in `ADL_CHECKS.json`; without it, nothing is promoted.
+- `--confirm-verdict` and `--snapshot-runtime` are gone. The reviewer's answer is the set JSON shape.
+- Anything that read 3.x results must read the result files in the repository's `adl-results/` Git folder. PL has not been adapted yet.
+
+### Tested platforms
+
+@@TESTED@@
+
+### Known limits
+
+@@LIMITS@@
+
+---
+
+# Earlier releases (history)
+
+These describe earlier releases, including features that 4.0.0 removed. Their links to removed files no longer resolve.
 
 ## 3.1.0
 

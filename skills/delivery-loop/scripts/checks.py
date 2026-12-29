@@ -20,6 +20,8 @@ SEATBELT = '/usr/bin/sandbox-exec'
 DEFAULT_TIMEOUT = 900
 # Handles to the caller's agents and services, which the code under review has no business reaching.
 HANDLES = ('SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'GPG_AGENT_INFO', 'DBUS_SESSION_BUS_ADDRESS', 'DOCKER_HOST')
+# Home folders holding keys and agent sockets.
+SECRET_FOLDERS = ('.ssh', '.gnupg', '.docker')
 
 
 class Invalid(ValueError):
@@ -79,16 +81,22 @@ def confine(command, tree, denied, extra_writable=(), network=False):
             return command, 'caller-sandbox'
     bwrap = shutil.which('bwrap')
     if bwrap:
+        # The host's temporary folders hold other programs' sockets, so a check gets an empty /tmp of its own.
+        writable = [str(tree), *(os.path.realpath(path) for path in extra_writable)]
         args = [bwrap, '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--die-with-parent',
-                '--unshare-pid', '--unshare-ipc']
+                '--unshare-pid', '--unshare-ipc', '--tmpfs', '/tmp']
         # Service sockets live under /run; only a check allowed to use the network may need what is there.
         args += [] if network else ['--tmpfs', '/run']
+        for name in SECRET_FOLDERS:
+            folder = os.path.join(os.path.expanduser('~'), name)
+            if os.path.isdir(folder):
+                args += ['--tmpfs', os.path.realpath(folder)]
         for path in writable:
             args += ['--bind', path, path]
         for path in denied:
             if os.path.exists(path):
                 args += ['--ro-bind', path, path]
         args += [] if network else ['--unshare-net']
-        return [*args, '--chdir', str(tree), '--', *command], 'bwrap'
+        return [*args, '--setenv', 'TMPDIR', '/tmp', '--chdir', str(tree), '--', *command], 'bwrap'
     raise Invalid('This machine cannot confine the project checks (no sandbox-exec or bwrap), and they run the '
                   'code under review. Install bubblewrap; nothing was run')

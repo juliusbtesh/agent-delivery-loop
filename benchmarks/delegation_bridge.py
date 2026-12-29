@@ -89,7 +89,7 @@ class DelegationBridge:
         self.seeded_checks = self.checks_at(repo, 'HEAD')
 
     def checks_at(self, tree, commit):
-        return self.git(tree, 'ls-tree', commit, '--', launcher.checks.FILE)
+        return launcher.git(tree, 'ls-tree', commit, '--', launcher.checks.FILE)
 
     def __enter__(self):
         directory = self.root / REQUEST_DIR

@@ -93,7 +93,8 @@ def check_platform(name=None):
 def git_environment():
     # Nothing inherited may point Git at another repository or add configuration.
     environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    environment.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0')
+    # A replace ref would show other content under a commit ADL has recorded, so none is ever honored.
+    environment.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1')
     return environment
 
 
@@ -1081,8 +1082,9 @@ def run_session(command, state, timeout, out_path, err_path, stop_with_parent=Fa
         raise Interrupted(signum)
 
     parent = os.getppid()
-    previous = {number: signal.signal(number, interrupted)
-                for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    handled = ((signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+               if threading.current_thread() is threading.main_thread() else ())
+    previous = {number: signal.signal(number, interrupted) for number in handled}
     session = None
     try:
         with open_record(state['tree'], out_path) as out, open_record(state['tree'], err_path) as err:

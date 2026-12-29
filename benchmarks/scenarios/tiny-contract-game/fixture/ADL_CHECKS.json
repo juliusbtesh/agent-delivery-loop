@@ -1,0 +1,1 @@
+{"checks": [{"name": "entry-point", "run": "test -f index.html"}]}

@@ -8,7 +8,7 @@ parser by trying to infer arbitrary shell expansions, mixed output, echoed
 content or missing cwd. User-facing behavior is more important than forcing
 another agent-specific read-command syntax.
 
-For the explicit v10 responsive-checklist policy fixture, **host-pinned-v1**
+For the explicit v10 responsive-checklist fixture, **host-pinned-v1**
 delivers the exact bounded approved skill files in the actual provider
 prompt argv. It is opt-in and currently only for the Codex coordinator and
 both Codex host-bridge roles, with matching scenario/rubric protocol
@@ -33,7 +33,7 @@ declarations. Legacy fixtures/rubrics remain unchanged.
   candidate/commit/host acknowledgements, exact local merged/promotion tree,
   independent real browser scorer, dispatch plan and all product gates. This
   is the explicitly declared v10 rubric's evidence basis, not a relaxation
-  of security, policy/receipt gates or release approval.
+  of security, check or release approval.
 * A correctly delivered prompt alone cannot pass a product workflow.
   Unknown evidence fails closed. Opt-in does not grant extra role launch,
   repo, external or promotion permission. Actual provider consumption,
@@ -42,7 +42,7 @@ declarations. Legacy fixtures/rubrics remain unchanged.
 Shared paired fixture needs a new scenario with
 `"skill_evidence_protocol":"host-pinned-v1"`, and a rubric with the same key
 and version `10.0.0`, existing checklist gates unchanged. Fixture includes
-committed policy and exact equivalent matrix template in both arms. Shared
+the same committed `ADL_CHECKS.json` in both arms. Shared
 write surface is explicitly app.js/index.html/optional styles.css, README,
 EVALUATION and BACKLOG; no scope or scorer edits.
 

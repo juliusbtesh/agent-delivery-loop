@@ -19,7 +19,7 @@ python3 <this skill's directory>/scripts/readiness.py --repo <repository root> -
 
 It never authorizes and never moves a ref.
 
-- `ready_for_authorized_step`: the source lists project checks in `ADL_CHECKS.json`, and every commit the step adds came through an accepted ADL review whose checks passed. Commits that only edit a reviewed task's backlog are reported as `bookkeeping`; read their diff.
+- `ready_for_authorized_step`: the source lists project checks in `ADL_CHECKS.json`, and every commit the step adds came through an accepted ADL review whose checks passed. A commit that only adds lines to a reviewed task's Markdown backlog or changes a status in it is reported as `bookkeeping`; read its diff. A commit that a merge brought into a task's branch needs its own accepted review.
 - `keep_on_feature_branch`: the project lists no checks. Do not promote, and do not treat a standing go-ahead as covering this step. Say the work stays on its branch. Only the owner can ask for this exact merge anyway.
 - `needs_review`: it names the commits without an accepted review with passed checks. Have them audited, or show them to the owner and let the owner decide.
 - `nothing_to_promote` or `blocked`: report it.

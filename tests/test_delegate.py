@@ -577,6 +577,31 @@ class CheckTests(Project):
                 self.assertEqual(reply['verdict'], 'remediation_needed')
                 self.assertEqual((self.tree / target).exists() and (self.tree / target).read_bytes(), before)
 
+    def test_a_replace_ref_cannot_swap_the_listed_checks(self):
+        self.list_checks({'name': 'tests', 'run': 'false'})
+        real = self.git(self.tree, 'rev-parse', 'HEAD:ADL_CHECKS.json')
+        weaker = subprocess.run(['git', '-C', str(self.tree), 'hash-object', '-w', '--stdin'], check=True,
+                                input='{"checks": [{"name": "tests", "run": "true"}]}', capture_output=True,
+                                text=True).stdout.strip()
+        self.git(self.tree, 'replace', real, weaker)
+        self.ok('implement')
+        self.assertEqual(self.ok('audit')['verdict'], 'remediation_needed')
+
+    def test_bubblewrap_checks_see_no_host_sockets_or_keys(self):
+        home = self.root / 'home'
+        (home / '.ssh').mkdir(parents=True)
+        with unittest.mock.patch.object(delegate.checks.os, 'access', return_value=False), \
+                unittest.mock.patch.object(delegate.checks.shutil, 'which', return_value='/usr/bin/bwrap'), \
+                unittest.mock.patch.dict(os.environ, {'HOME': str(home)}):
+            command, confinement = delegate.checks.confine(['true'], self.tree, [self.repo / '.git'])
+        self.assertEqual(confinement, 'bwrap')
+        hidden = [command[i + 1] for i, part in enumerate(command) if part == '--tmpfs']
+        self.assertEqual(hidden, ['/tmp', '/run', str(home / '.ssh')])
+        bound = [command[i + 1] for i, part in enumerate(command) if part == '--bind']
+        self.assertEqual(bound, [str(self.tree)])
+        # Later mounts win: the worktree and repository may themselves live under /tmp.
+        self.assertGreater(command.index('--bind'), command.index('--tmpfs'))
+
     def test_checks_get_no_handle_to_the_callers_services(self):
         self.list_checks({'name': 'tests', 'run': 'test -z "$SSH_AUTH_SOCK$DOCKER_HOST"'})
         self.ok('implement')

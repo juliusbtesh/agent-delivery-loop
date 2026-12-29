@@ -1,10 +1,29 @@
 # Changelog
 
-## Unreleased
+## 4.0.0
+
+### Changed
+
+- The reviewer answers in a set JSON shape and is asked again when the answer cannot be read. ADL fills in IDs, rounds and commits.
+- The reviewer commits; ADL checks the commit against Git, so hooks and signing work.
+- Projects list their checks in `ADL_CHECKS.json`; ADL runs them and saves the real output.
+- Chat and native reviews save the same result file as delegated ones.
+- The delivery loop ends with accepted work on its feature branch. Integration and promotion belong to `delivery-promote`, only where the project opts in.
+- Promotion readiness reads ADL results and the project's checks.
+
+### Removed
+
+- Protected runtime, scheduler, result reuse, failure sorting, the check recorder, typed-field checks, quality gate risk levels, required test kinds and the fix-round plan step, with their tests and docs.
+
+### Fixed
+
+- Agent settings planted in a task worktree can no longer run when a later provider CLI starts.
+- The launcher no longer needs `ps` or `lsof` on the caller's `PATH`.
+
+### Also since 3.1.0
 
 - The launcher stops detached processes a session started, not only its process group, and also when the launcher itself is interrupted. `--stop-with-parent` adds the caller exiting.
-- Launcher records are written without following links, so a link planted in the worktree can no longer redirect them.
-- `--confirm-verdict` requires an audit's final answer to repeat the recorded verdict.
+- Launcher records are written without following links.
 
 ## 3.1.0
 

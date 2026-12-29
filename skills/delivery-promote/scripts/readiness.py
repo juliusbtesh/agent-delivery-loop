@@ -16,6 +16,8 @@ import sys
 CHECKS = "ADL_CHECKS.json"
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 REF = re.compile(r"refs/heads/[a-zA-Z0-9][a-zA-Z0-9._/-]{0,254}\Z")
+STATUS_LINE = re.compile(r"[\s>*+_-]*status[\s*_]*:", re.I)
+CHECKBOX = re.compile(r"^(\s*(?:[-*+]|\d+\.)\s+\[)[ xX](\])")
 
 
 class Blocked(ValueError):
@@ -95,10 +97,8 @@ class Repo:
             expected = y if x == o else x
             require(merged.get(path) == expected, "Unaccepted merge introduced new content")
 
-    def revisions(self, start, end, no_merges=False):
-        args = ["rev-list", "--max-count=2001"]
-        if no_merges:
-            args.append("--no-merges")
+    def revisions(self, start, end, *options):
+        args = ["rev-list", "--max-count=2001", *options]
         rows = self.git(*args, self.commit(start) + ".." + self.commit(end)).splitlines()
         require(len(rows) <= 2000, "Commit verification scope too large; review a smaller step")
         require(all(COMMIT.fullmatch(v) for v in rows), "Unexpected commit list")
@@ -114,10 +114,26 @@ class Repo:
         except (ValueError, KeyError, TypeError) as exc:
             raise Blocked(f"{CHECKS} at {commit[:12]} is unreadable") from exc
 
-    def changed_paths(self, commit):
-        raw = self.git("diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames",
+    def bookkeeping(self, commit, sources):
+        """True when the commit only adds to a reviewed task's Markdown backlog or changes a status in it.
+        Removing or rewriting a line, a new or deleted file, or a mode change needs a review."""
+        raw = self.git("diff-tree", "-r", "-z", "--no-commit-id", "--no-renames", "--no-abbrev",
                        self.commit(commit), binary=True)
-        return {os.fsdecode(name) for name in raw.split(b"\0") if name}
+        fields = raw.split(b"\0")[:-1]
+        for meta, name in zip(fields[::2], fields[1::2]):
+            old_mode, new_mode, old, new, kind = meta.decode().lstrip(":").split()
+            path = os.fsdecode(name)
+            if (path not in sources or not path.endswith(".md") or kind != "M"
+                    or (old_mode, new_mode) != ("100644", "100644")):
+                return False
+            before, after = ([CHECKBOX.sub(r"\1 \2", line)
+                              for line in self.git("cat-file", "blob", blob, binary=True)
+                              .decode(errors="surrogateescape").splitlines()
+                              if line.strip() and not STATUS_LINE.match(line)] for blob in (old, new))
+            remaining = iter(after)
+            if not all(line in remaining for line in before):
+                return False
+        return bool(fields)
 
     def present(self, value):
         return (type(value) is str and bool(COMMIT.fullmatch(value))
@@ -156,14 +172,15 @@ def verify(repo, source_ref, target_ref):
         if row.get("checks") != "passed":
             weak.append(commit)
             continue
-        covered |= repo.revisions(row["base"], commit)
+        # Only the task's own line of work was reviewed as the task: what a merge brought in needs its own review.
+        if not repo.ancestor(row["base"], commit):
+            continue
+        covered |= repo.revisions(row["base"], commit, "--first-parent")
         tasks.append(row.get("task"))
         if type(row.get("task_source")) is str:
             sources.add(row["task_source"])
-    ordinary = repo.revisions(target, source, no_merges=True)
-    # A commit that only records tasks or their status in a reviewed task's backlog is bookkeeping.
-    bookkeeping = {commit for commit in ordinary - covered
-                   if (paths := repo.changed_paths(commit)) and paths <= sources}
+    ordinary = repo.revisions(target, source, "--no-merges")
+    bookkeeping = {commit for commit in ordinary - covered if repo.bookkeeping(commit, sources)}
     missing = sorted(ordinary - covered - bookkeeping)
     for merge in sorted(incoming - ordinary - covered):
         try:
@@ -173,7 +190,7 @@ def verify(repo, source_ref, target_ref):
     require(repo.ref(source_ref) == source and repo.ref(target_ref) == target,
             "Source or target changed during the check")
     report.update(checks=listed, tasks=sorted(set(filter(None, tasks))), bookkeeping=sorted(bookkeeping),
-                  target_only=sorted(repo.revisions(source, target, no_merges=True)))
+                  target_only=sorted(repo.revisions(source, target, "--no-merges")))
     if missing:
         return dict(report, status="needs_review", unreviewed=missing[:50],
                     accepted_without_passed_checks=sorted(weak),

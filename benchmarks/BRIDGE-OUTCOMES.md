@@ -1,15 +1,13 @@
 # Launcher and benchmark outcomes
 
-The host verifies the handoff independently. A provider artifact alone cannot complete a launcher request. The launcher must acknowledge the same launch, task, round, candidate and outcome after its own checks.
+The host verifies the handoff independently. A provider answer alone cannot complete a role. The client acknowledges each completed reply after reading it, and the host counts the handoff only then.
 
-| Case | Launcher | Bridge after request | Runner integration credit |
-| --- | --- | --- | --- |
-| Timely committed audit | Completed, committed | Verified acceptance with matching SHA | Only for the matching integration parent |
-| Timeout followed by valid commit | Blocked | Unverified, no acceptance or SHA | No |
-| Rejected evidence or missing or mismatched acknowledgement | Blocked or unconfirmed | Unverified, no acceptance or SHA | No |
-| Owner approval pending | Completed, pending_visual | Technical acceptance only, no SHA | No |
-| Authorized opt-out | Completed, no_commit | Technical acceptance only, no SHA | No |
+| Case | Bridge after request | Runner integration credit |
+| --- | --- | --- |
+| Committed accepted review | Verified acceptance with matching SHA | Only for the matching integration parent |
+| Timeout, even after a valid commit | Blocked, no acceptance or SHA | No |
+| Missing or mismatched acknowledgement | Unconfirmed, no acceptance or SHA | No |
+| Owner approval pending | Technical acceptance only, no SHA | No |
+| Authorized no-commit | Technical acceptance only, no SHA | No |
 
-Both deferred outcomes leave HEAD and the pinned task source unchanged. Checklist and booking start without a status. Implementation adds an open status and committed closure must change that same entry to done or accepted.
-
-For fresh and legacy pins, remediation keeps the original source and entry, advances exactly one round and supplies corrections. Unprovable identity stops the launch.
+Two differences from a user's run: the bridge does not ask an unreadable reviewer again, and it runs only the `ADL_CHECKS.json` the fixture was seeded with, because the host executes those commands. A remediation advances exactly one round.
