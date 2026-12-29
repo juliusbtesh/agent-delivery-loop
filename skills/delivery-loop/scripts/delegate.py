@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from uuid import uuid4
 
 
@@ -159,7 +160,7 @@ def read(path):
 
 
 def branch_tips(tree, repo=None):
-    rows = git(tree, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', repo=repo)
+    rows = git(tree, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/replace', repo=repo)
     return dict(row.split(' ', 1) for row in rows.splitlines() if row)
 
 
@@ -289,7 +290,7 @@ def agent_config(tree):
                 seen.add(target)
                 add(target)
         elif path.is_dir():
-            found[key] = 'dir'
+            # A folder alone loads nothing, and CLIs make empty ones for their own bookkeeping.
             for child in sorted(path.iterdir()):
                 add(child)
         elif path.is_file():
@@ -856,6 +857,14 @@ def launch_command(provider, prompt, state, model=None, effort=None, extra_writa
     raise Blocked(f'Unknown provider {provider!r}')
 
 
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def listed(value):
+    return value if isinstance(value, list) else []
+
+
 def observed_session(provider, log, role, output=None):
     """What the provider's own event stream shows: model and whether the role skill was loaded."""
     skill = 'delivery-' + role
@@ -876,25 +885,25 @@ def observed_session(provider, log, role, output=None):
         if provider == 'claude':
             if row.get('type') == 'system' and row.get('subtype') == 'init':
                 model = row.get('model') or model
-            for item in (row.get('message') or {}).get('content') or []:
+            for item in listed(mapping(row.get('message')).get('content')):
                 if (isinstance(item, dict) and item.get('type') == 'tool_use' and item.get('name') == 'Skill'
-                        and (item.get('input') or {}).get('skill') == skill):
+                        and mapping(item.get('input')).get('skill') == skill):
                     skill_loaded = True
             if row.get('type') == 'result':
                 completed = row.get('subtype') == 'success' and not row.get('is_error')
-                denied += [item.get('tool_name') for item in row.get('permission_denials') or []
-                           if isinstance(item, dict)]
+                denied += [str(mapping(item).get('tool_name') or '')
+                           for item in listed(row.get('permission_denials'))]
         elif provider == 'codex':
-            item = row.get('item') or {}
+            item = mapping(row.get('item'))
             if item.get('status') == 'declined':
-                denied.append(item.get('type'))
+                denied.append(str(item.get('type') or ''))
         elif provider == 'antigravity':
             if row.get('event') == 'init':
-                model = (row.get('init') or {}).get('model') or model
+                model = mapping(row.get('init')).get('model') or model
             if row.get('event') == 'result':
-                completed = (row.get('result') or {}).get('status') in ('SUCCESS', 'OK')
-                denied += [item.get('action') for item in (row.get('result') or {}).get('denied_actions') or []
-                           if isinstance(item, dict)]
+                completed = mapping(row.get('result')).get('status') in ('SUCCESS', 'OK')
+                denied += [str(mapping(item).get('action') or '')
+                           for item in listed(mapping(row.get('result')).get('denied_actions'))]
     if provider != 'claude' and re.search(rf'{skill}/SKILL\.md', '\n'.join(lines)):
         skill_loaded = True
     return {'observed_model': model, 'skill_loaded': skill_loaded, 'completed_turn': completed,
@@ -1068,7 +1077,7 @@ def run_session(command, state, timeout, out_path, err_path, stop_with_parent=Fa
     # Returns the exit status (None on timeout), its output as this launcher received it, which no other
     # process can rewrite, and the processes that survived.
     marker = state['launch_id']
-    environment = dict(os.environ, **{SESSION_ENV: marker})
+    environment = dict(os.environ, **{SESSION_ENV: marker, 'GIT_NO_REPLACE_OBJECTS': '1'})
     captured = bytearray()
 
     def pump(source, target, keep):
@@ -1142,10 +1151,10 @@ def final_message(provider, output):
         text = None
         if provider == 'claude' and row.get('type') == 'result':
             text = row.get('result')
-        elif provider == 'codex' and (row.get('item') or {}).get('type') == 'agent_message':
+        elif provider == 'codex' and mapping(row.get('item')).get('type') == 'agent_message':
             text = row['item'].get('text')
         elif provider == 'antigravity' and row.get('event') == 'result':
-            text = (row.get('result') or {}).get('response')
+            text = mapping(row.get('result')).get('response')
         if isinstance(text, str) and text:
             last = text
     return last
@@ -1407,6 +1416,10 @@ def main(argv=None):
             reason += ('. The provider denied these actions in its non-interactive session: '
                        + ', '.join(record['denied_actions']))
         record.update(status='blocked', reason=reason)
+    except Exception as exc:
+        traceback.print_exc()
+        record.update(status='blocked', reason=f'The launcher failed unexpectedly ({type(exc).__name__}: {exc}); '
+                      'nothing was credited. This is a fault in ADL: report it with the traceback on stderr')
     if state and args.role in ROLES and state['paths']['records'].is_dir():
         try:
             stem = state.get('stem') or next_stem(state, args.role, args.provider)

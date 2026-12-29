@@ -97,6 +97,14 @@ class Repo:
             expected = y if x == o else x
             require(merged.get(path) == expected, "Unaccepted merge introduced new content")
 
+    def line_of_work(self, base, commit):
+        """The commits from base to commit along first parents; empty when base is not on that line."""
+        rows = self.git("rev-list", "--max-count=2001", "--first-parent", "--parents",
+                        self.commit(base) + ".." + self.commit(commit)).splitlines()
+        if not rows or len(rows) > 2000 or rows[-1].split()[1:2] != [base]:
+            return set()
+        return {row.split()[0] for row in rows}
+
     def revisions(self, start, end, *options):
         args = ["rev-list", "--max-count=2001", *options]
         rows = self.git(*args, self.commit(start) + ".." + self.commit(end)).splitlines()
@@ -118,6 +126,7 @@ class Repo:
         """True when the commit only adds to a reviewed task's Markdown backlog or changes a status in it.
         Removing or rewriting a line, a new or deleted file, or a mode change needs a review."""
         raw = self.git("diff-tree", "-r", "-z", "--no-commit-id", "--no-renames", "--no-abbrev",
+                       "--ignore-submodules=none",  # Repository settings must not hide a moved submodule.
                        self.commit(commit), binary=True)
         fields = raw.split(b"\0")[:-1]
         for meta, name in zip(fields[::2], fields[1::2]):
@@ -173,9 +182,10 @@ def verify(repo, source_ref, target_ref):
             weak.append(commit)
             continue
         # Only the task's own line of work was reviewed as the task: what a merge brought in needs its own review.
-        if not repo.ancestor(row["base"], commit):
+        work = repo.line_of_work(row["base"], commit)
+        if not work:
             continue
-        covered |= repo.revisions(row["base"], commit, "--first-parent")
+        covered |= work
         tasks.append(row.get("task"))
         if type(row.get("task_source")) is str:
             sources.add(row["task_source"])

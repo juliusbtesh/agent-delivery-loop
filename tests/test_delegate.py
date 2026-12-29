@@ -35,6 +35,15 @@ FAKE_CLI = textwrap.dedent(r'''
     def git(*args):
         return subprocess.run(['git', '-C', str(tree), *args], check=True, capture_output=True, text=True).stdout.strip()
 
+    if 'empty-agent-folder' in modes:
+        (tree / '.claude/.cc-writes').mkdir(parents=True, exist_ok=True)
+    if 'adds-replace-ref' in modes:
+        git('replace', '-f', git('rev-parse', 'HEAD:BACKLOG.md'), git('rev-parse', 'HEAD:.gitignore'))
+    if 'odd-stream' in modes:
+        for row in ({'type': 'system', 'message': 'Permission denied', 'item': 'x', 'init': [1]},
+                    {'type': 'result', 'permission_denials': 'none', 'result': 'x', 'event': 'result'}):
+            print(json.dumps(row), flush=True)
+
     def verdict(word='accepted', findings=(), follow_ups=()):
         return {'verdict': word, 'summary': 'Reviewed the work.', 'findings': list(findings),
                 'follow_ups': list(follow_ups)}
@@ -602,6 +611,14 @@ class CheckTests(Project):
         # Later mounts win: the worktree and repository may themselves live under /tmp.
         self.assertGreater(command.index('--bind'), command.index('--tmpfs'))
 
+    def test_checks_cannot_read_the_callers_keys(self):
+        home = self.root / 'home'
+        (home / '.ssh').mkdir(parents=True)
+        (home / '.ssh/id').write_text('secret\n')
+        self.list_checks({'name': 'tests', 'run': '! cat "$HOME/.ssh/id"'})
+        self.ok('implement')
+        self.assertEqual(self.ok('audit', env={'HOME': str(home)})['verdict'], 'accepted')
+
     def test_checks_get_no_handle_to_the_callers_services(self):
         self.list_checks({'name': 'tests', 'run': 'test -z "$SSH_AUTH_SOCK$DOCKER_HOST"'})
         self.ok('implement')
@@ -659,6 +676,22 @@ class AgentSettingsTests(Project):
         self.seed(self.tree)
         self.ok('implement')
         self.ok('audit')
+
+    def test_an_empty_folder_a_cli_leaves_is_not_a_settings_change(self):
+        self.ok('implement', mode='empty-agent-folder')
+        self.assertTrue((self.tree / '.claude/.cc-writes').is_dir())
+        self.assertEqual(self.ok('audit', mode='empty-agent-folder')['verdict'], 'accepted')
+
+    def test_a_session_that_adds_a_replace_ref_holds_the_task(self):
+        reason = self.blocked('implement', mode='adds-replace-ref')['reason']
+        self.assertIn('refs/replace/', reason)
+
+    def test_unexpected_shapes_in_a_provider_log_do_not_crash_the_launcher(self):
+        for provider in ('claude', 'codex', 'antigravity'):
+            with self.subTest(provider=provider):
+                self.setUp()
+                reply = self.ok('implement', mode='odd-stream', provider=provider)
+                self.assertEqual(reply['status'], 'completed')
 
     def test_a_task_pinned_after_implementation_never_launches_a_cli(self):
         (self.tree / '.claude').mkdir()

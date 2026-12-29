@@ -150,6 +150,37 @@ class ReadinessTests(unittest.TestCase):
         self.git('merge', '-q', '--no-ff', 'feature/one', '-m', 'Integrate one')
         self.assertEqual(self.check()['unreviewed'], [side])
 
+    def test_a_base_reached_only_through_a_merge_credits_nothing(self):
+        base = self.git('rev-parse', 'development')
+        self.git('switch', '-q', '-c', 'side')
+        side = self.commit('side.txt', 'never reviewed\n')
+        self.git('switch', '-q', '-c', 'reviewed', base)
+        reviewed = self.commit('reviewed.txt', 'reviewed\n')
+        self.git('switch', '-q', 'side')
+        self.git('merge', '-q', '--no-ff', 'reviewed', '-m', 'Reversed parents')
+        tip = self.git('rev-parse', 'HEAD')
+        folder = self.repo / '.git/info/adl-results'
+        folder.mkdir(parents=True)
+        (folder / 'r.json').write_text(json.dumps(
+            {'format': 1, 'task': 'r', 'verdict': 'accepted', 'commit': tip, 'base': reviewed, 'checks': 'passed'}))
+        self.git('switch', '-q', 'development')
+        self.git('merge', '-q', '--no-ff', 'side', '-m', 'Integrate')
+        self.assertIn(side, self.check()['unreviewed'])
+
+    def test_a_moved_submodule_is_not_hidden_from_the_backlog_exemption(self):
+        self.commit('BACKLOG.md', '## one\n')
+        self.git('update-index', '--add', '--cacheinfo', '160000,' + self.git('rev-parse', 'HEAD') + ',sub')
+        self.git('commit', '-qm', 'Add a submodule')
+        self.git('branch', '-f', 'staging')
+        self.task()
+        self.git('config', 'diff.ignoreSubmodules', 'all')
+        (self.repo / 'BACKLOG.md').write_text('## one\n## two\n')
+        self.git('add', 'BACKLOG.md')
+        self.git('update-index', '--cacheinfo', '160000,' + self.git('rev-parse', 'HEAD') + ',sub')
+        self.git('commit', '-qm', 'Note a task')
+        head = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.check()['unreviewed'], [head])
+
     def test_it_never_moves_a_ref(self):
         self.task()
         before = self.git('for-each-ref')

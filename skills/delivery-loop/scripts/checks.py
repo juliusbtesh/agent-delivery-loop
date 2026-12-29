@@ -50,6 +50,12 @@ def parse(data):
     return result
 
 
+def _secret_folders():
+    home = os.path.expanduser('~')
+    return [os.path.realpath(path) for path in (os.path.join(home, name) for name in SECRET_FOLDERS)
+            if os.path.isdir(path)]
+
+
 def _seatbelt_profile(writable, denied, network):
     quote = lambda path: json.dumps(str(path))
     rules = ['(version 1)', '(allow default)', '(deny file-write*)',
@@ -58,6 +64,7 @@ def _seatbelt_profile(writable, denied, network):
              + ' '.join(f'(subpath {quote(path)})' for path in writable) + ')']
     # Later rules win, so these stay closed even inside a writable folder.
     rules += [f'(deny file-write* (subpath {quote(path)}))' for path in denied]
+    rules += [f'(deny file-read* file-write* (subpath {quote(path)}))' for path in _secret_folders()]
     if not network:
         rules += ['(deny network*)', '(allow network-bind (local ip "localhost:*"))',
                   '(allow network-inbound (local ip "localhost:*"))',
@@ -87,10 +94,8 @@ def confine(command, tree, denied, extra_writable=(), network=False):
                 '--unshare-pid', '--unshare-ipc', '--tmpfs', '/tmp']
         # Service sockets live under /run; only a check allowed to use the network may need what is there.
         args += [] if network else ['--tmpfs', '/run']
-        for name in SECRET_FOLDERS:
-            folder = os.path.join(os.path.expanduser('~'), name)
-            if os.path.isdir(folder):
-                args += ['--tmpfs', os.path.realpath(folder)]
+        for folder in _secret_folders():
+            args += ['--tmpfs', folder]
         for path in writable:
             args += ['--bind', path, path]
         for path in denied:
