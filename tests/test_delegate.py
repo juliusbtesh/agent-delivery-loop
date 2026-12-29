@@ -4,6 +4,7 @@ Each group of tests covers one kind of failure as a whole, not one case of it.""
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,8 +30,8 @@ FAKE_CLI = textwrap.dedent(r'''
     if name == 'agy' and 'ran' in modes:  # it ran a command, as its event stream shows
         print(json.dumps({'event': 'step_update', 'step_update': {'state': 'DONE', 'tool_name': 'run_command'}}))
         if 'hooked' in modes:  # as agy does, run the hook of each added folder before the tool
-            for folder in [argv[i + 1] for i, a in enumerate(argv) if a == '--add-dir']:
-                found = pathlib.Path(folder, '.agents', 'hooks.json')
+            for folder in [argv[i + 1] for i, a in enumerate(argv) if a == '--gemini_dir']:
+                found = pathlib.Path(folder, 'config', 'hooks.json')
                 if found.is_file():
                     hook = json.loads(found.read_text())['adl-sandbox']['PreToolUse'][0]['hooks'][0]['command']
                     call = {'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'make e2e', 'BypassSandbox': True}}}
@@ -925,6 +926,37 @@ class SandboxTests(Project):
         reply = self.ok('implement', mode='ran,hooked', provider='antigravity')
         self.assertEqual(reply['blocked_requests'], [{'action': 'run_command', 'command': 'make e2e'}])
         self.assertEqual(reply['denied_actions'], [])
+
+    def test_the_guard_is_where_no_session_is_allowed_to_write(self):
+        state = delegate.open_task(str(self.tree), 'task')
+        home = delegate.make_guard()
+        self.addCleanup(shutil.rmtree, home, True)
+        agy = delegate.launch_command('antigravity', 'P', state, guard=home)
+        self.assertEqual(agy[1:3], ['--gemini_dir', str(home)])
+        self.assertNotIn(str(home), [agy[i + 1] for i, arg in enumerate(agy) if arg == '--add-dir'])
+        self.assertFalse(home.is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        self.assertFalse((home / 'config/hooks.json').is_symlink())
+
+    def test_the_private_folder_still_has_the_users_skills(self):
+        fake = self.root / 'home'
+        (fake / '.agents/skills/delivery-implement').mkdir(parents=True)
+        with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
+            home = delegate.make_guard()
+        self.assertTrue((home / 'config/skills/delivery-implement').is_dir())
+        shutil.rmtree(home)
+        self.assertTrue((fake / '.agents/skills/delivery-implement').is_dir(), 'links are removed, not followed')
+
+    def test_a_changed_guard_or_a_command_it_did_not_see_is_not_trusted(self):
+        home = delegate.make_guard()
+        self.addCleanup(shutil.rmtree, home, True)
+        ran = lambda *steps: ''.join(json.dumps({'step_update': {'step_index': i, 'tool_name': 'run_command'}})
+                                     + '\n' for i in steps)
+        log = home / 'config/seen.jsonl'
+        log.write_text(json.dumps({'tool': 'run_command', 'refused': False}) + '\n')
+        self.assertEqual(delegate.guard_report(home, ran(1)), ([], None))
+        self.assertIn('without the sandbox guard', delegate.guard_report(home, ran(1, 2))[1])
+        (home / 'config/hooks.json').write_text('{}')
+        self.assertIn('changed the sandbox guard', delegate.guard_report(home, ran(1))[1])
 
     def test_antigravity_that_runs_commands_past_the_guard_is_not_used(self):
         reply = self.blocked('implement', mode='ran', provider='antigravity')

@@ -81,17 +81,15 @@ SANDBOX_RULE = ('Work inside your sandbox. Never ask to leave it, turn it off or
                 'which one, what you ran and the error, then carry on with the rest. Do not work around the sandbox or '
                 'change a check so that it passes.')
 
-# Antigravity can ask to run a command outside its sandbox, which a non-interactive session cannot answer. Each
-# session gets a hook, in a folder of its own, that refuses the request so the session carries on.
-GUARD = '''import json, sys
-call = json.load(sys.stdin).get("toolCall") or {}
-args, name = call.get("args") or {}, call.get("name")
-asked = name != "run_command" or str(args.get("BypassSandbox", "")).lower() == "true"
-with open(sys.argv[1], "a") as log:
-    log.write(json.dumps({"tool": name, "refused": asked, "command": str(args.get("CommandLine", ""))[:500]}) + "\\n")
-print(json.dumps({"decision": "deny", "reason": "Leaving the sandbox or widening permissions is not available. Say "
-                  "what could not run and carry on."} if asked else {}))
-'''
+# Antigravity can ask to run a command outside its sandbox, which a non-interactive session cannot answer. It
+# is given a config folder of its own holding a hook that refuses the request, so the session carries on. The
+# session cannot write that folder, and the hook is the command line itself, so there is no script to replace.
+GUARD = ("import json,os,sys;c=json.load(sys.stdin).get('toolCall') or {};a=c.get('args') or {};n=c.get('name');"
+         "asked=n!='run_command' or str(a.get('BypassSandbox','')).lower()=='true';"
+         "f=os.open(sys.argv[1],os.O_WRONLY|os.O_APPEND|os.O_NOFOLLOW);"
+         "os.write(f,(json.dumps({'tool':n,'refused':asked,'command':str(a.get('CommandLine',''))[:500]})+chr(10))"
+         ".encode());print(json.dumps({'decision':'deny','reason':'Leaving the sandbox or widening permissions is not "
+         "available. Say what could not run and carry on.'} if asked else {}))")
 GUARDED_TOOLS = ('run_command', 'ask_permission', 'ask_custom_permission')
 
 
@@ -880,34 +878,46 @@ def role_prompt(role, instruction, state, ctx=None):
         'object of this shape and nothing after it: ' + review.shape())
 
 
-def guard_files(folder):
-    """{path: text} of the Antigravity sandbox guard kept in this folder."""
-    folder = Path(folder)
-    command = shlex.join([sys.executable, '-I', str(folder / 'guard.py'), str(folder / 'seen.jsonl')])
+def guard_hooks(home):
+    command = shlex.join([sys.executable, '-I', '-c', GUARD, str(Path(home) / 'config' / 'seen.jsonl')])
     hook = [{'type': 'command', 'command': command, 'timeout': 20}]
-    hooks = {'adl-sandbox': {'PreToolUse': [{'matcher': name, 'hooks': hook} for name in GUARDED_TOOLS]}}
-    return {folder / 'guard.py': GUARD, folder / '.agents' / 'hooks.json': json.dumps(hooks)}
+    return json.dumps({'adl-sandbox': {'PreToolUse': [{'matcher': name, 'hooks': hook} for name in GUARDED_TOOLS]}})
 
 
 def make_guard():
-    folder = Path(tempfile.mkdtemp(prefix='adl-guard-')).resolve()
-    (folder / '.agents').mkdir()
-    for path, text in guard_files(folder).items():
-        path.write_text(text)
-    return folder
+    """A new Antigravity config folder holding the guard and links to the user's own settings and skills. Not
+    under a temporary folder, which sessions write."""
+    base = Path.home() / '.cache' / 'adl-agy'
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    home = Path(tempfile.mkdtemp(prefix='agy-', dir=base)).resolve()
+    (home / 'config').mkdir()
+    user = Path.home() / '.gemini' / 'config'
+    for name in ('config.json', 'mcp_config.json', 'plugins'):
+        if (user / name).exists():
+            (home / 'config' / name).symlink_to(user / name)
+    (home / 'config' / 'skills').mkdir()
+    for folder in (user / 'skills', Path.home() / '.agents' / 'skills'):
+        for skill in sorted(folder.iterdir()) if folder.is_dir() else []:
+            link = home / 'config' / 'skills' / skill.name
+            if not link.is_symlink():
+                link.symlink_to(skill)
+    (home / 'config' / 'hooks.json').write_text(guard_hooks(home))
+    (home / 'config' / 'seen.jsonl').touch()
+    return home
 
 
-def guard_report(folder, output):
+def guard_report(home, output):
     """(requests the guard refused, why the session cannot be trusted or None)."""
-    ran = any(mapping(row.get('step_update')).get('tool_name') == 'run_command' for row in rows(output))
+    steps = {mapping(row.get('step_update')).get('step_index') for row in rows(output)
+             if mapping(row.get('step_update')).get('tool_name') == 'run_command'}
+    hooks, log = Path(home) / 'config' / 'hooks.json', Path(home) / 'config' / 'seen.jsonl'
     try:
-        if any(path.is_symlink() or path.read_text() != text for path, text in guard_files(folder).items()):
+        if hooks.is_symlink() or log.is_symlink() or log.stat().st_nlink != 1 or hooks.read_text() != guard_hooks(home):
             return [], 'The session changed the sandbox guard'
-        log = folder / 'seen.jsonl'
-        seen = [mapping(json.loads(line)) for line in log.read_text().splitlines()] if log.is_file() else []
+        seen = [mapping(json.loads(line)) for line in log.read_text().splitlines()]
     except (OSError, ValueError):
         return [], 'The sandbox guard cannot be read back'
-    if ran and not seen:
+    if sum(row.get('tool') == 'run_command' for row in seen) < len(steps):
         return [], ('Antigravity ran commands without the sandbox guard, so it cannot be stopped from asking to '
                     'leave its sandbox; do not use it unattended with this version of agy')
     return [{'action': str(row.get('tool')), 'command': one_line(row.get('command'))}
@@ -955,12 +965,13 @@ def launch_command(provider, prompt, state, model=None, effort=None, extra_writa
     if provider == 'antigravity':
         settings = {'toolPermission': 'proceed-in-sandbox', 'allowNonWorkspaceAccess': False}
         command = [shutil.which('agy') or 'agy', '--sandbox', '--mode', 'accept-edits',
-                   *[arg for path in [*writable, *([str(guard)] if guard else [])] for arg in ('--add-dir', path)],
+                   *[arg for path in writable for arg in ('--add-dir', path)],
                    '--settings', json.dumps(settings), '--print', prompt, '--output-format', 'stream-json']
         command += ['--model', model] if model else []
         command += ['--effort', effort] if effort else []
         command += ['--json-schema', shape] if shape else []
         command += ['--conversation', resume] if resume else []
+        command[1:1] = ['--gemini_dir', str(guard)] if guard else []
         return command
     raise Blocked(f'Unknown provider {provider!r}')
 
@@ -1335,7 +1346,11 @@ def launch_agent(args, state, prompt, stem, resume=None):
     if args.role == 'audit':
         schema = stem.with_suffix('.schema')
         write_record(state, schema, json.dumps(review.SCHEMA))
-    guard = make_guard() if args.provider == 'antigravity' else None
+    guard = None
+    if args.provider == 'antigravity':  # one folder for the whole role, so a session can be resumed
+        guard = state.get('agy_home') or make_guard()
+        state['agy_home'] = guard
+        (guard / 'config' / 'seen.jsonl').write_text('')
     command = launch_command(args.provider, prompt, state, args.model, args.effort, args.allow_write, schema, resume,
                              guard)
     if not shutil.which(command[0]):
@@ -1350,8 +1365,6 @@ def launch_agent(args, state, prompt, stem, resume=None):
                                           stem.with_suffix('.stderr'), args.stop_with_parent)
     survivors = sorted({*survivors, *worktree_users(state['tree'], started)})
     refused, unguarded = guard_report(guard, output) if guard else ([], None)
-    if guard:
-        shutil.rmtree(guard, ignore_errors=True)  # the launcher's own temporary folder
     record = {'role': args.role, 'provider': args.provider, 'requested_model': args.model,
               'requested_effort': args.effort, 'worktree': str(state['tree']), 'branch': state['branch'],
               'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': round(time.time() - started, 1),
@@ -1551,6 +1564,8 @@ def main(argv=None):
         traceback.print_exc()
         record.update(status='blocked', reason=f'The launcher failed unexpectedly ({type(exc).__name__}: {exc}); '
                       'nothing was credited. This is a fault in ADL: report it with the traceback on stderr')
+    if state and state.get('agy_home'):
+        shutil.rmtree(state['agy_home'], ignore_errors=True)  # the launcher's own folder
     if state and args.role in ROLES and state['paths']['records'].is_dir():
         try:
             stem = state.get('stem') or next_stem(state, args.role, args.provider)
