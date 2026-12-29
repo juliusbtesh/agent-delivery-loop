@@ -20,7 +20,7 @@ Fresh install: run `python3 scripts/install.py`, then `python3 scripts/install.p
 
 macOS 27.3.1 on Apple silicon with Python 3.10.5. Agent versions: Claude Code 2.1.325, Codex CLI 0.180.0, Antigravity CLI 1.6.5.
 
-- 95 tests of the skills, launcher and installer, and 158 benchmark tests. They drive the launcher with stand-in CLIs.
+- 96 tests of the skills, launcher and installer, and 158 benchmark tests. They drive the launcher with stand-in CLIs.
 - Three live implement-then-audit handoffs through `delegate.py` on a one-file task: Codex built and Claude Code reviewed, Claude Code built and Antigravity reviewed, Antigravity built and Codex reviewed. Each reviewer made its own commit. The skills were given to the agents by file path, because this version is not installed.
 
 ### Known limits
