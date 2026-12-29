@@ -28,7 +28,8 @@ FAKE_CLI = textwrap.dedent(r'''
     modes = os.environ.get('FAKE_MODE', '').split(',')
     state = pathlib.Path(os.environ['FAKE_STATE'])
     if name == 'agy' and 'ran' in modes:  # it ran a command, as its event stream shows
-        print(json.dumps({'event': 'step_update', 'step_update': {'state': 'DONE', 'tool_name': 'run_command'}}))
+        print(json.dumps({'event': 'step_update', 'step_update': {'state': 'DONE', 'tool_name': 'run_command',
+                                                                 'step_index': 1}}))
         if 'hooked' in modes:  # as agy does, run the hook of each added folder before the tool
             for folder in [argv[i + 1] for i, a in enumerate(argv) if a == '--gemini_dir']:
                 found = pathlib.Path(folder, 'config', 'hooks.json')
@@ -957,6 +958,29 @@ class SandboxTests(Project):
         self.assertIn('without the sandbox guard', delegate.guard_report(home, ran(1, 2))[1])
         (home / 'config/hooks.json').write_text('{}')
         self.assertIn('changed the sandbox guard', delegate.guard_report(home, ran(1))[1])
+
+    def test_no_extra_writable_folder_reaches_the_guard(self):
+        state = delegate.open_task(str(self.tree), 'task')
+        for folder in (delegate.guard_base(), delegate.guard_base() / 'agy-x', delegate.guard_base().parent):
+            with self.assertRaises(delegate.Blocked, msg=str(folder)):
+                delegate.check_writable(state, [str(folder)])
+
+    def test_the_users_own_hooks_still_run(self):
+        fake = self.root / 'home'
+        (fake / '.gemini/config').mkdir(parents=True)
+        (fake / '.gemini/config/hooks.json').write_text(json.dumps({'mine': {'PreToolUse': []}}))
+        with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
+            home = delegate.make_guard()
+            self.assertEqual(sorted(json.loads((home / 'config/hooks.json').read_text())), ['adl-sandbox', 'mine'])
+            (fake / '.gemini/config/hooks.json').write_text('not json')
+            with self.assertRaises(delegate.Blocked):
+                delegate.make_guard()
+
+    def test_a_command_that_cannot_be_counted_is_not_trusted(self):
+        home = delegate.make_guard()
+        self.addCleanup(shutil.rmtree, home, True)
+        row = json.dumps({'step_update': {'tool_name': 'run_command'}}) + '\n'
+        self.assertIn('cannot be checked', delegate.guard_report(home, row * 2)[1])
 
     def test_antigravity_that_runs_commands_past_the_guard_is_not_used(self):
         reply = self.blocked('implement', mode='ran', provider='antigravity')

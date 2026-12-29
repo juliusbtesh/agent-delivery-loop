@@ -35,6 +35,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -878,17 +879,33 @@ def role_prompt(role, instruction, state, ctx=None):
         'object of this shape and nothing after it: ' + review.shape())
 
 
+def guard_base():
+    return Path.home() / '.cache' / 'adl-agy'
+
+
 def guard_hooks(home):
+    """The private folder's hooks.json: the user's own hooks, and the guard."""
+    try:
+        data = read(Path.home() / '.gemini' / 'config' / 'hooks.json')
+        hooks = json.loads(data) if data is not None else {}
+        assert isinstance(hooks, dict)
+    except (ValueError, AssertionError) as exc:
+        raise Blocked('~/.gemini/config/hooks.json cannot be read, so Antigravity is not launched without your '
+                      'hooks') from exc
     command = shlex.join([sys.executable, '-I', '-c', GUARD, str(Path(home) / 'config' / 'seen.jsonl')])
     hook = [{'type': 'command', 'command': command, 'timeout': 20}]
-    return json.dumps({'adl-sandbox': {'PreToolUse': [{'matcher': name, 'hooks': hook} for name in GUARDED_TOOLS]}})
+    hooks['adl-sandbox'] = {'PreToolUse': [{'matcher': name, 'hooks': hook} for name in GUARDED_TOOLS]}
+    return json.dumps(hooks)
 
 
 def make_guard():
     """A new Antigravity config folder holding the guard and links to the user's own settings and skills. Not
     under a temporary folder, which sessions write."""
-    base = Path.home() / '.cache' / 'adl-agy'
+    base = guard_base()
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    found = base.lstat()
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o022:
+        raise Blocked(f'{base} must be your own folder that only you can write')
     home = Path(tempfile.mkdtemp(prefix='agy-', dir=base)).resolve()
     (home / 'config').mkdir()
     user = Path.home() / '.gemini' / 'config'
@@ -908,8 +925,11 @@ def make_guard():
 
 def guard_report(home, output):
     """(requests the guard refused, why the session cannot be trusted or None)."""
-    steps = {mapping(row.get('step_update')).get('step_index') for row in rows(output)
-             if mapping(row.get('step_update')).get('tool_name') == 'run_command'}
+    ran = [step for step in (mapping(row.get('step_update')) for row in rows(output))
+           if step.get('tool_name') == 'run_command']
+    if any(type(step.get('step_index')) is not int for step in ran):
+        return [], 'Antigravity reported a command in a form that cannot be checked against the sandbox guard'
+    steps = {(str(step.get('conversation_id')), step['step_index']) for step in ran}
     hooks, log = Path(home) / 'config' / 'hooks.json', Path(home) / 'config' / 'seen.jsonl'
     try:
         if hooks.is_symlink() or log.is_symlink() or log.stat().st_nlink != 1 or hooks.read_text() != guard_hooks(home):
@@ -1324,7 +1344,8 @@ def chat_session(environment=os.environ):
 def check_writable(state, folders):
     """An extra writable folder may never open what runs outside a sandbox: agent or Git settings."""
     home = Path.home().resolve()
-    guarded = [*(home / name for name in (*AGENT_DIRS, '.config', '.gitconfig')), state['git_common_dir']]
+    guarded = [*(home / name for name in (*AGENT_DIRS, '.config', '.gitconfig')), guard_base().resolve(),
+               state['git_common_dir']]
     for folder in folders:
         path = Path(folder).expanduser().resolve()
         if home.is_relative_to(path) or any(path.is_relative_to(other) or other.is_relative_to(path)
