@@ -36,6 +36,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from uuid import uuid4
 
@@ -1612,14 +1613,16 @@ def launch_command(provider, prompt, state, model=None, effort=None, extra_writa
     raise Blocked(f'Unknown provider {provider!r}')
 
 
-def observed_session(provider, log, role):
+def observed_session(provider, log, role, output=None):
     """What the provider's own event stream shows: model and whether the role skill was loaded."""
     skill = 'delivery-' + role
     model, skill_loaded, completed, denied = None, False, None, []
-    try:
-        lines = log.read_text(errors='replace').splitlines()
-    except OSError:
-        lines = []
+    if output is None:
+        try:
+            output = log.read_text(errors='replace')
+        except OSError:
+            output = ''
+    lines = output.splitlines()
     for line in lines:
         try:
             row = json.loads(line)
@@ -1638,6 +1641,10 @@ def observed_session(provider, log, role):
                 completed = row.get('subtype') == 'success' and not row.get('is_error')
                 denied += [item.get('tool_name') for item in row.get('permission_denials') or []
                            if isinstance(item, dict)]
+        elif provider == 'codex':
+            item = row.get('item') or {}
+            if item.get('status') == 'declined':
+                denied.append(item.get('type'))
         elif provider == 'antigravity':
             if row.get('event') == 'init':
                 model = (row.get('init') or {}).get('model') or model
@@ -1651,10 +1658,249 @@ def observed_session(provider, log, role):
             'denied_actions': sorted(set(filter(None, denied)))}
 
 
+SESSION_ENV = 'ADL_SESSION_ID'
+OUTPUT_LIMIT = 50_000_000
+
+
+def open_folder(tree, folder):
+    # Open a folder below the worktree one component at a time, creating it, and never through a link:
+    # an implementer can write inside the worktree, and the launcher is not sandboxed.
+    fd = os.open(tree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in Path(folder).relative_to(tree).parts:
+            try:
+                os.mkdir(part, dir_fd=fd)
+            except FileExistsError:
+                pass
+            following = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = following
+    except OSError as exc:
+        os.close(fd)
+        raise Blocked(f'{folder} is not a plain folder inside the worktree; nothing was written through it') from exc
+    return fd
+
+
+def open_record(tree, path):
+    # A new regular file at path. Whatever stood there, a link included, is removed, never written into.
+    folder = open_folder(tree, path.parent)
+    try:
+        try:
+            os.unlink(path.name, dir_fd=folder)
+        except FileNotFoundError:
+            pass
+        handle = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+        return os.fdopen(handle, 'wb')
+    except OSError as exc:
+        raise Blocked(f'Cannot write the launcher record {path} without following a link') from exc
+    finally:
+        os.close(folder)
+
+
+def write_record(state, path, data):
+    with open_record(state['tree'], path) as stream:
+        stream.write(data.encode(errors='surrogateescape') if isinstance(data, str) else data)
+
+
+def process_table():
+    # pid -> (parent, process group, start time) of every process of this user.
+    # A process that has ended but is not yet reaped runs nothing, so it is left out.
+    done = subprocess.run(['ps', '-axo', 'pid=,ppid=,pgid=,uid=,stat=,lstart='], capture_output=True, text=True)
+    table = {}
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) == 6 and parts[3] == str(os.getuid()) and not parts[4].startswith('Z'):
+            table[int(parts[0])] = (int(parts[1]), int(parts[2]), parts[5].strip())
+    return table
+
+
+def marked_processes(marker):
+    # Processes that still carry this session's environment marker, wherever they moved to. macOS hides the
+    # environment of its own system binaries; those are found by following the process tree instead.
+    token = f'{SESSION_ENV}={marker}'
+    if Path('/proc/self/environ').exists():
+        found = set()
+        for entry in Path('/proc').iterdir():
+            if entry.name.isdigit():
+                try:
+                    if token.encode() in (entry / 'environ').read_bytes().split(b'\0'):
+                        found.add(int(entry.name))
+                except OSError:
+                    continue
+        return found
+    done = subprocess.run(['ps', '-axEww', '-o', 'pid=,command='], capture_output=True)
+    return {int(line.split(None, 1)[0]) for line in done.stdout.splitlines() if token.encode() in line}
+
+
+class Session:
+    # Every process one provider session starts, followed while it runs.
+    def __init__(self, pid, marker):
+        self.pid, self.marker, self.seen = pid, marker, {}
+        self.done = threading.Event()
+        self.look()
+        self.thread = threading.Thread(target=self.follow, daemon=True)
+        self.thread.start()
+
+    def look(self):
+        table = process_table()
+        known = {self.pid, *(pid for pid, started in self.seen.items() if table.get(pid, (0, 0, ''))[2] == started)}
+        grew = True
+        while grew:
+            grew = False
+            for pid, (parent, group, started) in table.items():
+                if pid not in known and pid != os.getpid() and (parent in known or group == self.pid):
+                    known.add(pid)
+                    grew = True
+        for pid in known:
+            if pid in table:
+                self.seen.setdefault(pid, table[pid][2])
+
+    def follow(self):
+        while not self.done.wait(0.2):
+            self.look()
+
+    def stop(self):
+        # Kill what the session started; returns any that would not die.
+        self.done.set()
+        self.thread.join()
+        left = set()
+        for _ in range(5):
+            self.look()
+            table = process_table()
+            left = {pid for pid, started in self.seen.items() if table.get(pid, (0, 0, ''))[2] == started}
+            left |= marked_processes(self.marker) & set(table)
+            left.discard(os.getpid())
+            end_process_group(self.pid)
+            if not left:
+                break
+            for pid in left:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            time.sleep(0.1)
+        return sorted(left)
+
+
+def worktree_users(tree, since):
+    # Processes started during the session that still work inside the worktree but could not be tied to it.
+    # They are reported, never stopped: they may not be ours.
+    if not shutil.which('lsof'):
+        return []
+    done = subprocess.run(['lsof', '-a', '-u', str(os.getuid()), '-d', 'cwd', '-Fpn'], capture_output=True, text=True)
+    found, pid = set(), None
+    for line in done.stdout.splitlines():
+        if line.startswith('p'):
+            pid = int(line[1:])
+        elif line.startswith('n') and pid not in (None, os.getpid(), os.getppid()):
+            if line[1:] == str(tree) or line[1:].startswith(str(tree) + os.sep):
+                found.add(pid)
+    table = process_table()
+    return sorted(pid for pid in found if pid in table
+                  and time.mktime(time.strptime(table[pid][2])) >= int(since))
+
+
+class Interrupted(BaseException):
+    pass
+
+
+def run_session(command, state, timeout, out_path, err_path, stop_with_parent=False):
+    # Run the provider session and stop everything it started, also when this launcher is interrupted.
+    # Returns the exit status (None on timeout), its output as this launcher received it, which no other
+    # process can rewrite, and the processes that survived.
+    marker = state['launch_id']
+    environment = dict(os.environ, **{SESSION_ENV: marker})
+    captured = bytearray()
+
+    def pump(source, target, keep):
+        for chunk in iter(lambda: source.read1(65536), b''):
+            target.write(chunk)
+            target.flush()
+            if keep and len(captured) < OUTPUT_LIMIT:
+                captured.extend(chunk)
+
+    def interrupted(signum, frame):
+        raise Interrupted(signum)
+
+    parent = os.getppid()
+    previous = {number: signal.signal(number, interrupted)
+                for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    session = None
+    try:
+        with open_record(state['tree'], out_path) as out, open_record(state['tree'], err_path) as err:
+            mark_attempt(state)
+            process = subprocess.Popen(command, cwd=state['tree'], stdin=subprocess.DEVNULL, env=environment,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            readers = [threading.Thread(target=pump, args=(process.stdout, out, True), daemon=True),
+                       threading.Thread(target=pump, args=(process.stderr, err, False), daemon=True)]
+            survivors = []
+            try:
+                session = Session(process.pid, marker)
+                for reader in readers:
+                    reader.start()
+                deadline, code = time.monotonic() + timeout, None
+                while time.monotonic() < deadline:
+                    try:
+                        code = process.wait(timeout=0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if stop_with_parent and os.getppid() != parent:
+                            raise Interrupted('the caller exited')
+            finally:
+                # A second interrupt must not cut the cleanup short.
+                for number in previous:
+                    signal.signal(number, signal.SIG_IGN)
+                survivors = session.stop() if session else []
+                if not session:
+                    end_process_group(process.pid)
+                process.wait()
+                for reader in readers:
+                    if reader.is_alive():
+                        reader.join(timeout=5)
+    except Interrupted as exc:
+        raise Blocked(f'The session was interrupted ({exc}); its processes were stopped and nothing was '
+                      'credited') from None
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    return code, bytes(captured).decode(errors='replace'), survivors
+
+
+def final_message(provider, output):
+    # The provider's own last answer, taken from its event stream.
+    last = ''
+    for line in output.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        text = None
+        if provider == 'claude' and row.get('type') == 'result':
+            text = row.get('result')
+        elif provider == 'codex' and (row.get('item') or {}).get('type') == 'agent_message':
+            text = row['item'].get('text')
+        elif provider == 'antigravity' and row.get('event') == 'result':
+            text = (row.get('result') or {}).get('response')
+        if isinstance(text, str) and text:
+            last = text
+    return last
+
+
+def confirm_verdict(message, verdict):
+    # The record lives in the worktree, where a leftover process could rewrite it; the final answer does not.
+    plain = re.sub(r'[*_`]', '', message).lower()
+    said = {VERDICTS[found] for found in
+            re.findall(r'verdict\s*:\s*(accepted|remediation needed|cannot verify)(?![a-z])', plain)}
+    if said != {verdict}:
+        raise Blocked('The reviewer\'s final answer does not confirm the recorded verdict '
+                      f'{verdict!r}; the audit record may have been changed. Nothing was credited')
+
+
 def end_process_group(pid):
-    """Kill every process still in the session's process group. A process that left the group is not reached
-    and stays under the provider's sandbox: one that called setsid or daemonized, or a background job started
-    through Claude Code's Bash tool, which runs each command in its own process group."""
+    """Kill every process still in the session's process group. Processes that left the group are followed
+    and stopped by Session."""
     try:
         os.killpg(pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -1736,46 +1982,47 @@ def run_local(args, state):
     if not shutil.which(command[0]):
         raise Blocked(f'The {args.provider} CLI ({command[0]}) is not installed or not on PATH')
     records = state['paths']['records']
-    records.mkdir(parents=True, exist_ok=True)
+    os.close(open_folder(state['tree'], records))
     number = len(list(records.glob('*.json'))) + 1
     stem = records / f'{number:02d}-{args.role}-{args.provider}'
-    stem.with_suffix('.prompt.txt').write_text(prompt)
+    if args.confirm_verdict and args.role == 'audit':
+        prompt += (' End your final answer with a line `Verdict: <the verdict you recorded>`; the coordinator '
+                   'checks it against the record.')
+    write_record(state, stem.with_suffix('.prompt.txt'), prompt)
+    command[-1 if args.provider != 'antigravity' else command.index('--print') + 1] = prompt
     # A branch ref kept only in packed-refs is rewritten as a loose ref, so its folder must exist up front.
     for path in git_write_paths(state['git_common_dir'], state['git_dir'], state['branch'])[2:]:
         path.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    with stem.with_suffix('.jsonl').open('wb') as out, stem.with_suffix('.stderr').open('wb') as err:
-        mark_attempt(state)
-        process = subprocess.Popen(command, cwd=state['tree'], stdin=subprocess.DEVNULL, stdout=out,
-                                   stderr=err, start_new_session=True)
-        try:
-            code = process.wait(timeout=args.timeout)
-        except subprocess.TimeoutExpired:
-            end_process_group(process.pid)
-            process.wait()
-            code = None
-        else:
-            # Whatever the session left running in its process group stops before the checks begin.
-            end_process_group(process.pid)
+    code, output, survivors = run_session(command, state, args.timeout, stem.with_suffix('.jsonl'),
+                                          stem.with_suffix('.stderr'), args.stop_with_parent)
+    survivors = sorted({*survivors, *worktree_users(state['tree'], started)})
     record = {'role': args.role, 'provider': args.provider, 'requested_model': args.model,
               'requested_effort': args.effort, 'worktree': str(state['tree']), 'branch': state['branch'],
               'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': round(time.time() - started, 1),
               'log': str(stem.with_suffix('.jsonl')),
-              **observed_session(args.provider, stem.with_suffix('.jsonl'), args.role)}
+              **observed_session(args.provider, stem.with_suffix('.jsonl'), args.role, output),
+              'final_message': final_message(args.provider, output)[-20000:]}
     failure = None
-    if code is None:
+    if survivors:
+        failure = ('Processes started during the session are still running: '
+                   + ', '.join(map(str, survivors)))
+    elif code is None:
         failure = f'The {args.provider} session timed out after {args.timeout} seconds'
     elif code != 0:
         failure = f'The {args.provider} session exited with status {code}; see {stem}.stderr'
     elif args.model and record['observed_model'] and record['observed_model'] != args.model:
         failure = f'Requested {args.model} but the session reported {record["observed_model"]}'
     try:
-        record.update(verify_outcome(state, failure), status='completed')
+        verified = verify_outcome(state, failure)
+        if args.confirm_verdict and args.role == 'audit':
+            confirm_verdict(record['final_message'], verified['verdict'])
+        record.update(verified, status='completed')
         suffix = '.summary.md' if args.role == 'implement' else '.audit.md'
-        stem.with_suffix(suffix).write_bytes(state['outcome'])
-        stem.with_suffix('.dispatch.md').write_bytes(state['dispatch'])
+        write_record(state, stem.with_suffix(suffix), state['outcome'])
+        write_record(state, stem.with_suffix('.dispatch.md'), state['dispatch'])
         if args.role == 'audit':
-            stem.with_suffix('.summary.md').write_bytes(state['summary'])
+            write_record(state, stem.with_suffix('.summary.md'), state['summary'])
         save_verified(state, record)
     except Blocked as exc:
         if state.get('verdict') == 'accepted':
@@ -1792,7 +2039,7 @@ def run_local(args, state):
     if 'unexpected_files' in state:
         # Reported on its own, whatever the outcome; ordinary caches are left out and nothing blocks on it.
         record['unexpected_files'] = state['unexpected_files']
-    stem.with_suffix('.json').write_text(json.dumps(record, indent=2) + '\n')
+    write_record(state, stem.with_suffix('.json'), json.dumps(record, indent=2) + '\n')
     return record
 
 
@@ -1886,6 +2133,10 @@ def main(argv=None, *, _protected_host=None, _lease=None, _run=None, _job_id=Non
     parser.add_argument('--allow-write', action='append', default=[], metavar='DIR',
                         help='Another directory the project\'s checks must write to (repeatable)')
     parser.add_argument('--approve-visual', metavar='CANDIDATE', help='Owner approved this pending candidate')
+    parser.add_argument('--confirm-verdict', action='store_true',
+                        help='Require an audit\'s final answer to repeat the recorded verdict')
+    parser.add_argument('--stop-with-parent', action='store_true',
+                        help='Stop the provider session if the process that started this launcher exits')
     parser.add_argument('--no-commit', action='store_true', help='Owner or project explicitly opted out of commit')
     args = parser.parse_args(argv)
     if args.role != 'pin' and not args.provider:
