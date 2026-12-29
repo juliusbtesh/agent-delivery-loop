@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Delegated builders and reviewers are told not to ask to leave their sandbox, and to report a check that cannot run there.
+- Antigravity is refused when it asks to leave its sandbox, so the session carries on. A session that ran commands without that guard is not used.
+- A request a provider denied is recorded with its command (`denied_requests`, `blocked_requests`).
+
 ## 4.0.0
 
 ### Changed

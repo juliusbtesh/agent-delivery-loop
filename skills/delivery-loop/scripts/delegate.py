@@ -32,10 +32,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -72,6 +74,25 @@ AGENT_FILES = ('.mcp.json',)
 SHARED_BRANCHES = ('main', 'master', 'trunk', 'development', 'develop', 'staging', 'production')
 STATUS_LINE = re.compile(r'[\s>*+_-]*status[\s*_]*:', re.I)
 CHECKBOX = re.compile(r'^(\s*(?:[-*+]|\d+\.)\s+\[)[ xX](\])')
+
+
+SANDBOX_RULE = ('Work inside your sandbox. Never ask to leave it, turn it off or widen your permissions (for Antigravity, '
+                'never set BypassSandbox): nobody is there to answer. If a check or command cannot run inside it, say '
+                'which one, what you ran and the error, then carry on with the rest. Do not work around the sandbox or '
+                'change a check so that it passes.')
+
+# Antigravity can ask to run a command outside its sandbox, which a non-interactive session cannot answer. Each
+# session gets a hook, in a folder of its own, that refuses the request so the session carries on.
+GUARD = '''import json, sys
+call = json.load(sys.stdin).get("toolCall") or {}
+args, name = call.get("args") or {}, call.get("name")
+asked = name != "run_command" or str(args.get("BypassSandbox", "")).lower() == "true"
+with open(sys.argv[1], "a") as log:
+    log.write(json.dumps({"tool": name, "refused": asked, "command": str(args.get("CommandLine", ""))[:500]}) + "\\n")
+print(json.dumps({"decision": "deny", "reason": "Leaving the sandbox or widening permissions is not available. Say "
+                  "what could not run and carry on."} if asked else {}))
+'''
+GUARDED_TOOLS = ('run_command', 'ask_permission', 'ask_custom_permission')
 
 
 class Blocked(ValueError):
@@ -841,7 +862,7 @@ def role_prompt(role, instruction, state, ctx=None):
         'evidence. Do not start another agent, reinvoke the delegation launcher, integrate, push or promote. '
         'Do not create, move or delete any other branch, and do not add or change agent settings (.claude, .codex, '
         '.gemini, .agents, .mcp.json): ADL holds a task that does. '
-        f'The task started at commit {state["task"]["base"]}. ')
+        f'The task started at commit {state["task"]["base"]}. {SANDBOX_RULE} ')
     if role == 'implement':
         return prompt + (f'Do not commit; the reviewer does. Write your summary to {paths["summary"]}: what you '
                          'changed, the checks you ran with their results, and anything not done. End your answer '
@@ -859,7 +880,46 @@ def role_prompt(role, instruction, state, ctx=None):
         'object of this shape and nothing after it: ' + review.shape())
 
 
-def launch_command(provider, prompt, state, model=None, effort=None, extra_writable=(), schema=None, resume=None):
+def guard_files(folder):
+    """{path: text} of the Antigravity sandbox guard kept in this folder."""
+    folder = Path(folder)
+    command = shlex.join([sys.executable, '-I', str(folder / 'guard.py'), str(folder / 'seen.jsonl')])
+    hook = [{'type': 'command', 'command': command, 'timeout': 20}]
+    hooks = {'adl-sandbox': {'PreToolUse': [{'matcher': name, 'hooks': hook} for name in GUARDED_TOOLS]}}
+    return {folder / 'guard.py': GUARD, folder / '.agents' / 'hooks.json': json.dumps(hooks)}
+
+
+def make_guard():
+    folder = Path(tempfile.mkdtemp(prefix='adl-guard-')).resolve()
+    (folder / '.agents').mkdir()
+    for path, text in guard_files(folder).items():
+        path.write_text(text)
+    return folder
+
+
+def guard_report(folder, output):
+    """(requests the guard refused, why the session cannot be trusted or None)."""
+    ran = any(mapping(row.get('step_update')).get('tool_name') == 'run_command' for row in rows(output))
+    try:
+        if any(path.is_symlink() or path.read_text() != text for path, text in guard_files(folder).items()):
+            return [], 'The session changed the sandbox guard'
+        log = folder / 'seen.jsonl'
+        seen = [mapping(json.loads(line)) for line in log.read_text().splitlines()] if log.is_file() else []
+    except (OSError, ValueError):
+        return [], 'The sandbox guard cannot be read back'
+    if ran and not seen:
+        return [], ('Antigravity ran commands without the sandbox guard, so it cannot be stopped from asking to '
+                    'leave its sandbox; do not use it unattended with this version of agy')
+    return [{'action': str(row.get('tool')), 'command': one_line(row.get('command'))}
+            for row in seen if row.get('refused')][:10], None
+
+
+def one_line(value):
+    return ' '.join(str(value or '').split())[:500]
+
+
+def launch_command(provider, prompt, state, model=None, effort=None, extra_writable=(), schema=None, resume=None,
+                   guard=None):
     """A non-interactive session of the provider CLI, writing only to the task worktree, the Git data a
     commit on its branch needs and any extra directories the project's checks need."""
     tree = state['tree']
@@ -895,7 +955,7 @@ def launch_command(provider, prompt, state, model=None, effort=None, extra_writa
     if provider == 'antigravity':
         settings = {'toolPermission': 'proceed-in-sandbox', 'allowNonWorkspaceAccess': False}
         command = [shutil.which('agy') or 'agy', '--sandbox', '--mode', 'accept-edits',
-                   *[arg for path in writable for arg in ('--add-dir', path)],
+                   *[arg for path in [*writable, *([str(guard)] if guard else [])] for arg in ('--add-dir', path)],
                    '--settings', json.dumps(settings), '--print', prompt, '--output-format', 'stream-json']
         command += ['--model', model] if model else []
         command += ['--effort', effort] if effort else []
@@ -916,7 +976,7 @@ def listed(value):
 def observed_session(provider, log, role, output=None):
     """What the provider's own event stream shows: model and whether the role skill was loaded."""
     skill = 'delivery-' + role
-    model, skill_loaded, completed, denied = None, False, None, []
+    model, skill_loaded, completed, denied, requests = None, False, None, [], []
     if output is None:
         try:
             output = log.read_text(errors='replace')
@@ -941,11 +1001,22 @@ def observed_session(provider, log, role, output=None):
                 completed = row.get('subtype') == 'success' and not row.get('is_error')
                 denied += [str(mapping(item).get('tool_name') or '')
                            for item in listed(row.get('permission_denials'))]
+                for item in listed(row.get('permission_denials')):
+                    asked = mapping(mapping(item).get('tool_input'))
+                    requests.append((mapping(item).get('tool_name'),
+                                     asked.get('command') or asked.get('file_path') or asked.get('url')))
         elif provider == 'codex':
             item = mapping(row.get('item'))
             if item.get('status') == 'declined':
                 denied.append(str(item.get('type') or ''))
+                requests.append((item.get('type'), item.get('command')))
         elif provider == 'antigravity':
+            step = mapping(row.get('step_update'))
+            if step.get('state') == 'ERROR':
+                message = str(mapping(mapping(step.get('tool_info')).get('error')).get('message') or '')
+                asked = re.match(r'permission check failed for (\w+) "(.*?)": user denied', message, re.S)
+                if asked:
+                    requests.append(asked.groups())
             if row.get('event') == 'init':
                 model = mapping(row.get('init')).get('model') or model
             if row.get('event') == 'result':
@@ -955,7 +1026,8 @@ def observed_session(provider, log, role, output=None):
     if provider != 'claude' and re.search(rf'{skill}/SKILL\.md', '\n'.join(lines)):
         skill_loaded = True
     return {'observed_model': model, 'skill_loaded': skill_loaded, 'completed_turn': completed,
-            'denied_actions': sorted(set(filter(None, denied)))}
+            'denied_actions': sorted(set(filter(None, denied))),
+            'denied_requests': [{'action': one_line(a), 'command': one_line(c)} for a, c in requests][:10]}
 
 
 SESSION_ENV = 'ADL_SESSION_ID'
@@ -1263,7 +1335,9 @@ def launch_agent(args, state, prompt, stem, resume=None):
     if args.role == 'audit':
         schema = stem.with_suffix('.schema')
         write_record(state, schema, json.dumps(review.SCHEMA))
-    command = launch_command(args.provider, prompt, state, args.model, args.effort, args.allow_write, schema, resume)
+    guard = make_guard() if args.provider == 'antigravity' else None
+    command = launch_command(args.provider, prompt, state, args.model, args.effort, args.allow_write, schema, resume,
+                             guard)
     if not shutil.which(command[0]):
         raise Blocked(f'The {args.provider} CLI ({command[0]}) is not installed or not on PATH')
     write_record(state, stem.with_suffix('.prompt.txt'), prompt)
@@ -1275,12 +1349,17 @@ def launch_agent(args, state, prompt, stem, resume=None):
     code, output, survivors = run_session(command, state, args.timeout, stem.with_suffix('.jsonl'),
                                           stem.with_suffix('.stderr'), args.stop_with_parent)
     survivors = sorted({*survivors, *worktree_users(state['tree'], started)})
+    refused, unguarded = guard_report(guard, output) if guard else ([], None)
+    if guard:
+        shutil.rmtree(guard, ignore_errors=True)  # the launcher's own temporary folder
     record = {'role': args.role, 'provider': args.provider, 'requested_model': args.model,
               'requested_effort': args.effort, 'worktree': str(state['tree']), 'branch': state['branch'],
               'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': round(time.time() - started, 1),
               'log': str(stem.with_suffix('.jsonl')), 'session': session_identity(args.provider, output),
               **observed_session(args.provider, stem.with_suffix('.jsonl'), args.role, output),
               'final_message': final_message(args.provider, output)[-20000:]}
+    if refused:
+        record['blocked_requests'] = refused
     failure = None
     if survivors:
         failure = 'Processes started during the session are still running: ' + ', '.join(map(str, survivors))
@@ -1290,6 +1369,8 @@ def launch_agent(args, state, prompt, stem, resume=None):
         failure = f'The {args.provider} session exited with status {code}; see {stem}.stderr'
     elif args.model and record['observed_model'] and record['observed_model'] != args.model:
         failure = f'Requested {args.model} but the session reported {record["observed_model"]}'
+    if unguarded:
+        failure, record['unguarded'] = f'{failure}. {unguarded}' if failure else unguarded, True
     # These also run after a failed session; its failure stays the reason, with anything found added to it.
     try:
         check_integrity(state)
@@ -1463,6 +1544,8 @@ def main(argv=None):
         if record.get('denied_actions'):
             reason += ('. The provider denied these actions in its non-interactive session: '
                        + ', '.join(record['denied_actions']))
+            reason += ''.join(f'; asked for {row["action"]}: {row["command"]}'
+                              for row in record.get('denied_requests', [])[:3] if row['command'])
         record.update(status='blocked', reason=reason)
     except Exception as exc:
         traceback.print_exc()

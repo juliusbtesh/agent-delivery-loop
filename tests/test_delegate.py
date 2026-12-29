@@ -26,6 +26,16 @@ FAKE_CLI = textwrap.dedent(r'''
     tree = pathlib.Path.cwd()
     modes = os.environ.get('FAKE_MODE', '').split(',')
     state = pathlib.Path(os.environ['FAKE_STATE'])
+    if name == 'agy' and 'ran' in modes:  # it ran a command, as its event stream shows
+        print(json.dumps({'event': 'step_update', 'step_update': {'state': 'DONE', 'tool_name': 'run_command'}}))
+        if 'hooked' in modes:  # as agy does, run the hook of each added folder before the tool
+            for folder in [argv[i + 1] for i, a in enumerate(argv) if a == '--add-dir']:
+                found = pathlib.Path(folder, '.agents', 'hooks.json')
+                if found.is_file():
+                    hook = json.loads(found.read_text())['adl-sandbox']['PreToolUse'][0]['hooks'][0]['command']
+                    call = {'toolCall': {'name': 'run_command', 'args': {'CommandLine': 'make e2e', 'BypassSandbox': True}}}
+                    answer = subprocess.run(hook, shell=True, input=json.dumps(call), capture_output=True, text=True)
+                    assert json.loads(answer.stdout)['decision'] == 'deny', answer
     found = re.search(r'single ADL (\w+) handoff', prompt)
     role = found[1] if found else (state / 'role').read_text()
     (state / 'role').write_text(role)
@@ -901,6 +911,40 @@ class CustodyTests(Project):
                                       ('codex', '--output-schema', str(schema))):
             command = delegate.launch_command(provider, 'P', state, schema=schema)
             self.assertEqual(command[command.index(flag) + 1], value, provider)
+
+
+class SandboxTests(Project):
+    """No builder may ask to leave its sandbox: nobody is there to answer."""
+
+    def test_every_role_is_told_to_stay_inside_and_report_what_could_not_run(self):
+        state = delegate.open_task(str(self.tree), 'task')
+        # The rule is in the part of the assignment both roles share.
+        self.assertIn(delegate.SANDBOX_RULE, delegate.role_prompt('implement', 'Do it', state))
+
+    def test_antigravity_is_refused_when_it_asks_and_the_request_is_recorded(self):
+        reply = self.ok('implement', mode='ran,hooked', provider='antigravity')
+        self.assertEqual(reply['blocked_requests'], [{'action': 'run_command', 'command': 'make e2e'}])
+        self.assertEqual(reply['denied_actions'], [])
+
+    def test_antigravity_that_runs_commands_past_the_guard_is_not_used(self):
+        reply = self.blocked('implement', mode='ran', provider='antigravity')
+        self.assertIn('without the sandbox guard', reply['reason'])
+        self.assertTrue(reply['unguarded'])
+
+    def test_a_denied_request_is_recorded_with_its_command(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'log.jsonl'
+            message = 'permission check failed for unsandboxed "make e2e": user denied permission to run command:'
+            rows = {
+                'antigravity': {'event': 'step_update', 'step_update': {'state': 'ERROR', 'tool_info': {
+                    'error': {'message': message}}}},
+                'claude': {'type': 'result', 'subtype': 'success', 'permission_denials': [
+                    {'tool_name': 'Bash', 'tool_input': {'command': 'make e2e'}}]},
+                'codex': {'item': {'type': 'command_execution', 'status': 'declined', 'command': 'make e2e'}}}
+            for provider, row in rows.items():
+                log.write_text(json.dumps(row) + '\n')
+                asked = delegate.observed_session(provider, log, 'implement')['denied_requests']
+                self.assertEqual([row['command'] for row in asked], ['make e2e'], provider)
 
 
 class PlatformTests(unittest.TestCase):
