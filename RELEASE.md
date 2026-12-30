@@ -31,7 +31,7 @@ macOS 27.3.1 on Apple silicon with Python 3.10.5. Agent versions: Claude Code 2.
 - When the caller is itself sandboxed on macOS, project checks cannot be confined again and run under the caller's sandbox alone. The result records this as `caller-sandbox`.
 - Results are kept in the clone's Git folder and do not travel with a push.
 - PL has not been adapted to read 4.0.0 results.
-- Where Git's `hooks` or `info` folder, or a file in them, is a link, ADL notices a changed link but not a change to what it leads to.
+- Files outside the Git folder that its configuration names, such as `core.hooksPath` or an include, are not compared.
 
 ---
 

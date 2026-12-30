@@ -184,8 +184,10 @@ def fingerprint(paths, skip=(), info=None):
     """Content of each path, and of every file below it, without running Git. A folder decides nothing by being
     there, only through the files in it or as a link elsewhere. In Git's info folder, the one file Git writes by
     itself is left out, with the name it writes it under first: a list of refs for web servers, which Git never
-    reads. Any other file there counts, since the repository's own configuration or hooks may lead to it."""
-    result = {}
+    reads. Any other file there counts, since the repository's own configuration or hooks may lead to it. A link in the
+    Git folder counts with what it leads to; one outside it could be a session's, leading anywhere, and only counts
+    itself."""
+    result, entered = {}, set()
     for root in paths:
         pending = [root]
         while pending:
@@ -194,14 +196,18 @@ def fingerprint(paths, skip=(), info=None):
                 continue
             if path.is_symlink():
                 result[str(path)] = 'link:' + os.readlink(path)
-            elif path.is_dir():
-                pending += sorted(path.iterdir())
+                if not info or info.parent not in path.parents:
+                    continue
+            if path.is_dir():
+                if path.resolve() not in entered:  # links may lead in a circle
+                    entered.add(path.resolve())
+                    pending += sorted(path.iterdir())
             elif path.parent == info and re.fullmatch(r'refs(_[A-Za-z0-9]{6})?', path.name):
                 continue
             elif path.is_file():
-                result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+                result[str(path)] = result.get(str(path), '') + hashlib.sha256(path.read_bytes()).hexdigest()
             elif path.exists():
-                result[str(path)] = 'other'
+                result[str(path)] = result.get(str(path), '') + 'other'
     return result
 
 

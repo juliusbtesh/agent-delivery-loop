@@ -932,7 +932,15 @@ class CustodyTests(Project):
                 before = seal()
                 (common / name).rename(self.root / name)
                 (common / name).symlink_to(self.root / name)
+                before, linked = seal(), before
+                self.assertNotEqual(before, linked)
+                (self.root / name / 'part').write_text('changed behind the link')
                 self.assertNotEqual(seal(), before)
+                before = seal()
+                (self.root / name / 'refs_a1B2c3').touch()
+                self.assertEqual(seal() == before, name == 'info')  # the same rule holds behind the link
+                (self.root / name / 'loop').symlink_to(self.root / name)
+                seal()
 
     def test_git_may_make_its_info_folder(self):
         common = self.repo / '.git'
