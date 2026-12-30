@@ -8,7 +8,7 @@
 - Antigravity is refused when it asks to leave its sandbox, so the session carries on. It runs with a config folder of its own (under `~/.config/adl-agy`, removed afterwards) that it cannot write, linked to your hooks and skills. Your other Antigravity settings are not passed on: saved permission grants can let a command leave the sandbox, and MCP servers, plugins and sidecars run outside it. The refused request is recorded without its command. A session that ran commands without that guard is not used.
 - Git tidying up in the background during or after a session no longer holds the task, as a changed Git file or as a process left running. It is turned off for ADL's own Git commands and in sessions and checks; your Git settings are not changed.
 - Project checks can no longer read your home folder, your environment variables or, on macOS, the keychain. A check that needs a tool folder that is not on `PATH` needs it listed in `~/.config/check-folders`.
-- A request a provider denied is recorded with its command (`denied_requests`, `blocked_requests`).
+- A request a provider denied is recorded with its command (`denied_requests`).
 
 ## 4.0.0
 
