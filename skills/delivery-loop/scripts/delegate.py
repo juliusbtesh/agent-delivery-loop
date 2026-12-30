@@ -43,11 +43,11 @@ import traceback
 from uuid import uuid4
 
 
-def _sibling(name, folder=None):
+def _sibling(name):
     # Load the exact file beside this one, also when the benchmark imports this launcher by path.
     path = Path(__file__).resolve().parent / name
     title = 'adl_' + hashlib.sha256(str(path).encode()).hexdigest()  # another checkout's files are other modules
-    spec = importlib.util.spec_from_file_location(title, path, submodule_search_locations=folder and [str(path.parent)])
+    spec = importlib.util.spec_from_file_location(title, path)
     module = sys.modules[title] = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -55,7 +55,7 @@ def _sibling(name, folder=None):
 
 review = _sibling('review.py')
 checks = _sibling('checks.py')
-providers = _sibling('providers/__init__.py', folder=True)
+providers = _sibling('providers/__init__.py')
 shared = providers.shared
 
 ROLES = ('implement', 'audit')
