@@ -1150,6 +1150,43 @@ class SandboxTests(Project):
         self.assertFalse(home.is_relative_to(Path(tempfile.gettempdir()).resolve()))
         self.assertFalse((home / 'config/hooks.json').is_symlink())
 
+    def test_the_guard_is_not_in_the_cache_folder_that_antigravity_writes(self):
+        self.assertFalse(delegate.guard_base().is_relative_to(Path.home() / '.cache'))
+        delegate.check_writable(delegate.open_task(str(self.tree), 'task'), [str(Path.home() / '.cache/some-tool')])
+
+    def test_the_guard_refuses_every_request_it_does_not_know_to_be_harmless(self):
+        log = self.root / 'seen.jsonl'
+        for name, args, refused in (
+                ('run_command', {'CommandLine': 'make'}, False),
+                ('run_command', {'CommandLine': 'make', 'BypassSandbox': False}, False),
+                ('run_command', {'CommandLine': 'echo sandbox', 'Cwd': '/x'}, False),
+                ('run_command', {'CommandLine': 'make', 'BypassSandbox': True}, True),
+                ('run_command', {'CommandLine': 'make', 'BypassSandbox': 1}, True),
+                ('run_command', {'CommandLine': 'make', 'bypass_sandbox': True}, True),
+                ('run_command', {'CommandLine': 'make', 'SandboxMode': 'off'}, True),
+                ('run_command', {'CommandLine': 'make', 'RequestedPermissions': ['all']}, True),
+                ('run_command', 'make', True),
+                ('ask_permission', {}, True)):
+            with self.subTest(name=name, args=args):
+                log.write_text('')
+                call = json.dumps({'toolCall': {'name': name, 'args': args}})
+                done = subprocess.run([sys.executable, '-I', '-c', delegate.GUARD, str(log)], input=call,
+                                      capture_output=True, text=True, check=True)
+                self.assertEqual(json.loads(done.stdout).get('decision') == 'deny', refused)
+                self.assertEqual(json.loads(log.read_text())['refused'], refused)
+
+    def test_servers_and_plugins_that_run_outside_the_sandbox_are_left_out(self):
+        fake = self.root / 'home'
+        (fake / '.gemini/config/plugins/mine').mkdir(parents=True)
+        (fake / '.gemini/config/mcp_config.json').write_text('{}')
+        (fake / '.gemini/config/config.json').write_text(json.dumps(
+            {'userSettings': {'kept': 1}, 'plugins': {'mine': {}}, 'sidecars': {'mine': {}}}))
+        with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
+            home = delegate.make_guard()
+        self.assertEqual(sorted(path.name for path in (home / 'config').iterdir()),
+                         ['config.json', 'hooks.json', 'seen.jsonl', 'skills'])
+        self.assertEqual(json.loads((home / 'config/config.json').read_text()), {'userSettings': {'kept': 1}})
+
     def test_the_private_folder_still_has_the_users_skills(self):
         fake = self.root / 'home'
         (fake / '.agents/skills/delivery-implement').mkdir(parents=True)

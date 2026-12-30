@@ -90,8 +90,11 @@ SANDBOX_RULE = ('Work inside your sandbox. Never ask to leave it, turn it off or
 # Antigravity can ask to run a command outside its sandbox, which a non-interactive session cannot answer. It
 # is given a config folder of its own holding a hook that refuses the request, so the session carries on. The
 # session cannot write that folder, and the hook is the command line itself, so there is no script to replace.
-GUARD = ("import json,os,sys;c=json.load(sys.stdin).get('toolCall') or {};a=c.get('args') or {};n=c.get('name');"
-         "asked=n!='run_command' or str(a.get('BypassSandbox','')).lower()=='true';"
+# Only a command that says nothing about the sandbox, or that it stays inside, is let through.
+GUARD = ("import json,os,re,sys;c=json.load(sys.stdin).get('toolCall') or {};a=c.get('args') or {};n=c.get('name');"
+         "odd=not isinstance(a,dict);a={} if odd else a;"
+         "asked=odd or n!='run_command' or a.get('BypassSandbox') not in (None,False,'','false','False') or "
+         "any(k!='BypassSandbox' and re.search('(?i)sandbox|permission|privilege|escalat',k) for k in a);"
          "f=os.open(sys.argv[1],os.O_WRONLY|os.O_APPEND|os.O_NOFOLLOW);"
          "os.write(f,(json.dumps({'tool':n,'refused':asked,'command':str(a.get('CommandLine',''))[:500]})+chr(10))"
          ".encode());print(json.dumps({'decision':'deny','reason':'Leaving the sandbox or widening permissions is not "
@@ -901,7 +904,7 @@ def role_prompt(role, instruction, state, ctx=None):
 
 
 def guard_base():
-    return Path.home() / '.cache' / 'adl-agy'
+    return Path.home() / '.config' / 'adl-agy'  # Antigravity's own sandbox opens ~/.cache
 
 
 def user_hooks():
@@ -926,7 +929,8 @@ def guard_hooks(home):
 
 def make_guard():
     """A new Antigravity config folder holding the guard and links to the user's own settings and skills. Not
-    under a temporary folder, which sessions write."""
+    under a temporary folder, which sessions write. MCP servers, plugins and sidecars run outside the sandbox, where a session
+    could use them to do what it may not, so they are left out."""
     base = guard_base()
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     found = base.lstat()
@@ -935,9 +939,14 @@ def make_guard():
     home = Path(tempfile.mkdtemp(prefix='agy-', dir=base)).resolve()
     (home / 'config').mkdir()
     user = Path.home() / '.gemini' / 'config'
-    for name in ('config.json', 'mcp_config.json', 'plugins'):
-        if (user / name).exists():
-            (home / 'config' / name).symlink_to(user / name)
+    try:  # its other parts turn on plugins and sidecars
+        settings = json.loads((user / 'config.json').read_bytes()).get('userSettings') or {}
+    except FileNotFoundError:
+        settings = {}
+    except (OSError, ValueError, AttributeError) as exc:
+        raise Blocked('~/.gemini/config/config.json cannot be read, so Antigravity is not launched without your '
+                      'settings') from exc
+    (home / 'config' / 'config.json').write_text(json.dumps({'userSettings': settings}))
     (home / 'config' / 'skills').mkdir()
     for folder in (user / 'skills', Path.home() / '.agents' / 'skills'):
         for skill in sorted(folder.iterdir()) if folder.is_dir() else []:
