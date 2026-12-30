@@ -99,7 +99,7 @@ def _approved(homes):
 def _link(private, homes, folders):
     """Show these folders at their usual place in the check's home, where tools look for them."""
     for name, path in sorted(folders.items()):
-        for home in homes:
+        for home in (os.path.expanduser('~'), *homes):  # the first may be a link to one of the others
             place = Path(private, os.path.relpath(name, home))
             if _inside(name, home) and not os.path.lexists(place) and place.parent.resolve() == place.parent:
                 place.parent.mkdir(parents=True, exist_ok=True)

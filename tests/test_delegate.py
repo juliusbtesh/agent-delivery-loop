@@ -717,7 +717,9 @@ class CheckTests(Project):
         (home / '.rustup').symlink_to(rust)
         (home / 'bin').symlink_to(tools)
         (home / '.config/check-folders').write_text('~/.rustup\n')
-        caller = {'HOME': str(home), 'PATH': str(home / 'bin'), 'API_KEY': 'x', 'GIT_CONFIG_COUNT': '1',
+        alias = self.root / 'alias'
+        alias.symlink_to(home)
+        caller = {'HOME': str(alias), 'PATH': str(home / 'bin'), 'API_KEY': 'x', 'GIT_CONFIG_COUNT': '1',
                   'GIT_CONFIG_KEY_0': 'http.extraheader', 'GIT_CONFIG_VALUE_0': 'secret'}
         with unittest.mock.patch.object(delegate.checks.os, 'access', return_value=False), \
                 unittest.mock.patch.object(delegate.checks.shutil, 'which', return_value='/usr/bin/bwrap'), \
