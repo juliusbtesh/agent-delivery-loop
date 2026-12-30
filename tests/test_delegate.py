@@ -1,6 +1,7 @@
 """delivery-loop's provider launcher, exercised with stand-in provider CLIs (no inference).
 
 Each group of tests covers one kind of failure as a whole, not one case of it."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -710,25 +711,37 @@ class CheckTests(Project):
 
     def test_bubblewrap_checks_see_no_host_sockets_or_home(self):
         home, private = self.root / 'home', self.root / 'private'
-        for folder in (home / '.config', home / '.rust', private):
+        rust, tools = home / 'toolchains/rust', home / 'tools/bin'
+        for folder in (home / '.config', rust, tools, private):
             folder.mkdir(parents=True)
-        (home / '.config/check-folders').write_text('~/.rust\n')
+        (home / '.rustup').symlink_to(rust)
+        (home / 'bin').symlink_to(tools)
+        (home / '.config/check-folders').write_text('~/.rustup\n')
+        caller = {'HOME': str(home), 'PATH': str(home / 'bin'), 'API_KEY': 'x', 'GIT_CONFIG_COUNT': '1',
+                  'GIT_CONFIG_KEY_0': 'http.extraheader', 'GIT_CONFIG_VALUE_0': 'secret'}
         with unittest.mock.patch.object(delegate.checks.os, 'access', return_value=False), \
                 unittest.mock.patch.object(delegate.checks.shutil, 'which', return_value='/usr/bin/bwrap'), \
-                unittest.mock.patch.dict(os.environ, {'HOME': str(home), 'API_KEY': 'x'}):
-            command, confinement = delegate.checks.confine(['true'], self.tree, [self.repo / '.git'], private)
+                unittest.mock.patch.dict(os.environ, caller):
+            command, confinement, env = delegate.checks.confine(['true'], self.tree, [self.repo / '.git'], private)
+            session = delegate.session_environment('x', env)
         self.assertEqual(confinement, 'bwrap')
-        self.assertEqual(command[command.index('API_KEY') - 1], '-u')
-        self.assertLess(command.index('API_KEY'), command.index('/usr/bin/bwrap'))
+        self.assertNotIn('API_KEY', session)
+        self.assertNotIn('secret', session.values())
+        self.assertEqual(session['GIT_CONFIG_COUNT'], '2')
+        self.assertEqual(session['GIT_CONFIG_KEY_0'], 'maintenance.auto')
+        self.assertEqual(session['GIT_CONFIG_KEY_1'], 'gc.auto')
         after = lambda flag: [command[i + 1] for i, part in enumerate(command) if part == flag]
         self.assertEqual(after('--tmpfs')[:2], ['/tmp', '/run'])
         self.assertIn(str(home), after('--tmpfs'))
-        self.assertIn(str(home / '.rust'), after('--ro-bind'))
+        self.assertIn(str(rust), after('--ro-bind'))
+        self.assertEqual((private / '.rustup').resolve(), rust)
+        self.assertIn(str(tools), after('--ro-bind'))
+        self.assertEqual(env['PATH'], str(tools))
         self.assertEqual(after('--bind'), [str(self.tree), str(private)])
         # Later mounts win: the worktree and repository may themselves live under /tmp or the home folder.
         last = max(i for i, part in enumerate(command) if part == '--tmpfs')
         self.assertGreater(command.index('--bind'), last)
-        self.assertGreater(command.index(str(home / '.rust')), last)
+        self.assertGreater(command.index(str(rust)), last)
 
     def test_checks_that_change_the_work_are_refused(self):
         self.list_checks({'name': 'tests', 'run': 'echo formatted >> app.txt'})
@@ -941,6 +954,33 @@ class CustodyTests(Project):
                 self.assertEqual(seal() == before, name == 'info')  # the same rule holds behind the link
                 (self.root / name / 'loop').symlink_to(self.root / name)
                 seal()
+
+    def test_a_path_has_one_fingerprint_and_a_link_includes_its_target(self):
+        info = self.repo / '.git/info'
+        file, link = info / 'data', info / 'link'
+        file.write_bytes(b'data')
+        digest = hashlib.sha256(b'data').hexdigest()
+        look = lambda: delegate.fingerprint([info, file], info=info)
+        link.symlink_to(file)
+        before = look()
+        link.unlink()
+        link.symlink_to(str(file) + digest)
+        with self.subTest('dangling link'):
+            self.assertNotEqual(look(), before)
+        self.assertEqual(before[str(file)], digest)
+
+    def test_only_shared_git_settings_links_are_followed(self):
+        common = self.repo / '.git'
+        own = common / 'worktrees/task'
+        target = self.root / 'target'
+        links = [own / 'config.worktree', self.tree / '.git', common / 'info/team']
+        (self.tree / '.git').unlink()
+        for path in links:
+            path.symlink_to(target)
+        before = delegate.fingerprint(links, info=common / 'info')
+        target.write_text('changed')
+        after = delegate.fingerprint(links, info=common / 'info')
+        self.assertEqual([path for path in links if before[str(path)] != after[str(path)]], [links[-1]])
 
     def test_git_may_make_its_info_folder(self):
         common = self.repo / '.git'
@@ -1186,22 +1226,25 @@ class SandboxTests(Project):
     def test_the_users_settings_and_what_runs_outside_the_sandbox_are_left_out(self):
         fake = self.root / 'home'
         (fake / '.gemini/config/plugins/mine').mkdir(parents=True)
-        (fake / '.agents/skills/one').mkdir(parents=True)
+        for name in ('one', 'not-a-skill'):
+            (fake / '.agents/skills' / name).mkdir(parents=True)
+        (fake / '.agents/skills/one/SKILL.md').touch()
         (fake / '.gemini/config/mcp_config.json').write_text('{}')
         (fake / '.gemini/config/config.json').write_text(json.dumps(
-            {'userSettings': {'globalPermissionGrants': {'allow': ['command(*)']}},
+            {'userSettings': {'globalPermissionGrants': {'allow': ['command(*)'], 'deny': ['read_file(/x)']}},
              'plugins': {'mine': {}}, 'sidecars': {'mine': {}}}))
         with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
             home = delegate.make_guard()
         self.assertEqual(sorted(path.name for path in (home / 'config').iterdir()),
                          ['config.json', 'hooks.json', 'seen.jsonl', 'skills'])
         self.assertEqual(json.loads((home / 'config/config.json').read_text()), {'userSettings': {
-            'globalPermissionGrants': {'allow': [f'read_file({home}/config/skills)',
+            'globalPermissionGrants': {'deny': ['read_file(/x)'], 'allow': [f'read_file({home}/config/skills)',
                                                  f'read_file({(fake / ".agents/skills/one").resolve()})']}}})
 
     def test_the_private_folder_still_has_the_users_skills(self):
         fake = self.root / 'home'
         (fake / '.agents/skills/delivery-implement').mkdir(parents=True)
+        (fake / '.agents/skills/delivery-implement/SKILL.md').touch()
         with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
             home = delegate.make_guard()
         self.assertTrue((home / 'config/skills/delivery-implement').is_dir())
@@ -1229,13 +1272,19 @@ class SandboxTests(Project):
     def test_the_users_own_hooks_still_run(self):
         fake = self.root / 'home'
         (fake / '.gemini/config').mkdir(parents=True)
-        (fake / '.gemini/config/hooks.json').write_text(json.dumps({'mine': {'PreToolUse': []}}))
+        hooks = fake / '.gemini/config/hooks.json'
         with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
-            home = delegate.make_guard()
-            self.assertEqual(sorted(json.loads((home / 'config/hooks.json').read_text())), ['adl-sandbox', 'mine'])
-            (fake / '.gemini/config/hooks.json').write_text('not json')
+            hooks.write_text('not json')
             with self.assertRaises(delegate.Blocked):
                 delegate.make_guard()
+            self.assertEqual(list(delegate.guard_base().iterdir()), [])
+            hooks.write_text(json.dumps({'mine': {'PreToolUse': []}}))
+            home = delegate.make_guard()
+            self.assertEqual(sorted(json.loads((home / 'config/hooks.json').read_text())), ['adl-sandbox', 'mine'])
+            hooks.write_text('not json')
+            with self.assertRaises(delegate.Blocked):
+                delegate.make_guard()
+            self.assertEqual(list(delegate.guard_base().iterdir()), [home])
 
     def test_a_command_that_cannot_be_counted_is_not_trusted(self):
         home = delegate.make_guard()
@@ -1295,6 +1344,8 @@ class SandboxTests(Project):
 
 class PlatformTests(unittest.TestCase):
     def test_native_windows_is_refused_before_anything_is_pinned_or_launched(self):
+        with unittest.mock.patch.dict(sys.modules, pwd=None):
+            delegate = load_launcher()
         delegate.check_platform('posix')
         with self.assertRaisesRegex(delegate.Blocked, 'macOS, Linux or WSL, not on native Windows'):
             delegate.check_platform('nt')

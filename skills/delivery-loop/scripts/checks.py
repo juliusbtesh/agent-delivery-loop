@@ -9,7 +9,6 @@ own network unless the committed entry says "network": true."""
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import shutil
 import subprocess
@@ -56,6 +55,7 @@ def parse(data):
 
 def _homes():
     """The user's home folders, an inner one first: the one the environment names and the account's own."""
+    import pwd
     found = {os.path.realpath(path) for path in (os.path.expanduser('~'), pwd.getpwuid(os.getuid()).pw_dir)}
     return sorted((path for path in found if path != '/' and os.path.isdir(path)), key=len, reverse=True)
 
@@ -81,26 +81,27 @@ def _tools(homes):
 
 
 def _approved(homes):
-    """The folders in a home that the user lets every check read."""
-    found = set()
+    """The names the user approved and the folders they lead to."""
+    found = {}
     listed = Path(os.path.expanduser(APPROVED))
     for line in listed.read_text().splitlines() if listed.is_file() else ():
         line = line.strip()
         if line and not line.startswith('#'):
-            path = os.path.realpath(os.path.expanduser(line))
-            if not os.path.isabs(os.path.expanduser(line)) or any(_inside(home, path) for home in homes):
+            name = os.path.expanduser(line)
+            path = os.path.realpath(name)
+            if not os.path.isabs(name) or any(_inside(home, path) for home in homes):
                 raise Invalid(f'{APPROVED} lists {line}, which is not a folder inside the home folder; name the '
                               'narrower folder a check needs')
-            found.add(path)
+            found[os.path.abspath(name)] = path
     return found
 
 
 def _link(private, homes, folders):
     """Show these folders at their usual place in the check's home, where tools look for them."""
-    for path in sorted(folders):
+    for name, path in sorted(folders.items()):
         for home in homes:
-            place = Path(private, os.path.relpath(path, home))
-            if _inside(path, home) and not os.path.lexists(place):
+            place = Path(private, os.path.relpath(name, home))
+            if _inside(name, home) and not os.path.lexists(place) and place.parent.resolve() == place.parent:
                 place.parent.mkdir(parents=True, exist_ok=True)
                 place.symlink_to(path)
 
@@ -130,28 +131,28 @@ def _seatbelt_profile(writable, denied, homes, readable, network):
 
 
 def confine(command, tree, denied, private, extra_writable=(), network=False):
-    """(command, how it is confined). `private` is an empty folder that becomes the check's home. Raises Invalid
-    where this machine cannot confine it."""
+    """(command, how it is confined, environment). `private` is an empty folder that becomes the check's home.
+    Raises Invalid where this machine cannot confine it."""
     private = os.path.realpath(private)
     Path(private, '.gitconfig').write_text(GIT_SETTINGS)
     homes = _homes()
-    extra = [os.path.realpath(path) for path in extra_writable]
+    extra = {os.path.abspath(path): os.path.realpath(path) for path in extra_writable}
     approved = _approved(homes)
-    _link(private, homes, {*approved, *extra})
-    readable = sorted(path for path in _tools(homes) | approved if os.path.exists(path))
+    _link(private, homes, approved | extra)
+    readable = sorted(path for path in _tools(homes).union(approved.values()) if os.path.exists(path))
     temporary = {os.path.realpath(path) for path in (tempfile.gettempdir(), '/tmp')}
     denied = [os.path.realpath(path) for path in denied]
-    clean = ['/usr/bin/env', *(part for name in sorted(os.environ) if not VARIABLES.fullmatch(name)
-                               for part in ('-u', name)), f'HOME={private}']
+    env = {key: value for key, value in os.environ.items() if VARIABLES.fullmatch(key)}
+    env['HOME'] = private
     if os.access(SEATBELT, os.X_OK):
         probe = subprocess.run([SEATBELT, '-p', '(version 1)(allow default)', '/usr/bin/true'], capture_output=True)
         if probe.returncode == 0:
-            writable = [os.path.realpath(tree), private, *sorted(temporary), *extra]
+            writable = [os.path.realpath(tree), private, *sorted(temporary), *extra.values()]
             profile = _seatbelt_profile(writable, denied, homes, readable, network)
-            return [*clean, SEATBELT, '-p', profile, *command], 'sandbox-exec'
+            return [SEATBELT, '-p', profile, *command], 'sandbox-exec', env
         # macOS does not nest sandboxes: this exact refusal means the caller is already confined.
         if b'sandbox_apply: Operation not permitted' in probe.stderr:
-            return [*clean, *command], 'caller-sandbox'
+            return command, 'caller-sandbox', env
     bwrap = shutil.which('bwrap')
     if bwrap:
         # The host's temporary folders hold other programs' sockets, so a check gets an empty /tmp of its own.
@@ -166,12 +167,15 @@ def confine(command, tree, denied, private, extra_writable=(), network=False):
             args += ['--tmpfs', path]
         for path in readable:
             args += ['--ro-bind', path, path]
-        for path in (str(tree), private, *extra):
+        for path in (str(tree), private, *extra.values()):
             args += ['--bind', path, path]
         for path in denied:
             if os.path.exists(path):
                 args += ['--ro-bind', path, path]
         args += [] if network else ['--unshare-net']
-        return [*clean, *args, '--setenv', 'TMPDIR', '/tmp', '--chdir', str(tree), '--', *command], 'bwrap'
+        if 'PATH' in env:
+            env['PATH'] = os.pathsep.join(os.path.realpath(p) if os.path.isabs(p) else p
+                                         for p in env['PATH'].split(os.pathsep))
+        return [*args, '--setenv', 'TMPDIR', '/tmp', '--chdir', str(tree), '--', *command], 'bwrap', env
     raise Invalid('This machine cannot confine the project checks (no sandbox-exec or bwrap), and they run the '
                   'code under review. Install bubblewrap; nothing was run')

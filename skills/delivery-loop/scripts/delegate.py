@@ -127,9 +127,9 @@ def git_environment():
     return environment
 
 
-def session_environment(marker):
-    """What a session or check inherits: the caller's environment, with Git's housekeeping off."""
-    environment = dict(os.environ, **{SESSION_ENV: marker, 'GIT_NO_REPLACE_OBJECTS': '1'})
+def session_environment(marker, inherited=os.environ):
+    """Add the session marker and Git overrides after choosing what the session or check inherits."""
+    environment = dict(inherited, **{SESSION_ENV: marker, 'GIT_NO_REPLACE_OBJECTS': '1'})
     count = environment.get('GIT_CONFIG_COUNT') or '0'
     if count.isascii() and count.isdigit():  # added after the caller's own settings; Git itself refuses any other count
         for number, (key, value) in enumerate(NO_HOUSEKEEPING, int(count)):
@@ -161,11 +161,14 @@ def git_write_paths(common, own, branch):
     return [own, common / 'objects', common / folder, common / 'logs' / folder]
 
 
+def shared_paths(common):
+    return [common / name for name in ('config', 'config.worktree', 'commondir', 'hooks', 'info')]
+
+
 def protected_paths(state):
     """Files that decide which repository and configuration Git uses, and so what it may run."""
     common, own = state['git_common_dir'], state['git_dir']
-    return [common / 'config', common / 'config.worktree', common / 'commondir', common / 'hooks', common / 'info',
-            own / 'config.worktree', own / 'commondir', own / 'gitdir', state['tree'] / '.git']
+    return [*shared_paths(common), own / 'config.worktree', own / 'commondir', own / 'gitdir', state['tree'] / '.git']
 
 
 def watched(state):
@@ -184,30 +187,38 @@ def fingerprint(paths, skip=(), info=None):
     """Content of each path, and of every file below it, without running Git. A folder decides nothing by being
     there, only through the files in it or as a link elsewhere. In Git's info folder, the one file Git writes by
     itself is left out, with the name it writes it under first: a list of refs for web servers, which Git never
-    reads. Any other file there counts, since the repository's own configuration or hooks may lead to it. A link in the
-    Git folder counts with what it leads to; one outside it could be a session's, leading anywhere, and only counts
-    itself."""
+    reads. Only follow links in shared settings, hooks and info. A session can write both its worktree and
+    its own Git folder."""
     result, entered = {}, set()
+    shared = shared_paths(info.parent) if info else []
     for root in paths:
         pending = [root]
         while pending:
             path = pending.pop()
-            if path in skip:
+            if path in skip or str(path) in result:
                 continue
-            if path.is_symlink():
-                result[str(path)] = 'link:' + os.readlink(path)
-                if not info or info.parent not in path.parents:
-                    continue
+            link = os.readlink(path) if path.is_symlink() else None
+            if link and not any(path.is_relative_to(folder) for folder in shared):
+                result[str(path)] = 'link:' + link
+                continue
             if path.is_dir():
-                if path.resolve() not in entered:  # links may lead in a circle
-                    entered.add(path.resolve())
+                folder = path.resolve()
+                if folder not in entered:  # links may lead in a circle
+                    entered.add(folder)
                     pending += sorted(path.iterdir())
+                value = 'other' if link else None
             elif path.parent == info and re.fullmatch(r'refs(_[A-Za-z0-9]{6})?', path.name):
-                continue
+                value = None
             elif path.is_file():
-                result[str(path)] = result.get(str(path), '') + hashlib.sha256(path.read_bytes()).hexdigest()
+                value = hashlib.sha256(path.read_bytes()).hexdigest()
             elif path.exists():
-                result[str(path)] = result.get(str(path), '') + 'other'
+                value = 'other'
+            else:
+                value = 'missing' if link else None
+            if link:
+                result[str(path)] = 'link:' + json.dumps([link, value])
+            elif value:
+                result[str(path)] = value
     return result
 
 
@@ -622,10 +633,10 @@ def run_checks(state, snapshot, extra_writable=(), stop_with_parent=False):
         stem = records / f'checks-{state["launch_id"][:8]}-{number:02d}'
         started, home = time.time(), tempfile.mkdtemp(prefix='check-home-')
         try:
-            command, confinement = checks.confine(['/bin/sh', '-c', 'exec 2>&1\n' + check['run']], tree, denied,
-                                                  home, extra_writable, check['network'])
+            shell = ['/bin/sh', '-c', 'exec 2>&1\n' + check['run']]
+            command, confinement, env = checks.confine(shell, tree, denied, home, extra_writable, check['network'])
             code, output, survivors = run_session(command, state, check['timeout'], stem.with_suffix('.log'),
-                                                  stem.with_suffix('.stderr'), stop_with_parent)
+                                                  stem.with_suffix('.stderr'), stop_with_parent, env)
         except checks.Invalid as exc:
             raise Blocked(str(exc)) from exc
         finally:
@@ -933,31 +944,48 @@ def guard_hooks(home):
     return json.dumps(hooks)
 
 
+def guard_settings(readable):
+    """The private folder's config.json: leave to read the skills, without which Antigravity ends the session at the
+    first one, and what the user denies or wants to be asked about. What they allow stays out: it can let a command
+    run outside the sandbox."""
+    path = Path.home() / '.gemini' / 'config' / 'config.json'
+    try:
+        config = json.loads(path.read_bytes()) if os.path.lexists(path) else {}
+        grants = config.get('userSettings', {}).get('globalPermissionGrants', {})
+        kept = {name: grants[name] for name in ('deny', 'ask') if name in grants}
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        raise Blocked('~/.gemini/config/config.json cannot be read, so Antigravity is not launched without what '
+                      'you deny there') from exc
+    allow = [f'read_file({path})' for path in readable]
+    return json.dumps({'userSettings': {'globalPermissionGrants': {**kept, 'allow': allow}}})
+
+
 def make_guard():
     """A new Antigravity config folder holding the guard and links to the user's skills. Not under a temporary folder,
-    which sessions write. The user's settings stay out: they hold permission grants, which can let a command run
-    outside the sandbox, and turn on plugins, sidecars and MCP servers, which run outside it. The one grant a
-    session gets is to read the skills; without it Antigravity ends the session at the first skill."""
+    which sessions write. The user's other settings stay out: they turn on plugins, sidecars and MCP servers, which
+    run outside the sandbox."""
     base = guard_base()
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     found = base.lstat()
     if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o022:
         raise Blocked(f'{base} must be your own folder that only you can write')
     home = Path(tempfile.mkdtemp(prefix='agy-', dir=base)).resolve()
-    (home / 'config').mkdir()
-    user = Path.home() / '.gemini' / 'config'
-    skills = home / 'config' / 'skills'
-    skills.mkdir()
-    for folder in (user / 'skills', Path.home() / '.agents' / 'skills'):
-        for skill in sorted(folder.iterdir()) if folder.is_dir() else []:
-            link = skills / skill.name
-            if not link.is_symlink():
-                link.symlink_to(skill)
-    readable = [skills, *sorted({link.resolve() for link in skills.iterdir()})]
-    (home / 'config' / 'config.json').write_text(json.dumps(
-        {'userSettings': {'globalPermissionGrants': {'allow': [f'read_file({path})' for path in readable]}}}))
-    (home / 'config' / 'hooks.json').write_text(guard_hooks(home))
-    (home / 'config' / 'seen.jsonl').touch()
+    try:
+        skills = home / 'config' / 'skills'
+        skills.mkdir(parents=True)
+        for folder in (Path.home() / '.gemini' / 'config' / 'skills', Path.home() / '.agents' / 'skills'):
+            for skill in sorted(folder.iterdir()) if folder.is_dir() else []:
+                link = skills / skill.name
+                # Only a real skill: the session may read all that a link leads to.
+                if (skill / 'SKILL.md').is_file() and not link.is_symlink():
+                    link.symlink_to(skill)
+        readable = [skills, *sorted({link.resolve() for link in skills.iterdir()})]
+        (home / 'config' / 'config.json').write_text(guard_settings(readable))
+        (home / 'config' / 'hooks.json').write_text(guard_hooks(home))
+        (home / 'config' / 'seen.jsonl').touch()
+    except BaseException:
+        shutil.rmtree(home, ignore_errors=True)
+        raise
     return home
 
 
@@ -1273,14 +1301,14 @@ class Interrupted(BaseException):
     pass
 
 
-def run_session(command, state, timeout, out_path, err_path, stop_with_parent=False):
+def run_session(command, state, timeout, out_path, err_path, stop_with_parent=False, inherited=os.environ):
     # Run the provider session and stop everything it started, also when this launcher is interrupted.
     # Returns the exit status (None on timeout), its output as this launcher received it, which no other
     # process can rewrite, and the processes that survived. It returns only once nothing the session may have left
     # works in the worktree, or that has not ended in time: what such a process changes until then is there to be
     # compared, so no caller can compare too early.
     marker = state['launch_id']
-    environment = session_environment(marker)
+    environment = session_environment(marker, inherited)
     captured, started = bytearray(), time.time()
 
     def pump(source, target, keep):
