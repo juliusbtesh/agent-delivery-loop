@@ -45,3 +45,8 @@ Scope: presentation-only helper in `benchmarks/dashboard.py` and focused determi
 
 - Status: Ready
 - Outcome: the launcher is a generic core, and Claude, Codex and Antigravity are add-ons behind one simple interface (ADL 4.1). Behaviour is unchanged.
+
+### provider-shared-helpers
+
+- Status: Ready
+- Outcome: the three provider add-ons share one small module of generic helpers, and constants are constants. Behaviour is unchanged.
