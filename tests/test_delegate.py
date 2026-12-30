@@ -808,8 +808,7 @@ class CustodyTests(Project):
         self.ok('audit', mode='tidy')
         self.assertTrue((self.repo / '.git/info/refs').is_file())
 
-    def test_what_git_acts_on_is_compared_and_nothing_it_does_to_keep_itself_tidy(self):
-        # By what Git acts on, not by a list of names it is known to write.
+    def test_everything_is_compared_except_what_git_does_to_keep_itself_tidy(self):
         self.ok('implement')
         common, own = self.repo / '.git', self.repo / '.git/worktrees/task'
         state = {'git_common_dir': common, 'git_dir': own, 'slug': 'task', 'tree': self.tree}
@@ -822,12 +821,12 @@ class CustodyTests(Project):
                 self.git(self.repo, *command)
                 self.assertEqual(seal(), before)
         before = seal()
-        (info / 'written-by-a-later-git').write_text('x')
         (common / 'hooks/empty').mkdir(parents=True)
         self.assertEqual(seal(), before)
         for path in (*(common / name for name in ('config', 'config.worktree', 'commondir', 'hooks/pre-commit',
                                                   'info/attributes', 'info/exclude', 'info/grafts',
-                                                  'info/sparse-checkout', 'info/adl-probes/passed.json')),
+                                                  'info/sparse-checkout', 'info/adl-probes/passed.json',
+                                                  'info/team.cfg')),
                      own / 'config.worktree', own / 'commondir', own / 'gitdir', self.tree / '.git'):
             with self.subTest(path=path.name):
                 path.parent.mkdir(parents=True, exist_ok=True)

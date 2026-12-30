@@ -158,9 +158,6 @@ def git_write_paths(common, own, branch):
     return [own, common / 'objects', common / folder, common / 'logs' / folder]
 
 
-GIT_INFO = ('attributes', 'exclude', 'grafts', 'sparse-checkout')  # the files in its info folder that Git acts on
-
-
 def protected_paths(state):
     """Files that decide which repository and configuration Git uses, and so what it may run."""
     common, own = state['git_common_dir'], state['git_dir']
@@ -174,20 +171,17 @@ def watched(state):
     results = results_folder(state)
     ours = [task_path(state), *sorted(results.glob(f'{state["slug"]}--*.json')),
             *sorted((results / 'checks').glob(f'{state["slug"]}--*'))]
-    # Of Git's info folder, what Git acts on and what ADL and its callers keep there. Git writes other files in it for
-    # itself; none of those can change what Git does.
-    info = state['git_common_dir'] / 'info'
-    paths = [path for path in protected_paths(state) if path != info]
-    paths += [*(info / name for name in GIT_INFO), *sorted(info.glob('adl-*'))]
-    found = fingerprint([*ours, *paths], adl_folders(state))
+    found = fingerprint([*ours, *protected_paths(state)], adl_folders(state), state['git_common_dir'] / 'info')
     found.update({str(folder): 'link:' + os.readlink(folder)
-                  for folder in (info, *adl_folders(state), results / 'checks') if folder.is_symlink()})
+                  for folder in (*adl_folders(state), results / 'checks') if folder.is_symlink()})
     return found
 
 
-def fingerprint(paths, skip=()):
+def fingerprint(paths, skip=(), info=None):
     """Content of each path, and of every file below it, without running Git. A folder decides nothing by being
-    there, only through the files in it or as a link elsewhere."""
+    there, only through the files in it or as a link elsewhere. In Git's info folder, the one file Git writes by
+    itself is left out, with the name it writes it under first: a list of refs for web servers, which Git never
+    reads. Any other file there counts, since the repository's own configuration or hooks may lead to it."""
     result = {}
     for root in paths:
         pending = [root]
@@ -199,6 +193,8 @@ def fingerprint(paths, skip=()):
                 result[str(path)] = 'link:' + os.readlink(path)
             elif path.is_dir():
                 pending += sorted(path.iterdir())
+            elif path.parent == info and re.fullmatch(r'refs(_[A-Za-z0-9]{6})?', path.name):
+                continue
             elif path.is_file():
                 result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
             elif path.exists():
