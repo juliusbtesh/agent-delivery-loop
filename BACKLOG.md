@@ -40,3 +40,8 @@ Improve a human-facing, read-only delivery report helper in `benchmarks/dashboar
 Acceptance: a pure, non-mutating presentation function returns deterministic human-readable text with five separate lines (`Content verdict (independently evidenced)`, `Local closure`, `Integration`, `Review attempt`, `Dispatch round`); absent, empty, non-scalar, or boolean values render as `unknown/unobserved`; one fact is never inferred from another or from legacy `result`; review attempt and dispatch round remain distinct even when values differ or only one is present.
 
 Scope: presentation-only helper in `benchmarks/dashboard.py` and focused deterministic display tests in `benchmarks/tests/test_dashboard.py`. No changes to validation, parser acceptance, receipt schemas, permissions, authority, launchers, workflow control, execution, Git closure responsibility, integration actions, or legacy behavior.
+
+### provider-add-ons
+
+- Status: Ready
+- Outcome: the launcher is a generic core, and Claude, Codex and Antigravity are add-ons behind one simple interface (ADL 4.1). Behaviour is unchanged.
