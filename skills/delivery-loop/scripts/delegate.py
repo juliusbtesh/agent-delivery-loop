@@ -35,6 +35,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -42,21 +43,24 @@ import traceback
 from uuid import uuid4
 
 
-def _sibling(name):
+def _sibling(name, folder=None):
     # Load the exact file beside this one, also when the benchmark imports this launcher by path.
-    spec = importlib.util.spec_from_file_location(
-        'adl_' + name.replace('/', '_'), Path(__file__).resolve().parent.joinpath(name + '.py'))
-    module = importlib.util.module_from_spec(spec)
+    path = Path(__file__).resolve().parent / name
+    title = 'adl_' + hashlib.sha256(str(path).encode()).hexdigest()  # another checkout's files are other modules
+    spec = importlib.util.spec_from_file_location(title, path, submodule_search_locations=folder and [str(path.parent)])
+    module = sys.modules[title] = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-review = _sibling('review')
-checks = _sibling('checks')
+review = _sibling('review.py')
+checks = _sibling('checks.py')
+providers = _sibling('providers/__init__.py', folder=True)
+shared = providers.shared
 
 ROLES = ('implement', 'audit')
-PROVIDERS = {name: _sibling('providers/' + name) for name in ('claude', 'codex', 'antigravity')}
-PROVIDER_INTERFACE = ('settings_dirs', 'guarded_paths', 'sandbox_note', 'chat_session_env', 'skill_instruction',
+PROVIDERS = {name: getattr(providers, name) for name in ('claude', 'codex', 'antigravity')}
+PROVIDER_INTERFACE = ('SETTINGS_DIRS', 'SANDBOX_NOTE', 'CHAT_SESSION_ENV', 'guarded_paths', 'skill_instruction',
                       'prepare', 'command', 'observe', 'finish', 'cleanup')
 BRIDGE_ENV = 'ADL_DELEGATION_BRIDGE'
 DEFAULT_TIMEOUT = 1800
@@ -71,14 +75,14 @@ SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
 SETTLE = 10  # seconds a process may still work in the worktree before it counts as left running
 # Where agent CLIs look for settings, hooks, skills and servers they load by themselves.
 SHARED_AGENT_DIRS = ('.agents', '.agent')
-AGENT_DIRS = (*SHARED_AGENT_DIRS, *(name for mod in PROVIDERS.values() for name in mod.settings_dirs()))
+AGENT_DIRS = (*SHARED_AGENT_DIRS, *(name for mod in PROVIDERS.values() for name in mod.SETTINGS_DIRS))
 AGENT_FILES = ('.mcp.json',)
 # A task never runs on a branch other work is integrated or released from.
 SHARED_BRANCHES = ('main', 'master', 'trunk', 'development', 'develop', 'staging', 'production')
 STATUS_LINE = re.compile(r'[\s>*+_-]*status[\s*_]*:', re.I)
 CHECKBOX = re.compile(r'^(\s*(?:[-*+]|\d+\.)\s+\[)[ xX](\])')
 
-_SANDBOX_NOTES = [text for mod in PROVIDERS.values() if (text := mod.sandbox_note())]
+_SANDBOX_NOTES = [text for mod in PROVIDERS.values() if (text := mod.SANDBOX_NOTE)]
 _SANDBOX_EXTRA = f' ({"; ".join(_SANDBOX_NOTES)})' if _SANDBOX_NOTES else ''
 SANDBOX_RULE = (f'Work inside your sandbox. Never ask to leave it, turn it off or widen your permissions'
                 f'{_SANDBOX_EXTRA}: nobody is there to answer. If a check or command cannot run inside it, say '
@@ -93,8 +97,7 @@ def _provider(name):
         raise Blocked(f'Unknown provider {name!r}') from exc
 
 
-class Blocked(ValueError):
-    """The role could not be launched, or what it left needs a person."""
+Blocked = shared.Blocked
 
 
 class Unready(Blocked):
@@ -1192,7 +1195,7 @@ def chat_session(environment=os.environ):
     from another inherits the outer one's variables, so an outer one counts only when nothing else is there."""
     inner, outer = [], []
     for module in PROVIDERS.values():
-        key, is_inner = module.chat_session_env()
+        key, is_inner = module.CHAT_SESSION_ENV
         value = environment.get(key)
         if value:
             (inner if is_inner else outer).append(value)
@@ -1245,10 +1248,11 @@ def launch_agent(args, state, prompt, stem, resume=None):
     code, output, survivors = run_session(command, state, args.timeout, stem.with_suffix('.jsonl'),
                                           stem.with_suffix('.stderr'), args.stop_with_parent)
     refused, unguarded = provider.finish(context, output)
+    elapsed = round(time.time() - started, 1)
     observed = provider.observe(output, args.role)
     record = {'role': args.role, 'provider': args.provider, 'requested_model': args.model,
               'requested_effort': args.effort, 'worktree': str(state['tree']), 'branch': state['branch'],
-              'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': round(time.time() - started, 1),
+              'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': elapsed,
               'log': str(stem.with_suffix('.jsonl')), 'session': observed['session'],
               **{key: observed[key] for key in ('observed_model', 'skill_loaded', 'completed_turn',
                                                 'denied_actions', 'denied_requests')},

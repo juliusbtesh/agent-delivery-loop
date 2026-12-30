@@ -3,41 +3,15 @@ import json
 import re
 import shutil
 
-SESSION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,79}')
+from . import shared
 
-
-def _mapping(value):
-    return value if isinstance(value, dict) else {}
-
-
-def _one_line(value):
-    return ' '.join(str(value or '').split())[:500]
-
-
-def _rows(output):
-    for line in output.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            yield row
-
-
-def settings_dirs():
-    return ('.codex',)
+SETTINGS_DIRS = ('.codex',)
+SANDBOX_NOTE = ''
+CHAT_SESSION_ENV = ('CODEX_THREAD_ID', True)
 
 
 def guarded_paths():
     return ()
-
-
-def sandbox_note():
-    return ''
-
-
-def chat_session_env():
-    return ('CODEX_THREAD_ID', True)
 
 
 def skill_instruction(role):
@@ -62,12 +36,10 @@ def command(prompt, tree, writable, protected, model=None, effort=None, schema=N
 def observe(output, role):
     skill = 'delivery-' + role
     session, denied, requests, last = None, [], [], ''
-    for row in _rows(output):
+    for row in shared.rows(output):
         if session is None:
-            found = row.get('thread_id')
-            if isinstance(found, str) and SESSION_ID.fullmatch(found):
-                session = found
-        item = _mapping(row.get('item'))
+            session = shared.session_id(row.get('thread_id'))
+        item = shared.mapping(row.get('item'))
         if item.get('status') == 'declined':
             denied.append(str(item.get('type') or ''))
             requests.append((item.get('type'), item.get('command')))
@@ -78,7 +50,8 @@ def observe(output, role):
     skill_loaded = bool(re.search(rf'{skill}/SKILL\.md', '\n'.join(output.splitlines())))
     return {'session': session, 'observed_model': None, 'skill_loaded': skill_loaded, 'completed_turn': None,
             'denied_actions': sorted(set(filter(None, denied))),
-            'denied_requests': [{'action': _one_line(a), 'command': _one_line(c)} for a, c in requests][:10],
+            'denied_requests': [{'action': shared.one_line(a), 'command': shared.one_line(c)}
+                                for a, c in requests][:10],
             'final_message': last, 'final_answer': last}
 
 

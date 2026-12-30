@@ -1383,16 +1383,36 @@ class ProviderAddOnTests(unittest.TestCase):
     def test_each_provider_add_on_has_the_full_interface(self):
         import inspect
         self.assertEqual(tuple(delegate.PROVIDERS), PROVIDERS)
-        expected = {name: None for name in delegate.PROVIDER_INTERFACE}
+        constants = {name for name in delegate.PROVIDER_INTERFACE if name.isupper()}
+        expected_types = {name: None for name in constants}
+        expected_sigs = {name: None for name in delegate.PROVIDER_INTERFACE if name not in constants}
         for name, module in delegate.PROVIDERS.items():
             with self.subTest(provider=name):
-                for func_name in delegate.PROVIDER_INTERFACE:
-                    func = getattr(module, func_name, None)
-                    self.assertTrue(callable(func), f'{name}.{func_name} must be callable')
-                    sig = tuple(inspect.signature(func).parameters)
-                    if expected[func_name] is None:
-                        expected[func_name] = sig
-                    self.assertEqual(sig, expected[func_name], f'{name}.{func_name} signature mismatch')
+                for attr in delegate.PROVIDER_INTERFACE:
+                    value = getattr(module, attr)
+                    if attr in constants:
+                        self.assertFalse(callable(value), f'{name}.{attr} must be a constant')
+                        if expected_types[attr] is None:
+                            expected_types[attr] = type(value)
+                        self.assertIs(type(value), expected_types[attr], f'{name}.{attr} type mismatch')
+                    else:
+                        self.assertTrue(callable(value), f'{name}.{attr} must be callable')
+                        sig = tuple(inspect.signature(value).parameters)
+                        if expected_sigs[attr] is None:
+                            expected_sigs[attr] = sig
+                        self.assertEqual(sig, expected_sigs[attr], f'{name}.{attr} signature mismatch')
+
+    def test_provider_add_ons_raise_the_cores_blocked(self):
+        for name, module in delegate.PROVIDERS.items():
+            if hasattr(module, 'Blocked'):
+                self.assertIs(module.Blocked, delegate.Blocked, name)
+        with tempfile.TemporaryDirectory() as folder:
+            fake = Path(folder)
+            (fake / '.gemini/config').mkdir(parents=True)
+            (fake / '.gemini/config/hooks.json').write_text('not json')
+            with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
+                with self.assertRaises(delegate.Blocked):
+                    antigravity.guard_hooks(fake / 'g')
 
     def test_the_core_names_no_provider_except_in_its_table(self):
         import re

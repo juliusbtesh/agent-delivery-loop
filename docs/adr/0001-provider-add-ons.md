@@ -12,12 +12,14 @@ small file keeps the launcher easy to read and audit without changing behaviour.
 ## The interface
 
 Each file under `skills/delivery-loop/scripts/providers/` (`claude.py`, `codex.py`, `antigravity.py`) is loaded
-directly by path beside `delegate.py`, like `checks.py` and `review.py`, and exposes the same ten plain functions:
+directly by path beside `delegate.py`, like `checks.py` and `review.py`, sharing `providers/shared.py` for generic
+helpers (JSON lines, mapping/list checks, session ID validation, one-line formatting) and the single `Blocked`
+exception class. Each add-on exposes the same three module constants and seven plain functions:
 
-- `settings_dirs()` — worktree/home folder names holding the provider's settings (e.g. `('.claude',)`).
-- `guarded_paths()` — extra paths outside `settings_dirs()` that `--allow-write` may never expose.
-- `sandbox_note()` — optional provider-specific clause appended to `SANDBOX_RULE`, or `''`.
-- `chat_session_env()` — `(env_var_name, is_inner)` for identifying a chat review session.
+- `SETTINGS_DIRS` — tuple of worktree/home folder names holding the provider's settings (e.g. `('.claude',)`).
+- `SANDBOX_NOTE` — optional provider-specific clause appended to `SANDBOX_RULE`, or `''`.
+- `CHAT_SESSION_ENV` — `(env_var_name, is_inner)` tuple identifying a chat review session.
+- `guarded_paths()` — extra paths outside `SETTINGS_DIRS` that `--allow-write` may never expose.
 - `skill_instruction(role)` — instruction telling the session how to load `delivery-<role>`.
 - `prepare(state)` — per-role setup before launching an attempt, returning a provider context or `None`.
 - `command(prompt, tree, writable, protected, model=None, effort=None, schema=None, schema_json=None, resume=None,
@@ -32,7 +34,7 @@ provider names to loaded modules once in `PROVIDERS` and holds no provider-speci
 
 ## How to add a provider
 
-1. Create `skills/delivery-loop/scripts/providers/<name>.py` implementing the ten functions above.
+1. Create `skills/delivery-loop/scripts/providers/<name>.py` with the three constants and seven functions above.
 2. Add `'<name>'` to the `PROVIDERS` table in `skills/delivery-loop/scripts/delegate.py`.
 3. Add stand-in CLI coverage in `tests/test_delegate.py` and verify the interface and core-isolation tests pass.
 

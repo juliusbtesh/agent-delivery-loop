@@ -9,7 +9,12 @@ import stat
 import sys
 import tempfile
 
-SESSION_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,79}')
+from . import shared
+
+SETTINGS_DIRS = ('.gemini', '.antigravity', '.antigravitycli')
+SANDBOX_NOTE = 'for Antigravity, never set BypassSandbox'
+CHAT_SESSION_ENV = ('ANTIGRAVITY_CONVERSATION_ID', True)
+Blocked = shared.Blocked
 
 # Antigravity can ask to run a command outside its sandbox, which a non-interactive session cannot answer. It
 # is given a config folder of its own holding a hook that refuses the request, so the session carries on. The
@@ -24,32 +29,6 @@ GUARD = ("import json,os,re,sys;c=json.load(sys.stdin).get('toolCall') or {};a=c
          ".encode());print(json.dumps({'decision':'deny','reason':'Leaving the sandbox or widening permissions is not "
          "available. Say what could not run and carry on.'} if asked else {}))")
 GUARDED_TOOLS = ('run_command', 'ask_permission', 'ask_custom_permission')
-
-
-class Blocked(ValueError):
-    """Antigravity could not be launched safely under its sandbox guard."""
-
-
-def _mapping(value):
-    return value if isinstance(value, dict) else {}
-
-
-def _listed(value):
-    return value if isinstance(value, list) else []
-
-
-def _one_line(value):
-    return ' '.join(str(value or '').split())[:500]
-
-
-def _rows(output):
-    for line in output.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            yield row
 
 
 def guard_base():
@@ -123,8 +102,8 @@ def make_guard():
 
 def guard_report(home, output):
     """(requests the guard refused, why the session cannot be trusted or None)."""
-    ran = [(row.get('conversation_id'), step) for row in _rows(output)
-           for step in [_mapping(row.get('step_update'))] if step.get('tool_name') == 'run_command']
+    ran = [(row.get('conversation_id'), step) for row in shared.rows(output)
+           for step in [shared.mapping(row.get('step_update'))] if step.get('tool_name') == 'run_command']
     ran = [(step.get('conversation_id') or outer, step.get('step_index')) for outer, step in ran]
     if any(not isinstance(conversation, str) or type(index) is not int for conversation, index in ran):
         return [], 'Antigravity reported a command in a form that cannot be checked against the sandbox guard'
@@ -134,7 +113,7 @@ def guard_report(home, output):
         bad = hooks.is_symlink() or log.is_symlink() or log.stat().st_nlink != 1
         if bad or hooks.read_text() != guard_hooks(home):
             return [], 'The session changed the sandbox guard'
-        seen = [_mapping(json.loads(line)) for line in log.read_text().splitlines()]
+        seen = [shared.mapping(json.loads(line)) for line in log.read_text().splitlines()]
     except (OSError, ValueError):
         return [], 'The sandbox guard cannot be read back'
     if sum(row.get('tool') == 'run_command' for row in seen) < len(steps):
@@ -145,20 +124,8 @@ def guard_report(home, output):
             for row in seen if row.get('refused')][:10], None
 
 
-def settings_dirs():
-    return ('.gemini', '.antigravity', '.antigravitycli')
-
-
 def guarded_paths():
     return (guard_base().resolve(), user_hooks())
-
-
-def sandbox_note():
-    return 'for Antigravity, never set BypassSandbox'
-
-
-def chat_session_env():
-    return ('ANTIGRAVITY_CONVERSATION_ID', True)
 
 
 def skill_instruction(role):
@@ -193,23 +160,22 @@ def observe(output, role):
     skill = 'delivery-' + role
     session, model, completed = None, None, None
     denied, requests, last, structured = [], [], '', None
-    for row in _rows(output):
+    for row in shared.rows(output):
         if session is None:
-            found = row.get('conversation_id')
-            if isinstance(found, str) and SESSION_ID.fullmatch(found):
-                session = found
-        step = _mapping(row.get('step_update'))
+            session = shared.session_id(row.get('conversation_id'))
+        step = shared.mapping(row.get('step_update'))
         if step.get('state') == 'ERROR':
-            message = str(_mapping(_mapping(step.get('tool_info')).get('error')).get('message') or '')
+            message = str(shared.mapping(shared.mapping(step.get('tool_info')).get('error')).get('message') or '')
             asked = re.match(r'permission check failed for (\w+) "(.*?)": user denied', message, re.S)
             if asked:
                 requests.append(asked.groups())
         if row.get('event') == 'init':
-            model = _mapping(row.get('init')).get('model') or model
+            model = shared.mapping(row.get('init')).get('model') or model
         if row.get('event') == 'result':
-            result = _mapping(row.get('result'))
+            result = shared.mapping(row.get('result'))
             completed = result.get('status') in ('SUCCESS', 'OK')
-            denied += [str(_mapping(item).get('action') or '') for item in _listed(result.get('denied_actions'))]
+            denied += [str(shared.mapping(item).get('action') or '')
+                       for item in shared.listed(result.get('denied_actions'))]
             text = result.get('response')
             if isinstance(text, str) and text:
                 last = text
@@ -218,7 +184,8 @@ def observe(output, role):
     skill_loaded = bool(re.search(rf'{skill}/SKILL\.md', '\n'.join(output.splitlines())))
     return {'session': session, 'observed_model': model, 'skill_loaded': skill_loaded, 'completed_turn': completed,
             'denied_actions': sorted(set(filter(None, denied))),
-            'denied_requests': [{'action': _one_line(a), 'command': _one_line(c)} for a, c in requests][:10],
+            'denied_requests': [{'action': shared.one_line(a), 'command': shared.one_line(c)}
+                                for a, c in requests][:10],
             'final_message': last, 'final_answer': structured if structured is not None else last}
 
 
