@@ -621,7 +621,6 @@ def run_checks(state, snapshot, extra_writable=(), stop_with_parent=False):
                                               stem.with_suffix('.stderr'), stop_with_parent)
         check_protected(state)
         check_branches(state)
-        survivors = sorted({*survivors, *worktree_users(tree, started)})
         data = output.encode(errors='replace')
         log = folder / f'{number:02d}.log'
         write_owned(log, data)
@@ -1262,10 +1261,12 @@ class Interrupted(BaseException):
 def run_session(command, state, timeout, out_path, err_path, stop_with_parent=False):
     # Run the provider session and stop everything it started, also when this launcher is interrupted.
     # Returns the exit status (None on timeout), its output as this launcher received it, which no other
-    # process can rewrite, and the processes that survived.
+    # process can rewrite, and the processes that survived. It returns only once nothing the session may have left
+    # works in the worktree, or that has not ended in time: what such a process changes until then is there to be
+    # compared, so no caller can compare too early.
     marker = state['launch_id']
     environment = session_environment(marker)
-    captured = bytearray()
+    captured, started = bytearray(), time.time()
 
     def pump(source, target, keep):
         for chunk in iter(lambda: source.read1(65536), b''):
@@ -1318,6 +1319,7 @@ def run_session(command, state, timeout, out_path, err_path, stop_with_parent=Fa
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
+    survivors = sorted({*survivors, *worktree_users(state['tree'], started)})
     return code, bytes(captured).decode(errors='replace'), survivors
 
 
@@ -1422,7 +1424,6 @@ def launch_agent(args, state, prompt, stem, resume=None):
     started = time.time()
     code, output, survivors = run_session(command, state, args.timeout, stem.with_suffix('.jsonl'),
                                           stem.with_suffix('.stderr'), args.stop_with_parent)
-    survivors = sorted({*survivors, *worktree_users(state['tree'], started)})
     refused, unguarded = guard_report(guard, output) if guard else ([], None)
     record = {'role': args.role, 'provider': args.provider, 'requested_model': args.model,
               'requested_effort': args.effort, 'worktree': str(state['tree']), 'branch': state['branch'],

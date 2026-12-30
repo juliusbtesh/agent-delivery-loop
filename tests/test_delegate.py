@@ -861,6 +861,47 @@ class CustodyTests(Project):
             self.addCleanup(process.kill)
             self.assertEqual(delegate.worktree_users(self.tree, started), [process.pid] if left else [])
 
+    def outlast(self, seconds):
+        """Once a session or check has made ignored/go, a process it cannot be tied to works in the worktree for a
+        while and then changes Git's configuration."""
+        go, config = self.tree / 'ignored/go', self.repo / '.git/config'
+
+        def start():
+            while not go.exists():
+                time.sleep(0.05)
+            process = subprocess.Popen(['sh', '-c', f'sleep {seconds}; printf "[alias]\\n\\tx = status\\n" >> "$0"',
+                                        str(config)], cwd=self.tree, start_new_session=True)
+            self.addCleanup(lambda: process.poll() is None and os.killpg(process.pid, 9))
+            process.wait()
+        threading.Thread(target=start, daemon=True).start()
+
+    GO = 'mkdir -p ignored; touch ignored/go; sleep 1'
+
+    def test_what_a_process_changes_before_it_ends_is_seen_after_a_check(self):
+        for seconds, said in ((4, 'changed protected Git files'), (60, 'left processes running')):
+            with self.subTest(seconds=seconds):
+                self.setUp()
+                self.list_checks({'name': 'tests', 'run': self.GO, 'timeout': 30})
+                self.ok('implement')
+                self.outlast(seconds)
+                self.assertIn(said, self.blocked('audit')['reason'])
+                self.assertEqual((self.calls('audit'), self.results()), ([], []))
+
+    def test_a_session_is_not_over_while_a_process_works_in_the_worktree(self):
+        # So whoever ran it cannot compare too early, whatever it does next.
+        state = delegate.open_task(str(self.tree), 'task')
+        for seconds, left in ((4, False), (60, True)):
+            with self.subTest(seconds=seconds):
+                shutil.rmtree(self.tree / 'ignored', ignore_errors=True)
+                delegate.seal(state)
+                self.outlast(seconds)
+                code, _, survivors = delegate.run_session(['sh', '-c', self.GO], dict(state, launch_id='a' * 32), 30,
+                                                          self.tree / 'ignored/out', self.tree / 'ignored/err')
+                self.assertEqual((code, bool(survivors)), (0, left))
+                if not left:
+                    with self.assertRaisesRegex(delegate.Blocked, 'changed protected Git files'):
+                        delegate.check_protected(state)
+
     def test_git_housekeeping_is_off_and_the_callers_git_settings_are_kept(self):
         trace, home = self.root / 'trace', self.root / 'home'
         home.mkdir()
