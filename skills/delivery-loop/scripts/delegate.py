@@ -910,7 +910,7 @@ def role_prompt(role, instruction, state, ctx=None):
 
 
 def launch_command(provider, prompt, state, model=None, effort=None, extra_writable=(), schema=None, resume=None,
-                   guard=None):
+                   context=None):
     """A non-interactive session of the provider CLI, writing only to the task worktree, the Git data a
     commit on its branch needs and any extra directories the project's checks need."""
     tree = state['tree']
@@ -919,7 +919,7 @@ def launch_command(provider, prompt, state, model=None, effort=None, extra_writa
     protected = [str(path) for path in protected_paths(state)]
     shape = schema and json.dumps(review.SCHEMA, separators=(',', ':'))
     return _provider(provider).command(prompt, tree, writable, protected, model=model, effort=effort,
-                                       schema=schema, schema_json=shape, resume=resume, context=guard)
+                                       schema=schema, schema_json=shape, resume=resume, context=context)
 
 
 def observed_session(provider, log, role, output=None):

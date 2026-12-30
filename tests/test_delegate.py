@@ -1195,7 +1195,7 @@ class SandboxTests(Project):
         state = delegate.open_task(str(self.tree), 'task')
         home = antigravity.make_guard()
         self.addCleanup(shutil.rmtree, home, True)
-        agy = delegate.launch_command('antigravity', 'P', state, guard=home)
+        agy = delegate.launch_command('antigravity', 'P', state, context=home)
         self.assertEqual(agy[1:3], ['--gemini_dir', str(home)])
         self.assertNotIn(str(home), [agy[i + 1] for i, arg in enumerate(agy) if arg == '--add-dir'])
         self.assertFalse(home.is_relative_to(Path(tempfile.gettempdir()).resolve()))
