@@ -9,6 +9,7 @@
 - Git tidying up in the background during or after a session no longer holds the task, as a changed Git file or as a process left running. It is turned off for ADL's own Git commands and in sessions and checks; your Git settings are not changed.
 - Project checks can no longer read your home folder, your environment variables or, on macOS, the keychain. A check that needs a tool folder that is not on `PATH` needs it listed in `~/.config/check-folders`.
 - A request a provider denied is recorded with its command (`denied_requests`).
+- Antigravity can read, not write, the folders in `~/.config/check-folders`, so it can run checks whose tools are in your home folder.
 
 ## 4.1.0
 

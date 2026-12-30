@@ -1244,6 +1244,16 @@ class SandboxTests(Project):
             'globalPermissionGrants': {'deny': ['read_file(/x)'], 'allow': [f'read_file({home}/config/skills)',
                                                  f'read_file({(fake / ".agents/skills/one").resolve()})']}}})
 
+    def test_the_folders_opened_for_checks_can_be_read(self):
+        fake = self.root.resolve() / 'home'
+        (fake / 'tools/kit').mkdir(parents=True)
+        (fake / '.config').mkdir()
+        (fake / '.config/check-folders').write_text(f'# tools\n\n~/tools/kit\n~/missing\n{fake}\n{fake.parent}\n')
+        with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
+            home = antigravity.make_guard()
+        allowed = json.loads((home / 'config/config.json').read_text())['userSettings']['globalPermissionGrants']['allow']
+        self.assertEqual(allowed, [f'read_file({home}/config/skills)', f'read_file({fake}/tools/kit)'])
+
     def test_the_private_folder_still_has_the_users_skills(self):
         fake = self.root / 'home'
         (fake / '.agents/skills/delivery-implement').mkdir(parents=True)

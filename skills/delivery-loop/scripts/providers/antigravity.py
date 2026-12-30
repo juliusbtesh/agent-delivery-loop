@@ -71,6 +71,15 @@ def guard_settings(readable):
     return json.dumps({'userSettings': {'globalPermissionGrants': {**kept, 'allow': allow}}})
 
 
+def check_folders():
+    """The folders the user opened for project checks (~/.config/check-folders), as the checks read that list."""
+    home = Path.home().resolve()
+    listed = home / '.config' / 'check-folders'
+    lines = [line.strip() for line in listed.read_text().splitlines()] if listed.is_file() else []
+    folders = {Path(re.sub('^~(?=/)', str(home), line)).resolve() for line in lines if line.startswith(('~/', '/'))}
+    return {folder for folder in folders if folder.is_dir() and not home.is_relative_to(folder)}
+
+
 def make_guard():
     """A new Antigravity config folder holding the guard and links to the user's skills. Not under a temporary folder,
     which sessions write. The user's other settings stay out: they turn on plugins, sidecars and MCP servers, which
@@ -90,7 +99,8 @@ def make_guard():
                 # Only a real skill: the session may read all that a link leads to.
                 if (skill / 'SKILL.md').is_file() and not link.is_symlink():
                     link.symlink_to(skill)
-        readable = [skills, *sorted({link.resolve() for link in skills.iterdir()})]
+        # Its sandbox hides the home folder. This opens the checks' tool folders read-only, so a session can run them.
+        readable = [skills, *sorted({link.resolve() for link in skills.iterdir()} | check_folders())]
         (home / 'config' / 'config.json').write_text(guard_settings(readable))
         (home / 'config' / 'hooks.json').write_text(guard_hooks(home))
         (home / 'config' / 'seen.jsonl').touch()
