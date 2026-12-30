@@ -1,6 +1,6 @@
 # Agent Delivery Loop
 
-**4.1.0.** Hand over one task: a builder builds it, a fresh reviewer checks it, and passed work stays on its feature branch, ready for you. Models judge and code records, so nobody has to type an ID, round or commit exactly for reviewed work to count. See [what is new](#whats-new-in-40) and, coming from 3.x, [what changes for you](RELEASE.md#coming-from-3x).
+**4.1.0.** Hand over one task: a builder builds it, a fresh reviewer checks it, and passed work stays on its feature branch, ready for you. Models judge and code records, so nobody has to type an ID, round or commit exactly for reviewed work to count. See [what is new in 4.0](#whats-new-in-40), the [4.1.0 changes](CHANGELOG.md#410) and [how to move from 3.x](RELEASE.md#coming-from-3x).
 
 ## Try a synthetic handoff
 
@@ -37,7 +37,7 @@ To supply invented values directly, see the [offline reporting example](benchmar
 
 ## Release scope
 
-**4.1.0** covers one task from dispatch to an accepted commit on its feature branch, with separate builder and reviewer agents, the project's own checks, and one saved result. Integration and promotion are a separate skill that only acts where the project opts in. See [what was tested](RELEASE.md#tested-platforms), the [known limits](RELEASE.md#known-limits) and the [changelog](CHANGELOG.md).
+**4.1.0** covers one task from dispatch to an accepted commit on its feature branch, with separate builder and reviewer agents, the project's own checks, and one saved result. Your project handles integration and promotion separately. See [what was tested](RELEASE.md#tested-platforms), the [known limits](RELEASE.md#known-limits) and the [changelog](CHANGELOG.md).
 
 Nine portable [Agent Skills](https://agentskills.io/specification) for setting up a repository workflow, discovering worthwhile work, and moving a task from backlog to implementation to independent audit. An optional coordinator runs the handoff loop across separate agents.
 
@@ -48,7 +48,7 @@ delivery-loop coordinates dispatch → implement → audit → remediation or ac
 The accepted commit stays on its feature branch. ADL ends there.
 ```
 
-The skills preserve a small handoff protocol. The backlog and repository are the durable sources of truth. Dispatch, implementation summaries and audit records are working files in `.agent-delivery/dispatch/` of the task worktree so separate agent sessions can coordinate without copying a prompt through chat. Before a merged task's worktree is removed, the loop copies those files into the project's evidence directory (by default `.agent-delivery/evidence/` in the main checkout, ignored by Git) so the audit trail outlives the worktree.
+The skills preserve a small handoff protocol. The backlog and repository are the durable sources of truth. Dispatch, implementation summaries and audit records are working files in `.agent-delivery/dispatch/` of the task worktree so separate agent sessions can coordinate without copying a prompt through chat. When you ask to clean up a merged task, the loop copies those files into the project's evidence directory (by default `.agent-delivery/evidence/` in the main checkout, ignored by Git) so the audit trail outlives the worktree.
 
 ## Skills
 
@@ -131,6 +131,8 @@ Codex invokes the core skills as `$delivery-setup`, `$delivery-discover`, `$deli
 
 ## Use in a repository
 
+Use Git and Python 3.10 or newer for the loop. The installer also works with Python 3.9. For delegated roles, install and sign in to the selected provider's CLI. See [supported platforms](#supported-platforms).
+
 1. Obtain a local copy of this repository and keep it in place: the personal skill links point to it. From the `agent-delivery-loop` repository root, check the nine links for Codex and Claude Code, then install missing ones:
 
    ```sh
@@ -147,48 +149,9 @@ Codex invokes the core skills as `$delivery-setup`, `$delivery-discover`, `$deli
    ```
 2. Check the nine full skill names in each agent's skill inventory or in a fresh session. In Codex, check for the nine `delivery-*` skills. In Claude Code, check for the nine `/delivery-*` commands. The shorter `/backlog`, `/implement`, and `/audit` names require the optional aliases above. If discovery fails, point the agent at the relevant `skills/<name>/SKILL.md` file and check the installation path. Claude Code's personal skills apply to local projects on that machine; Claude cloud sessions do not load files from `~/.claude/skills`.
 3. Run `$delivery-setup` (or `/delivery-setup` in Claude Code) in the target folder. In an existing project, it inspects workflow documents, agent rules, skills, commands, and checks; it merges compatible rules and asks you to resolve material conflicts. In an empty folder, it asks what you want to build and turns the first agreed outcomes into specific tasks in `BACKLOG.md`. In either case, it creates or refreshes `AGENT_WORKFLOW.md`, one thin project-local `skills/project-delivery/SKILL.md`, relative links at `.agents/skills/project-delivery` and `.claude/skills/project-delivery`, and the `.agent-delivery/dispatch/` ignore rule. It also checks that both agents can find the nine reusable skills. These relative project links can be committed and work after cloning; personal links to this checkout are machine-specific. The task skills still work without these project files: each dispatch carries scope and checks.
-4. Follow the quick start below for individual handoffs or a coordinated loop. Setup and backlog editing can begin in an empty folder; dispatch needs a Git repository with an initial commit for a reliable feature-branch base.
+4. List required project checks in a committed [`ADL_CHECKS.json`](skills/delivery-loop/SKILL.md#project-checks) at the project root. Follow the quick start below for individual handoffs or a coordinated loop. Setup and backlog editing can begin in an empty folder; dispatch needs a Git repository with an initial commit for a reliable feature-branch base.
 
 The skills respect repository instructions such as `AGENTS.md` and the user's current request. `AGENT_WORKFLOW.md` is the canonical project configuration; the project-local skill points to it. The project-local skill links serve Codex and Claude Code; other agents need their own documented discovery path or the skill file supplied explicitly. A successful audit authorizes the local task commit by default, but setup alone does not. Pushes, deployments, publication, and access changes remain separate actions.
-
-### Upgrade from an earlier install
-
-Keep the earlier checkout where it is: rollback points the links back at it. Finish or pause active tasks, put the new version in its own folder, and run these from that folder.
-
-```sh
-python3 scripts/install.py --upgrade
-```
-
-```sh
-python3 scripts/install.py --upgrade --install
-```
-
-The first command only prints the plan. The second applies it, then prints the path of a rollback record in `~/.adl/`. Add `--claude-aliases` to also install any missing short commands. Start a new agent session afterwards and run the first command again; every line should read `OK` or `KEPT (custom)`.
-
-The upgrade covers every agent:
-
-- links in `~/.agents/skills/`, `~/.claude/skills/` and `$CODEX_HOME/skills/` (default `~/.codex/skills/`);
-- Antigravity's `~/.gemini/config/skills.json` entries that point at an ADL copy, and links in its skill folders;
-- links in any other agent's `~/.<agent>/skills/`, `~/.<agent>/<folder>/skills/` or `~/.config/<agent>/skills/`.
-
-For an agent installed later, or one that keeps skills elsewhere, add `--skills-dir <folder>` to the install, check or upgrade commands. Naming `--agent` limits the upgrade to that agent.
-
-It covers links that point into an Agent Delivery Loop copy, including links under your own names. A skills folder that is itself a link to an ADL copy is moved as one link (`REPOINT FOLDER`). If that folder also holds anything besides the ADL skills, it shows as `BLOCKED` so your own skills are not hidden. Old `backlog`, `implement` and `audit` skill links become command files. Unrelated skills and your own command files are kept.
-
-| Plan line | Meaning |
-| --- | --- |
-| `REPOINT`, `INSTALL`, `REMOVE LEGACY ALIAS`, `REWRITE`, `REPOINT FOLDER` | Will change |
-| `OK`, `KEPT (custom)`, `KEPT (not ADL)` | Left as is |
-| `BLOCKED` | Something else, or a broken link, sits where a skill belongs. Nothing at all is changed until you move it |
-| `UNVERIFIED` | An extra or alias entry that cannot be verified as ADL. The rest is upgraded, the entry stays, and the command exits nonzero |
-
-To roll back, run this with the record path the upgrade printed, then again with `--install`:
-
-```sh
-python3 scripts/install.py --rollback ~/.adl/upgrade-TIMESTAMP.json
-```
-
-Rollback changes nothing if any of those entries was edited after the upgrade. If an upgrade or rollback is interrupted, `--upgrade` refuses until you run `--rollback` with that record.
 
 ### Supported platforms
 
@@ -241,19 +204,62 @@ For ambiguous or consequential tasks, opt into an [optional fresh-eyes review](s
 
 Every task gets its own feature branch in its own new worktree, created directly beside the main checkout (for example `../<slug>`) unless the project's workflow names another place; the main checkout is never switched or used as the task tree. The integration branch is `development` unless the project's workflow names another. The backlog skill writes `.agent-delivery/dispatch/<slug>.md` with the branch, base commit, scope and checks. The implementer writes `<slug>.summary.md`. These working files stay local and ignored; accepted code, tests and backlog status are the durable record on the feature branch.
 
-What ADL saves lives in the repository's Git folder, where delegated sessions cannot write: the task's state in `adl-tasks/` and each review's plain result in `adl-results/`. A result records the task, base and reviewed commits, the verdict, findings, follow-ups with their reasons, the checks with their saved output, and the session IDs. Results are local to the clone.
+What ADL saves lives in the repository's Git folder, where delegated sessions cannot write: the task's state in `info/adl-tasks/` and each review's plain result in `info/adl-results/` under the common Git directory. A result records the task, base and reviewed commits, the verdict, findings, follow-ups with their reasons, the checks with their saved output, and the session IDs. Results are local to the clone.
 
 Accepted work stays on its feature branch. ADL does not merge or promote it: you, or whatever tool or process your project uses, decide where it goes.
 
+## Upgrade from an earlier install
+
+Keep the earlier checkout where it is: rollback points the links back at it. Finish or pause active tasks, put the new version in its own folder, and run these from that folder.
+
+```sh
+python3 scripts/install.py --upgrade
+```
+
+```sh
+python3 scripts/install.py --upgrade --install
+```
+
+The first command only prints the plan. The second applies it, then prints the path of a rollback record in `~/.adl/`. Add `--claude-aliases` to also install any missing short commands. Start a new agent session afterwards and run the first command again; check for `OK` on the ADL entries and review any conflicts.
+
+The upgrade covers every agent:
+
+- links in `~/.agents/skills/`, `~/.claude/skills/` and `$CODEX_HOME/skills/` (default `~/.codex/skills/`);
+- Antigravity's `~/.gemini/config/skills.json` entries that point at an ADL copy, and links in its skill folders;
+- links in any other agent's `~/.<agent>/skills/`, `~/.<agent>/<folder>/skills/` or `~/.config/<agent>/skills/`.
+
+For an agent installed later, or one that keeps skills elsewhere, add `--skills-dir <folder>` to the install, check or upgrade commands. Naming `--agent` limits the upgrade to that agent.
+
+It covers links that point into an Agent Delivery Loop copy, including links under your own names. A skills folder that is itself a link to an ADL copy is moved as one link (`REPOINT FOLDER`). If that folder also holds anything besides the ADL skills, it shows as `BLOCKED` so your own skills are not hidden. Old `backlog`, `implement` and `audit` skill links become command files. Unrelated skills and your own command files are kept.
+
+| Plan line | Meaning |
+| --- | --- |
+| `REPOINT`, `INSTALL`, `REMOVE LEGACY ALIAS`, `REWRITE`, `REPOINT FOLDER` | Will change |
+| `OK`, `KEPT (custom)`, `KEPT (not ADL)` | Left as is |
+| `BLOCKED` | Something else, or a broken link, sits where a skill belongs. Nothing at all is changed until you move it |
+| `UNVERIFIED` | An extra or alias entry that cannot be verified as ADL. The rest is upgraded, the entry stays, and the command exits nonzero |
+
+To roll back, run this with the record path the upgrade printed. Then repeat the command with `--install`.
+
+```sh
+python3 scripts/install.py --rollback ~/.adl/upgrade-TIMESTAMP.json
+```
+
+Rollback changes nothing if any of those entries was edited after the upgrade. If an upgrade or rollback is interrupted, `--upgrade` refuses until you run `--rollback` with that record.
+
+## Uninstall
+
+Remove the personal skill links and optional command files that came from ADL. Check their targets or contents first. If you used `--skills-dir`, check that folder too. For a Windows junction, remove the junction itself. If you registered ADL in Antigravity, also remove the entries pointing to this checkout from `~/.gemini/config/skills.json`. Remove the checkout after removing the links to it.
+
 ## Validate changes to this skill set
 
-Run `python3 -m unittest discover -s tests -v` from this repository. The installer tests use disposable home directories: they check that every source skill is installed, repeat installs are safe, agent selection and optional aliases work, and conflicting files, directories and links are preserved. Windows symlink-specific tests are skipped where privileges may be required; Windows junction behavior needs verification on Windows.
+Run `python3 -B -m unittest discover -s tests -v` from this repository. Set a Git identity for the test commits. The installer tests use disposable home directories: they check that every source skill is installed, repeat installs are safe, agent selection and optional aliases work, and conflicting files, directories and links are preserved. Windows symlink-specific tests are skipped where privileges may be required; Windows junction behavior needs verification on Windows.
 
-For skill instruction changes, commit them before benchmarking (the runner refuses to pin skills with local changes), run `python3 benchmarks/runner.py rehearse`, and also validate frontmatter and relative references, and exercise realistic requests in a disposable project. Include a small change that needs no new artifacts, an existing project with canonical docs, and unavailable diagram rendering. Report observed behavior and limits; valid Markdown alone does not establish that routing and scope decisions work.
+For skill instruction changes, validate frontmatter and relative references and exercise realistic requests in a disposable project. For benchmarks, use a clean skill revision or pass `--proposed-changes`. Run `python3 -B benchmarks/runner.py rehearse` with the [benchmark prerequisites](benchmarks/README.md). Include a small change that needs no new artifacts, an existing project with canonical docs, and unavailable diagram rendering. Report observed behavior and limits; valid Markdown alone does not establish that routing and scope decisions work.
 
 ## Benchmark the delivery workflow
 
-The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. The checklist scenario gives every agent the same one-line ADL invocation and puts the task and unattended owner policy in the sample repo. The wrapper scores browser behavior, observed core skill use, handoffs, the repeatable evaluation and local promotion while it records interruptions, timing and usage. The checklist verifies the actual local promotions and reports observed use of the promotion skill separately. The dashboard groups comparable runs by scenario, rubric, routing and ADL revision. Verify the harness offline with the scripted rehearsal before spending model quota.
+The [benchmark wrapper and local dashboard](benchmarks/README.md) measure an existing project delivery and a separate fresh-project setup. Some benchmark scenarios still ask for the retired promotion workflow. Use the guide for scenario requirements and the [release notes](RELEASE.md) for the tested scope. Verify the harness offline with the scripted rehearsal before spending model quota.
 
 ## Origin
 
