@@ -1145,7 +1145,7 @@ class SandboxTests(Project):
 
     def test_antigravity_is_refused_when_it_asks_and_the_request_is_recorded(self):
         reply = self.ok('implement', mode='ran,hooked', provider='antigravity')
-        self.assertEqual(reply['blocked_requests'], [{'action': 'run_command', 'command': 'make e2e'}])
+        self.assertEqual(reply['blocked_requests'], [{'action': 'run_command'}])
         self.assertEqual(reply['denied_actions'], [])
 
     def test_the_guard_is_where_no_session_is_allowed_to_write(self):
@@ -1181,19 +1181,23 @@ class SandboxTests(Project):
                 done = subprocess.run([sys.executable, '-I', '-c', delegate.GUARD, str(log)], input=call,
                                       capture_output=True, text=True, check=True)
                 self.assertEqual(json.loads(done.stdout).get('decision') == 'deny', refused)
-                self.assertEqual(json.loads(log.read_text())['refused'], refused)
+                self.assertEqual(json.loads(log.read_text()), {'tool': name, 'refused': refused})
 
-    def test_servers_and_plugins_that_run_outside_the_sandbox_are_left_out(self):
+    def test_the_users_settings_and_what_runs_outside_the_sandbox_are_left_out(self):
         fake = self.root / 'home'
         (fake / '.gemini/config/plugins/mine').mkdir(parents=True)
+        (fake / '.agents/skills/one').mkdir(parents=True)
         (fake / '.gemini/config/mcp_config.json').write_text('{}')
         (fake / '.gemini/config/config.json').write_text(json.dumps(
-            {'userSettings': {'kept': 1}, 'plugins': {'mine': {}}, 'sidecars': {'mine': {}}}))
+            {'userSettings': {'globalPermissionGrants': {'allow': ['command(*)']}},
+             'plugins': {'mine': {}}, 'sidecars': {'mine': {}}}))
         with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
             home = delegate.make_guard()
         self.assertEqual(sorted(path.name for path in (home / 'config').iterdir()),
                          ['config.json', 'hooks.json', 'seen.jsonl', 'skills'])
-        self.assertEqual(json.loads((home / 'config/config.json').read_text()), {'userSettings': {'kept': 1}})
+        self.assertEqual(json.loads((home / 'config/config.json').read_text()), {'userSettings': {
+            'globalPermissionGrants': {'allow': [f'read_file({home}/config/skills)',
+                                                 f'read_file({(fake / ".agents/skills/one").resolve()})']}}})
 
     def test_the_private_folder_still_has_the_users_skills(self):
         fake = self.root / 'home'

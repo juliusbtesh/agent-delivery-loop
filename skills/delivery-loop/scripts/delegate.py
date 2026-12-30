@@ -96,7 +96,7 @@ GUARD = ("import json,os,re,sys;c=json.load(sys.stdin).get('toolCall') or {};a=c
          "asked=odd or n!='run_command' or a.get('BypassSandbox') not in (None,False,'','false','False') or "
          "any(k!='BypassSandbox' and re.search('(?i)sandbox|permission|privilege|escalat',k) for k in a);"
          "f=os.open(sys.argv[1],os.O_WRONLY|os.O_APPEND|os.O_NOFOLLOW);"
-         "os.write(f,(json.dumps({'tool':n,'refused':asked,'command':str(a.get('CommandLine',''))[:500]})+chr(10))"
+         "os.write(f,(json.dumps({'tool':n,'refused':asked})+chr(10))"
          ".encode());print(json.dumps({'decision':'deny','reason':'Leaving the sandbox or widening permissions is not "
          "available. Say what could not run and carry on.'} if asked else {}))")
 GUARDED_TOOLS = ('run_command', 'ask_permission', 'ask_custom_permission')
@@ -934,9 +934,10 @@ def guard_hooks(home):
 
 
 def make_guard():
-    """A new Antigravity config folder holding the guard and links to the user's own settings and skills. Not
-    under a temporary folder, which sessions write. MCP servers, plugins and sidecars run outside the sandbox, where a session
-    could use them to do what it may not, so they are left out."""
+    """A new Antigravity config folder holding the guard and links to the user's skills. Not under a temporary folder,
+    which sessions write. The user's settings stay out: they hold permission grants, which can let a command run
+    outside the sandbox, and turn on plugins, sidecars and MCP servers, which run outside it. The one grant a
+    session gets is to read the skills; without it Antigravity ends the session at the first skill."""
     base = guard_base()
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     found = base.lstat()
@@ -945,20 +946,16 @@ def make_guard():
     home = Path(tempfile.mkdtemp(prefix='agy-', dir=base)).resolve()
     (home / 'config').mkdir()
     user = Path.home() / '.gemini' / 'config'
-    try:  # its other parts turn on plugins and sidecars
-        settings = json.loads((user / 'config.json').read_bytes()).get('userSettings') or {}
-    except FileNotFoundError:
-        settings = {}
-    except (OSError, ValueError, AttributeError) as exc:
-        raise Blocked('~/.gemini/config/config.json cannot be read, so Antigravity is not launched without your '
-                      'settings') from exc
-    (home / 'config' / 'config.json').write_text(json.dumps({'userSettings': settings}))
-    (home / 'config' / 'skills').mkdir()
+    skills = home / 'config' / 'skills'
+    skills.mkdir()
     for folder in (user / 'skills', Path.home() / '.agents' / 'skills'):
         for skill in sorted(folder.iterdir()) if folder.is_dir() else []:
-            link = home / 'config' / 'skills' / skill.name
+            link = skills / skill.name
             if not link.is_symlink():
                 link.symlink_to(skill)
+    readable = [skills, *sorted({link.resolve() for link in skills.iterdir()})]
+    (home / 'config' / 'config.json').write_text(json.dumps(
+        {'userSettings': {'globalPermissionGrants': {'allow': [f'read_file({path})' for path in readable]}}}))
     (home / 'config' / 'hooks.json').write_text(guard_hooks(home))
     (home / 'config' / 'seen.jsonl').touch()
     return home
@@ -982,7 +979,8 @@ def guard_report(home, output):
     if sum(row.get('tool') == 'run_command' for row in seen) < len(steps):
         return [], ('Antigravity ran commands without the sandbox guard, so it cannot be stopped from asking to '
                     'leave its sandbox; do not use it unattended with this version of agy')
-    return [{'action': str(row.get('tool')), 'command': one_line(row.get('command'))}
+    # Without the command, which may hold a secret and is in the session's own log.
+    return [{'action': str(row.get('tool'))}
             for row in seen if row.get('refused')][:10], None
 
 
