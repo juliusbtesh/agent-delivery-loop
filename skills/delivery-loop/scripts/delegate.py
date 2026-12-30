@@ -66,8 +66,13 @@ ASKS = 3  # the review, then two requests to restate an answer or finish the com
 CLAUDE_TOOLS = 'Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite'
 # Pre-approved without a path; Edit and Write are approved only inside the task worktree.
 CLAUDE_UNSCOPED_TOOLS = ('Bash', 'Glob', 'Grep', 'Read', 'Skill', 'TodoWrite')
+# Git tidies a repository up in the background after some commits, which would outlast the session or command that
+# set it off. Off for the launcher's own Git commands and in every session.
+NO_HOUSEKEEPING = (('maintenance.auto', 'false'), ('gc.auto', '0'))
 # The launcher's own Git commands never run repository hooks or an fsmonitor command.
-SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
+SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+            *(part for key, value in NO_HOUSEKEEPING for part in ('-c', f'{key}={value}')))
+SETTLE = 10  # seconds a process may still work in the worktree before it counts as left running
 # Where agent CLIs look for settings, hooks, skills and servers they load by themselves.
 AGENT_DIRS = ('.claude', '.codex', '.gemini', '.agents', '.agent', '.antigravity', '.antigravitycli')
 AGENT_FILES = ('.mcp.json',)
@@ -119,6 +124,17 @@ def git_environment():
     return environment
 
 
+def session_environment(marker):
+    """What a session or check inherits: the caller's environment, with Git's housekeeping off."""
+    environment = dict(os.environ, **{SESSION_ENV: marker, 'GIT_NO_REPLACE_OBJECTS': '1'})
+    count = environment.get('GIT_CONFIG_COUNT') or '0'
+    if count.isascii() and count.isdigit():  # added after the caller's own settings; Git itself refuses any other count
+        for number, (key, value) in enumerate(NO_HOUSEKEEPING, int(count)):
+            environment.update({f'GIT_CONFIG_KEY_{number}': key, f'GIT_CONFIG_VALUE_{number}': value})
+        environment['GIT_CONFIG_COUNT'] = str(int(count) + len(NO_HOUSEKEEPING))
+    return environment
+
+
 def git(tree, *args, check=True, repo=None, raw=False):
     """Run Git in the task worktree. After a session, pass the pre-launch state as repo: Git then uses the
     repository folders recorded before launch and never follows the worktree's .git file or commondir.
@@ -155,14 +171,16 @@ def watched(state):
     results = results_folder(state)
     ours = [task_path(state), *sorted(results.glob(f'{state["slug"]}--*.json')),
             *sorted((results / 'checks').glob(f'{state["slug"]}--*'))]
-    found = fingerprint([*ours, *protected_paths(state)], adl_folders(state))
+    found = fingerprint([*ours, *protected_paths(state)], adl_folders(state), state['git_common_dir'] / 'info')
     found.update({str(folder): 'link:' + os.readlink(folder)
                   for folder in (*adl_folders(state), results / 'checks') if folder.is_symlink()})
     return found
 
 
-def fingerprint(paths, skip=()):
-    """Content of each path (recursively for folders) without running Git."""
+def fingerprint(paths, skip=(), info=None):
+    """Content of each path (recursively for folders) without running Git. In Git's info folder, the list of refs
+    Git writes for web servers is left out, with the file it writes it to first: Git rewrites it whenever it
+    tidies up, in any program, and never reads it back, so it decides nothing."""
     result = {}
     for root in paths:
         pending = [root]
@@ -172,6 +190,8 @@ def fingerprint(paths, skip=()):
                 continue
             if path.is_symlink():
                 result[str(path)] = 'link:' + os.readlink(path)
+            elif path.parent == info and re.fullmatch(r'refs(_[A-Za-z0-9]{6})?', path.name) and not path.is_dir():
+                continue
             elif path.is_dir():
                 result[str(path)] = 'dir'
                 pending += sorted(path.iterdir())
@@ -1209,7 +1229,17 @@ class Session:
 
 def worktree_users(tree, since):
     # Processes started during the session that still work inside the worktree but could not be tied to it.
-    # They are reported, never stopped: they may not be ours.
+    # They are reported, never stopped: they may not be ours. One that ends by itself within a few seconds, such
+    # as Git tidying up after a commit, was not left running.
+    late = time.monotonic() + SETTLE
+    while True:
+        found = seen_in(tree, since)
+        if not found or time.monotonic() >= late:
+            return found
+        time.sleep(0.5)
+
+
+def seen_in(tree, since):
     if not system_tool('lsof'):
         return []
     done = subprocess.run([system_tool('lsof'), '-a', '-u', str(os.getuid()), '-d', 'cwd', '-Fpn'], capture_output=True, text=True)
@@ -1234,7 +1264,7 @@ def run_session(command, state, timeout, out_path, err_path, stop_with_parent=Fa
     # Returns the exit status (None on timeout), its output as this launcher received it, which no other
     # process can rewrite, and the processes that survived.
     marker = state['launch_id']
-    environment = dict(os.environ, **{SESSION_ENV: marker, 'GIT_NO_REPLACE_OBJECTS': '1'})
+    environment = session_environment(marker)
     captured = bytearray()
 
     def pump(source, target, keep):

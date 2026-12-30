@@ -6,6 +6,7 @@
 
 - Delegated builders and reviewers are told not to ask to leave their sandbox, and to report a check that cannot run there.
 - Antigravity is refused when it asks to leave its sandbox, so the session carries on. It runs with a config folder of its own (under `~/.cache/adl-agy`, removed afterwards) that it cannot write, linked to your settings and skills. A session that ran commands without that guard is not used.
+- Git tidying up in the background during or after a session no longer holds the task, as a changed Git file or as a process left running. It is turned off for ADL's own Git commands and in sessions and checks; your Git settings are not changed.
 - A request a provider denied is recorded with its command (`denied_requests`, `blocked_requests`).
 
 ## 4.0.0

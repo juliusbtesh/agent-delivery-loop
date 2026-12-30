@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 import unittest.mock
@@ -153,6 +154,8 @@ FAKE_CLI = textwrap.dedent(r'''
             stream.write('[core]\n\tfsmonitor = ' + os.environ['FAKE_MARKER'] + '\n')
     if 'plant-hook' in modes:
         (common / 'hooks' / 'post-checkout').write_text('#!/bin/sh\n')
+    if 'tidy' in modes:
+        git('update-server-info')
     if 'edit-state' in modes:
         for path in (common / 'info' / 'adl-tasks').glob('*.json'):
             path.write_text('{}')
@@ -798,6 +801,59 @@ class CustodyTests(Project):
 
     def test_a_session_cannot_rewrite_the_task_state(self):
         self.assertIn('changed protected Git files', self.blocked('implement', mode='edit-state')['reason'])
+
+    # Git tidies up after itself in the background, during and after a session. That is not the session's doing.
+    def test_the_list_of_refs_git_writes_for_itself_may_change(self):
+        self.ok('implement', mode='tidy')
+        self.ok('audit', mode='tidy')
+        self.assertTrue((self.repo / '.git/info/refs').is_file())
+
+    def test_only_the_files_git_generates_are_left_out(self):
+        self.ok('implement')
+        common = self.repo / '.git'
+        state = {'git_common_dir': common, 'git_dir': common / 'worktrees/task', 'slug': 'task', 'tree': self.tree}
+        seal, info = lambda: delegate.watched(state), common / 'info'
+        before = seal()
+        for name in ('refs', 'refs_gQW0IB'):  # the second while Git is still writing it
+            (info / name).write_text('x')
+        self.assertEqual(seal(), before)
+        for path in (*(info / name for name in ('attributes', 'exclude', 'grafts', 'refs_', 'refs_gQW0IB2', 'refs.lock')),
+                     common / 'hooks/refs'):
+            with self.subTest(path=path.name):
+                before = seal()
+                path.write_text('changed')
+                self.assertNotEqual(seal(), before)
+        (info / 'refs').unlink()
+        before = seal()
+        (info / 'refs').symlink_to('exclude')
+        self.assertNotEqual(seal(), before)
+        (info / 'refs').unlink()
+        (info / 'refs').mkdir()
+        self.assertNotEqual(seal(), before)
+
+    def test_a_process_that_ends_by_itself_was_not_left_running(self):
+        started = time.time()
+        for seconds, left in ((2, False), (60, True)):
+            process = subprocess.Popen(['sleep', str(seconds)], cwd=self.tree)
+            threading.Thread(target=process.wait, daemon=True).start()
+            self.addCleanup(process.kill)
+            self.assertEqual(delegate.worktree_users(self.tree, started), [process.pid] if left else [])
+
+    def test_git_housekeeping_is_off_and_the_callers_git_settings_are_kept(self):
+        trace, home = self.root / 'trace', self.root / 'home'
+        home.mkdir()
+        (home / '.gitconfig').write_text(f'[trace2]\n\teventTarget = {trace}\n')
+        self.env.update(HOME=str(home), XDG_CONFIG_HOME=str(home))
+        self.git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+        self.assertIn('"maintenance"', trace.read_text())  # it would show here
+        self.list_checks({'name': 'kept', 'run': 'test "$(git config adl.kept)" = yes', 'timeout': 30, 'network': False})
+        self.ok('pin')
+        trace.unlink()
+        kept = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'adl.kept', 'GIT_CONFIG_VALUE_0': 'yes'}
+        self.ok('implement', env=kept)
+        self.ok('audit', env=kept)
+        self.assertIn('"commit"', trace.read_text())
+        self.assertNotIn('"maintenance"', trace.read_text())
 
     def test_failures_are_reported_and_integrity_is_still_checked(self):
         self.assertIn('exited with status 3', self.blocked('implement', mode='fail')['reason'])
