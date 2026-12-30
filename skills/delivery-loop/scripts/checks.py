@@ -9,6 +9,7 @@ own network unless the committed entry says "network": true."""
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import subprocess
@@ -18,10 +19,13 @@ FILE = 'ADL_CHECKS.json'
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._ -]{0,63}')
 SEATBELT = '/usr/bin/sandbox-exec'
 DEFAULT_TIMEOUT = 900
-# Handles to the caller's agents and services, which the code under review has no business reaching.
-HANDLES = ('SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'GPG_AGENT_INFO', 'DBUS_SESSION_BUS_ADDRESS', 'DOCKER_HOST')
-# Home folders holding keys and agent sockets.
-SECRET_FOLDERS = ('.ssh', '.gnupg', '.docker')
+# What a check inherits from the caller's environment. Everything else may be a secret or a handle to a service.
+VARIABLES = re.compile(r'PATH|SHELL|USER|LOGNAME|LANG|LC_\w+|TZ|TERM|TMPDIR|CI|JAVA_HOME|DEVELOPER_DIR|SDKROOT|'
+                       r'PYTHONDONTWRITEBYTECODE|__CF_USER_TEXT_ENCODING|ADL_SESSION\w*')
+# Folders in the home folder the user lets every check read, one per line, such as a toolchain.
+APPROVED = '~/.config/check-folders'
+# Git in a check finds this instead of the user's settings.
+GIT_SETTINGS = '[user]\n\tname = Check\n\temail = check@localhost\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n'
 
 
 class Invalid(ValueError):
@@ -50,21 +54,74 @@ def parse(data):
     return result
 
 
-def _secret_folders():
-    home = os.path.expanduser('~')
-    return [os.path.realpath(path) for path in (os.path.join(home, name) for name in SECRET_FOLDERS)
-            if os.path.isdir(path)]
+def _homes():
+    """The user's home folders, an inner one first: the one the environment names and the account's own."""
+    found = {os.path.realpath(path) for path in (os.path.expanduser('~'), pwd.getpwuid(os.getuid()).pw_dir)}
+    return sorted((path for path in found if path != '/' and os.path.isdir(path)), key=len, reverse=True)
 
 
-def _seatbelt_profile(writable, denied, network):
+def _inside(path, folder):
+    return Path(path).is_relative_to(folder)
+
+
+def _tools(homes):
+    """The folders in a home that hold the tools on PATH."""
+    found = set()
+    for entry in filter(os.path.isabs, os.environ.get('PATH', '').split(os.pathsep)):
+        path = os.path.realpath(entry)
+        home = next((home for home in homes if _inside(path, home)), path)
+        if path not in homes and path != home:
+            parts = Path(path).relative_to(home).parts
+            # A tool's own folder, such as ~/.nvm/versions/node/v22, holds what its bin needs. A folder directly in
+            # the home, such as ~/.cargo, also holds logins, so only its bin is opened.
+            whole = parts[-1] == 'bin' and parts[0].startswith('.') and len(parts) > 2
+            above = os.path.dirname(path)
+            found.add(above if whole and not any(_inside(home, above) for home in homes) else path)
+    return found
+
+
+def _approved(homes):
+    """The folders in a home that the user lets every check read."""
+    found = set()
+    listed = Path(os.path.expanduser(APPROVED))
+    for line in listed.read_text().splitlines() if listed.is_file() else ():
+        line = line.strip()
+        if line and not line.startswith('#'):
+            path = os.path.realpath(os.path.expanduser(line))
+            if not os.path.isabs(os.path.expanduser(line)) or any(_inside(home, path) for home in homes):
+                raise Invalid(f'{APPROVED} lists {line}, which is not a folder inside the home folder; name the '
+                              'narrower folder a check needs')
+            found.add(path)
+    return found
+
+
+def _link(private, homes, folders):
+    """Show these folders at their usual place in the check's home, where tools look for them."""
+    for path in sorted(folders):
+        for home in homes:
+            place = Path(private, os.path.relpath(path, home))
+            if _inside(path, home) and not os.path.lexists(place):
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.symlink_to(path)
+
+
+def _seatbelt_profile(writable, denied, homes, readable, network):
     quote = lambda path: json.dumps(str(path))
+    paths = lambda kind, found: ' '.join(f'({kind} {quote(path)})' for path in found)
+    opened = [*writable, *denied, *readable]
+    above = sorted({str(parent) for path in opened for parent in Path(path).parents})
     rules = ['(version 1)', '(allow default)', '(deny file-write*)',
              '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") '
-             '(regex #"^/dev/tty") (regex #"^/dev/fd/") '
-             + ' '.join(f'(subpath {quote(path)})' for path in writable) + ')']
+             '(regex #"^/dev/tty") (regex #"^/dev/fd/") ' + paths('subpath', writable) + ')']
     # Later rules win, so these stay closed even inside a writable folder.
     rules += [f'(deny file-write* (subpath {quote(path)}))' for path in denied]
-    rules += [f'(deny file-read* file-write* (subpath {quote(path)}))' for path in _secret_folders()]
+    if homes:
+        rules += [f'(deny file-read* {paths("subpath", homes)})', f'(allow file-read* {paths("subpath", opened)})',
+                  f'(allow file-read-metadata {paths("literal", above)})']
+    # The keychain, other programs' environments, and starting an app, which would run outside this sandbox.
+    rules += ['(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))',
+              '(deny process-info*)', '(allow process-info* (target same-sandbox))',
+              '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))', '(deny lsopen)', '(deny appleevent-send)']
     if not network:
         rules += ['(deny network*)', '(allow network-bind (local ip "localhost:*"))',
                   '(allow network-inbound (local ip "localhost:*"))',
@@ -72,36 +129,49 @@ def _seatbelt_profile(writable, denied, network):
     return ''.join(rules)
 
 
-def confine(command, tree, denied, extra_writable=(), network=False):
-    """(command, how it is confined). Raises Invalid where this machine cannot confine it."""
+def confine(command, tree, denied, private, extra_writable=(), network=False):
+    """(command, how it is confined). `private` is an empty folder that becomes the check's home. Raises Invalid
+    where this machine cannot confine it."""
+    private = os.path.realpath(private)
+    Path(private, '.gitconfig').write_text(GIT_SETTINGS)
+    homes = _homes()
+    extra = [os.path.realpath(path) for path in extra_writable]
+    approved = _approved(homes)
+    _link(private, homes, {*approved, *extra})
+    readable = sorted(path for path in _tools(homes) | approved if os.path.exists(path))
     temporary = {os.path.realpath(path) for path in (tempfile.gettempdir(), '/tmp')}
-    writable = [str(tree), *sorted(temporary), *(os.path.realpath(path) for path in extra_writable)]
     denied = [os.path.realpath(path) for path in denied]
-    command = ['/usr/bin/env', *(part for name in HANDLES for part in ('-u', name)), *command]
+    clean = ['/usr/bin/env', *(part for name in sorted(os.environ) if not VARIABLES.fullmatch(name)
+                               for part in ('-u', name)), f'HOME={private}']
     if os.access(SEATBELT, os.X_OK):
         probe = subprocess.run([SEATBELT, '-p', '(version 1)(allow default)', '/usr/bin/true'], capture_output=True)
         if probe.returncode == 0:
-            profile = _seatbelt_profile(writable, denied, network)
-            return [SEATBELT, '-p', profile, *command], 'sandbox-exec'
+            writable = [os.path.realpath(tree), private, *sorted(temporary), *extra]
+            profile = _seatbelt_profile(writable, denied, homes, readable, network)
+            return [*clean, SEATBELT, '-p', profile, *command], 'sandbox-exec'
         # macOS does not nest sandboxes: this exact refusal means the caller is already confined.
         if b'sandbox_apply: Operation not permitted' in probe.stderr:
-            return command, 'caller-sandbox'
+            return [*clean, *command], 'caller-sandbox'
     bwrap = shutil.which('bwrap')
     if bwrap:
         # The host's temporary folders hold other programs' sockets, so a check gets an empty /tmp of its own.
-        writable = [str(tree), *(os.path.realpath(path) for path in extra_writable)]
         args = [bwrap, '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--die-with-parent',
                 '--unshare-pid', '--unshare-ipc', '--tmpfs', '/tmp']
-        # Service sockets live under /run; only a check allowed to use the network may need what is there.
-        args += [] if network else ['--tmpfs', '/run']
-        for folder in _secret_folders():
-            args += ['--tmpfs', folder]
-        for path in writable:
+        # Service sockets live under /run; a check allowed to use the network may need the rest of what is there.
+        if not network:
+            args += ['--tmpfs', '/run']
+        elif os.path.isdir('/run/user'):
+            args += ['--tmpfs', '/run/user']
+        for path in reversed(homes):  # the outer one first, or it would hide the inner one
+            args += ['--tmpfs', path]
+        for path in readable:
+            args += ['--ro-bind', path, path]
+        for path in (str(tree), private, *extra):
             args += ['--bind', path, path]
         for path in denied:
             if os.path.exists(path):
                 args += ['--ro-bind', path, path]
         args += [] if network else ['--unshare-net']
-        return [*args, '--setenv', 'TMPDIR', '/tmp', '--chdir', str(tree), '--', *command], 'bwrap'
+        return [*clean, *args, '--setenv', 'TMPDIR', '/tmp', '--chdir', str(tree), '--', *command], 'bwrap'
     raise Invalid('This machine cannot confine the project checks (no sandbox-exec or bwrap), and they run the '
                   'code under review. Install bubblewrap; nothing was run')

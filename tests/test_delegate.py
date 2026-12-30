@@ -611,34 +611,124 @@ class CheckTests(Project):
         self.ok('implement')
         self.assertEqual(self.ok('audit')['verdict'], 'remediation_needed')
 
-    def test_bubblewrap_checks_see_no_host_sockets_or_keys(self):
-        home = self.root / 'home'
-        (home / '.ssh').mkdir(parents=True)
+    def home(self):
+        """A home folder with invented secrets, a tool on PATH that needs what lies beside it, and the task in it."""
+        home = self.root
+        for name in ('.ssh/id', '.aws/credentials', '.config/gh/hosts.yml', '.zsh_history', 'Library/token', 'notes.txt'):
+            (home / name).parent.mkdir(parents=True, exist_ok=True)
+            (home / name).write_text('invented-secret\n')
+        tool = home / '.tools/node/v1'
+        (tool / 'bin').mkdir(parents=True)
+        (tool / 'lib').write_text('beside\n')
+        (tool / 'bin/tool').write_text('#!/bin/sh\ncat "$(dirname "$0")/../lib"\n')
+        (tool / 'bin/tool').chmod(0o755)
+        return {'HOME': str(home), 'PATH': f'{tool / "bin"}{os.pathsep}{self.env["PATH"]}', 'API_KEY': 'invented-secret',
+                'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'http.extraheader', 'GIT_CONFIG_VALUE_0': 'invented-secret',
+                'SSH_AUTH_SOCK': '/tmp/agent', 'TMPDIR': tempfile.mkdtemp(dir=self.root, prefix='temporary')}
+
+    def verdict_of(self, run, env):
+        self.list_checks({'name': 'tests', 'run': run})
+        self.ok('implement', env=env)
+        reply = self.ok('audit', env=env)
+        return reply['verdict'], Path(self.results()[0]['check_runs'][0]['log']).read_text()
+
+    def test_checks_cannot_get_at_the_callers_secrets(self):
+        env = self.home()
+        verdict, output = self.verdict_of(
+            f'cd {self.root}; ls . .config; cat .ssh/id .aws/credentials .config/gh/hosts.yml .zsh_history '
+            'Library/token notes.txt; ls -A ~; cat ~/.ssh/id; env; git config --list; true', env)
+        self.assertEqual(verdict, 'accepted', output)
+        self.assertNotIn('invented-secret', output)
+        self.assertNotIn('notes.txt\n', output.replace('cat: notes.txt', ''))
+        self.assertNotIn('/tmp/agent', output)
+
+    @unittest.skipUnless(os.access(delegate.checks.SEATBELT, os.X_OK), 'macOS')
+    def test_checks_cannot_reach_secrets_through_the_system(self):
+        env, reach = self.home(), self.root / 'reach.py'
+        # Both where a check can read and write, so only the rule in question stands in the way.
+        chain, app = Path(env['TMPDIR'], 'invented.keychain'), Path(env['TMPDIR'], 'Invented.app/Contents')
+        security = lambda *args: subprocess.run(['security', *args], check=True, capture_output=True)
+        security('create-keychain', '-p', 'x', str(chain))
+        self.addCleanup(security, 'delete-keychain', str(chain))
+        security('add-generic-password', '-a', 'me', '-s', 'invented', '-w', 'invented-secret', '-T', '/usr/bin/security',
+                 str(chain))
+        (app / 'MacOS').mkdir(parents=True)
+        (app / 'Info.plist').write_text('<plist version="1.0"><dict><key>CFBundleExecutable</key><string>run</string>'
+                                        '<key>CFBundleIdentifier</key><string>invalid.example.invented</string>'
+                                        '<key>LSBackgroundOnly</key><true/></dict></plist>')
+        (app / 'MacOS/run').write_text(f'#!/bin/sh\ntouch "{self.root}/escaped"\n')
+        (app / 'MacOS/run').chmod(0o755)
+        other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], env=dict(env))
+        self.addCleanup(other.kill)
+        script = textwrap.dedent(f"""
+            import ctypes, subprocess
+            size, data = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20)
+            ctypes.CDLL(None).sysctl((ctypes.c_int * 3)(1, 49, {other.pid}), 3, data, ctypes.byref(size), None, 0)
+            print('process', b'invented-secret' in data.raw)
+            done = subprocess.run(['security', 'find-generic-password', '-s', 'invented', '-w', {str(chain)!r}],
+                                  capture_output=True, text=True)
+            print('keychain', 'invented-secret' in done.stdout)
+            subprocess.run(['open', '-g', {str(app.parent)!r}], capture_output=True)
+            """)
+        subprocess.run([sys.executable, '-c', script], check=True, capture_output=True)
+        time.sleep(2)
+        self.assertTrue((self.root / 'escaped').exists(), 'the ways tried work outside a sandbox')
+        (self.root / 'escaped').unlink()
+        (self.tree / 'reach.py').write_text(script)
+        self.seed(self.tree)
+        verdict, output = self.verdict_of(f'{sys.executable} -B reach.py', env)
+        time.sleep(2)
+        self.assertEqual((verdict, output.split()), ('accepted', ['process', 'False', 'keychain', 'False']))
+        self.assertFalse((self.root / 'escaped').exists())
+
+    def test_checks_still_have_what_they_need(self):
+        env = self.home()
+        (self.root / '.rust/toolchain').mkdir(parents=True)
+        (self.root / '.rust/toolchain/file').write_text('approved\n')
+        (self.root / '.config/check-folders').write_text('# tools\n\n~/.rust\n')
+        verdict, output = self.verdict_of(
+            'set -e; tool; cat ~/.rust/toolchain/file; echo x > ~/.written; cat BACKLOG.md > /dev/null; '
+            'git log -1 --format=%s; mkdir "$TMPDIR/new"; cd "$TMPDIR/new"; git init -q; git commit -q --allow-empty -m made; '
+            'git log --format=%s; git config maintenance.auto', env)
+        output = [word for line in output.splitlines() if 'xcrun_db' not in line for word in line.split()]
+        self.assertEqual((verdict, output), ('accepted', ['beside', 'approved', 'List', 'checks', 'made', 'false']))
+        self.assertFalse((self.root / '.written').exists())
+
+    def test_the_whole_home_folder_cannot_be_approved(self):
+        env = self.home()
+        self.list_checks(self.PASSES)
+        self.ok('implement', env=env)
+        for line in ('~', '/', '~/..'):
+            (self.root / '.config/check-folders').write_text(line + '\n')
+            self.assertIn('check-folders', self.blocked('audit', env=env)['reason'])
+
+    def test_a_tool_folder_that_holds_a_home_is_not_opened_whole(self):
+        outer, inner, tools = self.root, self.root / '.x/y/home', self.root / '.x/y/bin'
+        with unittest.mock.patch.dict(os.environ, {'PATH': str(tools)}):
+            self.assertEqual(delegate.checks._tools([str(outer)]), {str(tools.parent)})
+            self.assertEqual(delegate.checks._tools([str(inner), str(outer)]), {str(tools)})
+
+    def test_bubblewrap_checks_see_no_host_sockets_or_home(self):
+        home, private = self.root / 'home', self.root / 'private'
+        for folder in (home / '.config', home / '.rust', private):
+            folder.mkdir(parents=True)
+        (home / '.config/check-folders').write_text('~/.rust\n')
         with unittest.mock.patch.object(delegate.checks.os, 'access', return_value=False), \
                 unittest.mock.patch.object(delegate.checks.shutil, 'which', return_value='/usr/bin/bwrap'), \
-                unittest.mock.patch.dict(os.environ, {'HOME': str(home)}):
-            command, confinement = delegate.checks.confine(['true'], self.tree, [self.repo / '.git'])
+                unittest.mock.patch.dict(os.environ, {'HOME': str(home), 'API_KEY': 'x'}):
+            command, confinement = delegate.checks.confine(['true'], self.tree, [self.repo / '.git'], private)
         self.assertEqual(confinement, 'bwrap')
-        hidden = [command[i + 1] for i, part in enumerate(command) if part == '--tmpfs']
-        self.assertEqual(hidden, ['/tmp', '/run', str(home / '.ssh')])
-        bound = [command[i + 1] for i, part in enumerate(command) if part == '--bind']
-        self.assertEqual(bound, [str(self.tree)])
-        # Later mounts win: the worktree and repository may themselves live under /tmp.
-        self.assertGreater(command.index('--bind'), command.index('--tmpfs'))
-
-    def test_checks_cannot_read_the_callers_keys(self):
-        home = self.root / 'home'
-        (home / '.ssh').mkdir(parents=True)
-        (home / '.ssh/id').write_text('secret\n')
-        self.list_checks({'name': 'tests', 'run': '! cat "$HOME/.ssh/id"'})
-        self.ok('implement')
-        self.assertEqual(self.ok('audit', env={'HOME': str(home)})['verdict'], 'accepted')
-
-    def test_checks_get_no_handle_to_the_callers_services(self):
-        self.list_checks({'name': 'tests', 'run': 'test -z "$SSH_AUTH_SOCK$DOCKER_HOST"'})
-        self.ok('implement')
-        reply = self.ok('audit', env={'SSH_AUTH_SOCK': '/tmp/agent', 'DOCKER_HOST': 'unix:///tmp/docker'})
-        self.assertEqual(reply['verdict'], 'accepted')
+        self.assertEqual(command[command.index('API_KEY') - 1], '-u')
+        self.assertLess(command.index('API_KEY'), command.index('/usr/bin/bwrap'))
+        after = lambda flag: [command[i + 1] for i, part in enumerate(command) if part == flag]
+        self.assertEqual(after('--tmpfs')[:2], ['/tmp', '/run'])
+        self.assertIn(str(home), after('--tmpfs'))
+        self.assertIn(str(home / '.rust'), after('--ro-bind'))
+        self.assertEqual(after('--bind'), [str(self.tree), str(private)])
+        # Later mounts win: the worktree and repository may themselves live under /tmp or the home folder.
+        last = max(i for i, part in enumerate(command) if part == '--tmpfs')
+        self.assertGreater(command.index('--bind'), last)
+        self.assertGreater(command.index(str(home / '.rust')), last)
 
     def test_checks_that_change_the_work_are_refused(self):
         self.list_checks({'name': 'tests', 'run': 'echo formatted >> app.txt'})
@@ -909,14 +999,17 @@ class CustodyTests(Project):
         self.env.update(HOME=str(home), XDG_CONFIG_HOME=str(home))
         self.git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'x')
         self.assertIn('"maintenance"', trace.read_text())  # it would show here
-        self.list_checks({'name': 'kept', 'run': 'test "$(git config adl.kept)" = yes', 'timeout': 30, 'network': False})
+        self.list_checks({'name': 'passes', 'run': 'true'})  # a check has its own Git settings, tested with the checks
         self.ok('pin')
         trace.unlink()
         kept = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'adl.kept', 'GIT_CONFIG_VALUE_0': 'yes'}
         self.ok('implement', env=kept)
         self.ok('audit', env=kept)
-        self.assertIn('"commit"', trace.read_text())
+        self.assertIn('"start"', trace.read_text())
         self.assertNotIn('"maintenance"', trace.read_text())
+        with unittest.mock.patch.dict(os.environ, kept):
+            session = delegate.session_environment('x')
+        self.assertEqual([session[f'GIT_CONFIG_KEY_{n}'] for n in range(3)], ['adl.kept', 'maintenance.auto', 'gc.auto'])
 
     def test_failures_are_reported_and_integrity_is_still_checked(self):
         self.assertIn('exited with status 3', self.blocked('implement', mode='fail')['reason'])

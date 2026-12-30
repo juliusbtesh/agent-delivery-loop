@@ -610,15 +610,17 @@ def run_checks(state, snapshot, extra_writable=(), stop_with_parent=False):
     head = git(tree, 'rev-parse', 'HEAD')
     for number, check in enumerate(listed, 1):
         seal(state)
+        stem = records / f'checks-{state["launch_id"][:8]}-{number:02d}'
+        started, home = time.time(), tempfile.mkdtemp(prefix='check-home-')
         try:
             command, confinement = checks.confine(['/bin/sh', '-c', 'exec 2>&1\n' + check['run']], tree, denied,
-                                                  extra_writable, check['network'])
+                                                  home, extra_writable, check['network'])
+            code, output, survivors = run_session(command, state, check['timeout'], stem.with_suffix('.log'),
+                                                  stem.with_suffix('.stderr'), stop_with_parent)
         except checks.Invalid as exc:
             raise Blocked(str(exc)) from exc
-        stem = records / f'checks-{state["launch_id"][:8]}-{number:02d}'
-        started = time.time()
-        code, output, survivors = run_session(command, state, check['timeout'], stem.with_suffix('.log'),
-                                              stem.with_suffix('.stderr'), stop_with_parent)
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
         check_protected(state)
         check_branches(state)
         data = output.encode(errors='replace')
