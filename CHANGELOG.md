@@ -10,6 +10,16 @@
 - Project checks can no longer read your home folder, your environment variables or, on macOS, the keychain. A check that needs a tool folder that is not on `PATH` needs it listed in `~/.config/check-folders`.
 - A request a provider denied is recorded with its command (`denied_requests`).
 
+## 4.1.0
+
+### Changed
+
+- Split provider-specific launch, stream parsing, settings folders and Antigravity's sandbox guard out of
+  `skills/delivery-loop/scripts/delegate.py` into plain-function add-ons under
+  `skills/delivery-loop/scripts/providers/` (`claude.py`, `codex.py`, `antigravity.py`). Behaviour is unchanged.
+- Added `docs/adr/0001-provider-add-ons.md` and pinned launcher sibling and provider files in benchmark
+  `wrapper_sha256`.
+
 ## 4.0.0
 
 ### Changed

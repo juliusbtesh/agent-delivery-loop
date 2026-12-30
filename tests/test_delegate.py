@@ -201,6 +201,7 @@ def load_launcher():
 
 
 delegate = load_launcher()
+antigravity = delegate.PROVIDERS['antigravity']
 
 
 class Project(unittest.TestCase):
@@ -1192,7 +1193,7 @@ class SandboxTests(Project):
 
     def test_the_guard_is_where_no_session_is_allowed_to_write(self):
         state = delegate.open_task(str(self.tree), 'task')
-        home = delegate.make_guard()
+        home = antigravity.make_guard()
         self.addCleanup(shutil.rmtree, home, True)
         agy = delegate.launch_command('antigravity', 'P', state, guard=home)
         self.assertEqual(agy[1:3], ['--gemini_dir', str(home)])
@@ -1201,7 +1202,7 @@ class SandboxTests(Project):
         self.assertFalse((home / 'config/hooks.json').is_symlink())
 
     def test_the_guard_is_not_in_the_cache_folder_that_antigravity_writes(self):
-        self.assertFalse(delegate.guard_base().is_relative_to(Path.home() / '.cache'))
+        self.assertFalse(antigravity.guard_base().is_relative_to(Path.home() / '.cache'))
         delegate.check_writable(delegate.open_task(str(self.tree), 'task'), [str(Path.home() / '.cache/some-tool')])
 
     def test_the_guard_refuses_every_request_it_does_not_know_to_be_harmless(self):
@@ -1220,7 +1221,7 @@ class SandboxTests(Project):
             with self.subTest(name=name, args=args):
                 log.write_text('')
                 call = json.dumps({'toolCall': {'name': name, 'args': args}})
-                done = subprocess.run([sys.executable, '-I', '-c', delegate.GUARD, str(log)], input=call,
+                done = subprocess.run([sys.executable, '-I', '-c', antigravity.GUARD, str(log)], input=call,
                                       capture_output=True, text=True, check=True)
                 self.assertEqual(json.loads(done.stdout).get('decision') == 'deny', refused)
                 self.assertEqual(json.loads(log.read_text()), {'tool': name, 'refused': refused})
@@ -1236,7 +1237,7 @@ class SandboxTests(Project):
             {'userSettings': {'globalPermissionGrants': {'allow': ['command(*)'], 'deny': ['read_file(/x)']}},
              'plugins': {'mine': {}}, 'sidecars': {'mine': {}}}))
         with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
-            home = delegate.make_guard()
+            home = antigravity.make_guard()
         self.assertEqual(sorted(path.name for path in (home / 'config').iterdir()),
                          ['config.json', 'hooks.json', 'seen.jsonl', 'skills'])
         self.assertEqual(json.loads((home / 'config/config.json').read_text()), {'userSettings': {
@@ -1248,26 +1249,27 @@ class SandboxTests(Project):
         (fake / '.agents/skills/delivery-implement').mkdir(parents=True)
         (fake / '.agents/skills/delivery-implement/SKILL.md').touch()
         with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
-            home = delegate.make_guard()
+            home = antigravity.make_guard()
         self.assertTrue((home / 'config/skills/delivery-implement').is_dir())
         shutil.rmtree(home)
         self.assertTrue((fake / '.agents/skills/delivery-implement').is_dir(), 'links are removed, not followed')
 
     def test_a_changed_guard_or_a_command_it_did_not_see_is_not_trusted(self):
-        home = delegate.make_guard()
+        home = antigravity.make_guard()
         self.addCleanup(shutil.rmtree, home, True)
         ran = lambda *steps: ''.join(json.dumps({'step_update': {'step_index': i, 'tool_name': 'run_command',
                                      'conversation_id': 'c'}}) + '\n' for i in steps)
         log = home / 'config/seen.jsonl'
         log.write_text(json.dumps({'tool': 'run_command', 'refused': False}) + '\n')
-        self.assertEqual(delegate.guard_report(home, ran(1)), ([], None))
-        self.assertIn('without the sandbox guard', delegate.guard_report(home, ran(1, 2))[1])
+        self.assertEqual(antigravity.guard_report(home, ran(1)), ([], None))
+        self.assertIn('without the sandbox guard', antigravity.guard_report(home, ran(1, 2))[1])
         (home / 'config/hooks.json').write_text('{}')
-        self.assertIn('changed the sandbox guard', delegate.guard_report(home, ran(1))[1])
+        self.assertIn('changed the sandbox guard', antigravity.guard_report(home, ran(1))[1])
 
     def test_no_extra_writable_folder_reaches_the_guard(self):
         state = delegate.open_task(str(self.tree), 'task')
-        for folder in (delegate.guard_base(), delegate.guard_base() / 'agy-x', delegate.guard_base().parent):
+        for folder in (antigravity.guard_base(), antigravity.guard_base() / 'agy-x',
+                       antigravity.guard_base().parent):
             with self.assertRaises(delegate.Blocked, msg=str(folder)):
                 delegate.check_writable(state, [str(folder)])
 
@@ -1277,30 +1279,30 @@ class SandboxTests(Project):
         hooks = fake / '.gemini/config/hooks.json'
         with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
             hooks.write_text('not json')
-            with self.assertRaises(delegate.Blocked):
-                delegate.make_guard()
-            self.assertEqual(list(delegate.guard_base().iterdir()), [])
+            with self.assertRaises(antigravity.Blocked):
+                antigravity.make_guard()
+            self.assertEqual(list(antigravity.guard_base().iterdir()), [])
             hooks.write_text(json.dumps({'mine': {'PreToolUse': []}}))
-            home = delegate.make_guard()
+            home = antigravity.make_guard()
             self.assertEqual(sorted(json.loads((home / 'config/hooks.json').read_text())), ['adl-sandbox', 'mine'])
             hooks.write_text('not json')
-            with self.assertRaises(delegate.Blocked):
-                delegate.make_guard()
-            self.assertEqual(list(delegate.guard_base().iterdir()), [home])
+            with self.assertRaises(antigravity.Blocked):
+                antigravity.make_guard()
+            self.assertEqual(list(antigravity.guard_base().iterdir()), [home])
 
     def test_a_command_that_cannot_be_counted_is_not_trusted(self):
-        home = delegate.make_guard()
+        home = antigravity.make_guard()
         self.addCleanup(shutil.rmtree, home, True)
         row = json.dumps({'step_update': {'tool_name': 'run_command'}}) + '\n'
-        self.assertIn('cannot be checked', delegate.guard_report(home, row * 2)[1])
+        self.assertIn('cannot be checked', antigravity.guard_report(home, row * 2)[1])
 
     def test_two_conversations_need_their_own_guard_entries(self):
-        home = delegate.make_guard()
+        home = antigravity.make_guard()
         self.addCleanup(shutil.rmtree, home, True)
         (home / 'config/seen.jsonl').write_text(json.dumps({'tool': 'run_command'}) + '\n')
         rows = ''.join(json.dumps({'conversation_id': c, 'step_update': {'step_index': 1,
                        'tool_name': 'run_command'}}) + '\n' for c in ('one', 'two'))
-        self.assertIn('without the sandbox guard', delegate.guard_report(home, rows)[1])
+        self.assertIn('without the sandbox guard', antigravity.guard_report(home, rows)[1])
 
     def test_hooks_kept_as_a_link_are_not_dropped(self):
         fake = self.root / 'home'
@@ -1308,10 +1310,10 @@ class SandboxTests(Project):
         (fake / 'dotfiles.json').write_text(json.dumps({'mine': {}}))
         (fake / '.gemini/config/hooks.json').symlink_to(fake / 'dotfiles.json')
         with unittest.mock.patch.object(delegate.Path, 'home', return_value=fake):
-            self.assertIn('mine', json.loads(delegate.guard_hooks(fake / 'g')))
+            self.assertIn('mine', json.loads(antigravity.guard_hooks(fake / 'g')))
             (fake / 'dotfiles.json').unlink()
-            with self.assertRaises(delegate.Blocked):
-                delegate.guard_hooks(fake / 'g')
+            with self.assertRaises(antigravity.Blocked):
+                antigravity.guard_hooks(fake / 'g')
 
     def test_linked_hooks_are_never_session_writable(self):
         state = delegate.open_task(str(self.tree), 'task')
@@ -1375,6 +1377,31 @@ class ObservedSessionTests(unittest.TestCase):
             observed = delegate.observed_session('codex', log, 'audit')
         self.assertIsNone(observed['observed_model'])
         self.assertTrue(observed['skill_loaded'])
+
+
+class ProviderAddOnTests(unittest.TestCase):
+    def test_each_provider_add_on_has_the_full_interface(self):
+        import inspect
+        self.assertEqual(tuple(delegate.PROVIDERS), PROVIDERS)
+        expected = {name: None for name in delegate.PROVIDER_INTERFACE}
+        for name, module in delegate.PROVIDERS.items():
+            with self.subTest(provider=name):
+                for func_name in delegate.PROVIDER_INTERFACE:
+                    func = getattr(module, func_name, None)
+                    self.assertTrue(callable(func), f'{name}.{func_name} must be callable')
+                    sig = tuple(inspect.signature(func).parameters)
+                    if expected[func_name] is None:
+                        expected[func_name] = sig
+                    self.assertEqual(sig, expected[func_name], f'{name}.{func_name} signature mismatch')
+
+    def test_the_core_names_no_provider_except_in_its_table(self):
+        import re
+        pattern = re.compile(r'\b(claude|codex|antigravity|agy|gemini)\b', re.I)
+        offending = []
+        for number, line in enumerate(LAUNCHER.read_text().splitlines(), 1):
+            if pattern.search(line) and not line.startswith('PROVIDERS = '):
+                offending.append((number, line))
+        self.assertEqual(offending, [])
 
 
 if __name__ == '__main__':

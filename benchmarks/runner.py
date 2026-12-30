@@ -819,11 +819,19 @@ def main():
                     or rubric['version'] != '11.0.0'):
                 raise ValueError('host-pinned-v1 requires the explicit v11 checklist rubric and Codex host bridge')
             result['skill_evidence_protocol'] = declared_protocol
+        launcher_files = [SKILL_LAUNCHER.with_name('checks.py'), SKILL_LAUNCHER.with_name('review.py'),
+                          *sorted((SKILL_LAUNCHER.parent / 'providers').glob('*.py'))]
         result.update(rubric_version=rubric['version'], content_sha256=scenario_content(scenario),
                       adl_revision=git(ROOT.parent, 'rev-parse', 'HEAD'),
                       adl_dirty=bool(git(ROOT.parent, 'status', '--porcelain')),
-                      wrapper_sha256={p.name: digest(p) for p in
-                                      [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs', ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py', ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py', ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py', ROOT / 'delegation_bridge.py', SKILL_LAUNCHER, ROOT / 'execution_quality.py', ROOT / 'local_delivery.py']})
+                      wrapper_sha256={
+                          **{p.name: digest(p) for p in
+                             [Path(__file__), ROOT / 'connectors.py', ROOT / 'browser-check.mjs',
+                              ROOT / 'browser_evidence.py', ROOT / 'codex_usage.py', ROOT / 'claude_connector.py',
+                              ROOT / 'antigravity_connector.py', ROOT / 'skill_trace.py', ROOT / 'timing.py',
+                              ROOT / 'audit_history.py', ROOT / 'markdown_evidence.py', ROOT / 'delegation_bridge.py',
+                              SKILL_LAUNCHER, ROOT / 'execution_quality.py', ROOT / 'local_delivery.py']},
+                          **{str(p.relative_to(SKILL_LAUNCHER.parent)): digest(p) for p in launcher_files}})
         if host_mode:
             result['wrapper_sha256']['skill_delivery.py'] = digest(ROOT / 'skill_delivery.py')
         if args.proposed_changes:

@@ -2,8 +2,8 @@
 """Hand one task to a builder, then to a fresh reviewer, and keep what actually happened.
 
     python3 delegate.py pin --worktree ../my-task --slug my-task
-    python3 delegate.py implement --provider codex --worktree ../my-task --slug my-task
-    python3 delegate.py audit --provider claude --worktree ../my-task --slug my-task
+    python3 delegate.py implement --provider <provider> --worktree ../my-task --slug my-task
+    python3 delegate.py audit --provider <provider> --worktree ../my-task --slug my-task
 
 `implement` and `audit` start a fresh, non-interactive session of the provider's own CLI in the task worktree,
 wait for it, check what it left and print one JSON line. Exit status 0 means the role finished; 2 means
@@ -32,12 +32,9 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import signal
-import stat
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -47,7 +44,8 @@ from uuid import uuid4
 
 def _sibling(name):
     # Load the exact file beside this one, also when the benchmark imports this launcher by path.
-    spec = importlib.util.spec_from_file_location('adl_' + name, Path(__file__).resolve().with_name(name + '.py'))
+    spec = importlib.util.spec_from_file_location(
+        'adl_' + name.replace('/', '_'), Path(__file__).resolve().parent.joinpath(name + '.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -57,15 +55,13 @@ review = _sibling('review')
 checks = _sibling('checks')
 
 ROLES = ('implement', 'audit')
-PROVIDERS = ('claude', 'codex', 'antigravity')
+PROVIDERS = {name: _sibling('providers/' + name) for name in ('claude', 'codex', 'antigravity')}
+PROVIDER_INTERFACE = ('settings_dirs', 'guarded_paths', 'sandbox_note', 'chat_session_env', 'skill_instruction',
+                      'prepare', 'command', 'observe', 'finish', 'cleanup')
 BRIDGE_ENV = 'ADL_DELEGATION_BRIDGE'
 DEFAULT_TIMEOUT = 1800
 MAX_FIX_ROUNDS = 2
 ASKS = 3  # the review, then two requests to restate an answer or finish the commit
-# Tools a delegated Claude Code session may use. No Agent: a role never launches another role.
-CLAUDE_TOOLS = 'Bash,Edit,Glob,Grep,Read,Skill,Write,TodoWrite'
-# Pre-approved without a path; Edit and Write are approved only inside the task worktree.
-CLAUDE_UNSCOPED_TOOLS = ('Bash', 'Glob', 'Grep', 'Read', 'Skill', 'TodoWrite')
 # Git tidies a repository up in the background after some commits, which would outlast the session or command that
 # set it off. Off for the launcher's own Git commands and in every session.
 NO_HOUSEKEEPING = (('maintenance.auto', 'false'), ('gc.auto', '0'))
@@ -74,32 +70,27 @@ SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
             *(part for key, value in NO_HOUSEKEEPING for part in ('-c', f'{key}={value}')))
 SETTLE = 10  # seconds a process may still work in the worktree before it counts as left running
 # Where agent CLIs look for settings, hooks, skills and servers they load by themselves.
-AGENT_DIRS = ('.claude', '.codex', '.gemini', '.agents', '.agent', '.antigravity', '.antigravitycli')
+SHARED_AGENT_DIRS = ('.agents', '.agent')
+AGENT_DIRS = (*SHARED_AGENT_DIRS, *(name for mod in PROVIDERS.values() for name in mod.settings_dirs()))
 AGENT_FILES = ('.mcp.json',)
 # A task never runs on a branch other work is integrated or released from.
 SHARED_BRANCHES = ('main', 'master', 'trunk', 'development', 'develop', 'staging', 'production')
 STATUS_LINE = re.compile(r'[\s>*+_-]*status[\s*_]*:', re.I)
 CHECKBOX = re.compile(r'^(\s*(?:[-*+]|\d+\.)\s+\[)[ xX](\])')
 
+_SANDBOX_NOTES = [text for mod in PROVIDERS.values() if (text := mod.sandbox_note())]
+_SANDBOX_EXTRA = f' ({"; ".join(_SANDBOX_NOTES)})' if _SANDBOX_NOTES else ''
+SANDBOX_RULE = (f'Work inside your sandbox. Never ask to leave it, turn it off or widen your permissions'
+                f'{_SANDBOX_EXTRA}: nobody is there to answer. If a check or command cannot run inside it, say '
+                'which one, what you ran and the error, then carry on with the rest. Do not work around the sandbox '
+                'or change a check so that it passes.')
 
-SANDBOX_RULE = ('Work inside your sandbox. Never ask to leave it, turn it off or widen your permissions (for Antigravity, '
-                'never set BypassSandbox): nobody is there to answer. If a check or command cannot run inside it, say '
-                'which one, what you ran and the error, then carry on with the rest. Do not work around the sandbox or '
-                'change a check so that it passes.')
 
-# Antigravity can ask to run a command outside its sandbox, which a non-interactive session cannot answer. It
-# is given a config folder of its own holding a hook that refuses the request, so the session carries on. The
-# session cannot write that folder, and the hook is the command line itself, so there is no script to replace.
-# Only a command that says nothing about the sandbox, or that it stays inside, is let through.
-GUARD = ("import json,os,re,sys;c=json.load(sys.stdin).get('toolCall') or {};a=c.get('args') or {};n=c.get('name');"
-         "odd=not isinstance(a,dict);a={} if odd else a;"
-         "asked=odd or n!='run_command' or a.get('BypassSandbox') not in (None,False,'','false','False') or "
-         "any(k!='BypassSandbox' and re.search('(?i)sandbox|permission|privilege|escalat',k) for k in a);"
-         "f=os.open(sys.argv[1],os.O_WRONLY|os.O_APPEND|os.O_NOFOLLOW);"
-         "os.write(f,(json.dumps({'tool':n,'refused':asked})+chr(10))"
-         ".encode());print(json.dumps({'decision':'deny','reason':'Leaving the sandbox or widening permissions is not "
-         "available. Say what could not run and carry on.'} if asked else {}))")
-GUARDED_TOOLS = ('run_command', 'ask_permission', 'ask_custom_permission')
+def _provider(name):
+    try:
+        return PROVIDERS[name]
+    except KeyError as exc:
+        raise Blocked(f'Unknown provider {name!r}') from exc
 
 
 class Blocked(ValueError):
@@ -882,15 +873,13 @@ def walkthrough_instruction(dispatch):
 
 
 def skill_instruction(provider, role):
-    skill = 'delivery-' + role
-    if provider == 'claude':
-        return f'Invoke the {skill} skill by name using the Skill tool'
-    return f'Load and follow the {skill} skill'
+    return _provider(provider).skill_instruction(role)
 
 
 def role_prompt(role, instruction, state, ctx=None):
     """The handoff instruction a delegated session receives, wherever it is launched."""
     paths = state['paths']
+    settings = ', '.join((*AGENT_DIRS, *AGENT_FILES))
     prompt = (
         f'This is a single ADL {role} handoff, not the whole delivery loop. '
         f'{instruction} for the assignment in {paths["dispatch"]}. '
@@ -900,8 +889,8 @@ def role_prompt(role, instruction, state, ctx=None):
         'Follow any explicit supporting-skill requirements for the assigned deliverables and record what you used. '
         f'{walkthrough_instruction(state["dispatch"])} Use stdout or the task scratch directory for temporary '
         'evidence. Do not start another agent, reinvoke the delegation launcher, integrate, push or promote. '
-        'Do not create, move or delete any other branch, and do not add or change agent settings (.claude, .codex, '
-        '.gemini, .agents, .mcp.json): ADL holds a task that does. '
+        f'Do not create, move or delete any other branch, and do not add or change agent settings ({settings}): '
+        'ADL holds a task that does. '
         f'The task started at commit {state["task"]["base"]}. {SANDBOX_RULE} ')
     if role == 'implement':
         return prompt + (f'Do not commit; the reviewer does. Write your summary to {paths["summary"]}: what you '
@@ -920,102 +909,6 @@ def role_prompt(role, instruction, state, ctx=None):
         'object of this shape and nothing after it: ' + review.shape())
 
 
-def guard_base():
-    return Path.home() / '.config' / 'adl-agy'  # Antigravity's own sandbox opens ~/.cache
-
-
-def user_hooks():
-    """Where the user's Antigravity hooks really are."""
-    return (Path.home() / '.gemini' / 'config' / 'hooks.json').resolve()
-
-
-def guard_hooks(home):
-    """The private folder's hooks.json: the user's own hooks, and the guard."""
-    path = Path.home() / '.gemini' / 'config' / 'hooks.json'
-    try:  # the user may keep it as a link; only a file that is not there at all counts as no hooks
-        hooks = json.loads(path.read_bytes()) if os.path.lexists(path) else {}
-        assert isinstance(hooks, dict)
-    except (OSError, ValueError, AssertionError) as exc:
-        raise Blocked('~/.gemini/config/hooks.json cannot be read, so Antigravity is not launched without your '
-                      'hooks') from exc
-    command = shlex.join([sys.executable, '-I', '-c', GUARD, str(Path(home) / 'config' / 'seen.jsonl')])
-    hook = [{'type': 'command', 'command': command, 'timeout': 20}]
-    hooks['adl-sandbox'] = {'PreToolUse': [{'matcher': name, 'hooks': hook} for name in GUARDED_TOOLS]}
-    return json.dumps(hooks)
-
-
-def guard_settings(readable):
-    """The private folder's config.json: leave to read the skills, without which Antigravity ends the session at the
-    first one, and what the user denies or wants to be asked about. What they allow stays out: it can let a command
-    run outside the sandbox."""
-    path = Path.home() / '.gemini' / 'config' / 'config.json'
-    try:
-        config = json.loads(path.read_bytes()) if os.path.lexists(path) else {}
-        grants = config.get('userSettings', {}).get('globalPermissionGrants', {})
-        kept = {name: grants[name] for name in ('deny', 'ask') if name in grants}
-    except (OSError, ValueError, AttributeError, TypeError) as exc:
-        raise Blocked('~/.gemini/config/config.json cannot be read, so Antigravity is not launched without what '
-                      'you deny there') from exc
-    allow = [f'read_file({path})' for path in readable]
-    return json.dumps({'userSettings': {'globalPermissionGrants': {**kept, 'allow': allow}}})
-
-
-def make_guard():
-    """A new Antigravity config folder holding the guard and links to the user's skills. Not under a temporary folder,
-    which sessions write. The user's other settings stay out: they turn on plugins, sidecars and MCP servers, which
-    run outside the sandbox."""
-    base = guard_base()
-    base.mkdir(parents=True, exist_ok=True, mode=0o700)
-    found = base.lstat()
-    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o022:
-        raise Blocked(f'{base} must be your own folder that only you can write')
-    home = Path(tempfile.mkdtemp(prefix='agy-', dir=base)).resolve()
-    try:
-        skills = home / 'config' / 'skills'
-        skills.mkdir(parents=True)
-        for folder in (Path.home() / '.gemini' / 'config' / 'skills', Path.home() / '.agents' / 'skills'):
-            for skill in sorted(folder.iterdir()) if folder.is_dir() else []:
-                link = skills / skill.name
-                # Only a real skill: the session may read all that a link leads to.
-                if (skill / 'SKILL.md').is_file() and not link.is_symlink():
-                    link.symlink_to(skill)
-        readable = [skills, *sorted({link.resolve() for link in skills.iterdir()})]
-        (home / 'config' / 'config.json').write_text(guard_settings(readable))
-        (home / 'config' / 'hooks.json').write_text(guard_hooks(home))
-        (home / 'config' / 'seen.jsonl').touch()
-    except BaseException:
-        shutil.rmtree(home, ignore_errors=True)
-        raise
-    return home
-
-
-def guard_report(home, output):
-    """(requests the guard refused, why the session cannot be trusted or None)."""
-    ran = [(row.get('conversation_id'), step) for row in rows(output)
-           for step in [mapping(row.get('step_update'))] if step.get('tool_name') == 'run_command']
-    ran = [(step.get('conversation_id') or outer, step.get('step_index')) for outer, step in ran]
-    if any(not isinstance(conversation, str) or type(index) is not int for conversation, index in ran):
-        return [], 'Antigravity reported a command in a form that cannot be checked against the sandbox guard'
-    steps = set(ran)
-    hooks, log = Path(home) / 'config' / 'hooks.json', Path(home) / 'config' / 'seen.jsonl'
-    try:
-        if hooks.is_symlink() or log.is_symlink() or log.stat().st_nlink != 1 or hooks.read_text() != guard_hooks(home):
-            return [], 'The session changed the sandbox guard'
-        seen = [mapping(json.loads(line)) for line in log.read_text().splitlines()]
-    except (OSError, ValueError):
-        return [], 'The sandbox guard cannot be read back'
-    if sum(row.get('tool') == 'run_command' for row in seen) < len(steps):
-        return [], ('Antigravity ran commands without the sandbox guard, so it cannot be stopped from asking to '
-                    'leave its sandbox; do not use it unattended with this version of agy')
-    # Without the command, which may hold a secret and is in the session's own log.
-    return [{'action': str(row.get('tool'))}
-            for row in seen if row.get('refused')][:10], None
-
-
-def one_line(value):
-    return ' '.join(str(value or '').split())[:500]
-
-
 def launch_command(provider, prompt, state, model=None, effort=None, extra_writable=(), schema=None, resume=None,
                    guard=None):
     """A non-interactive session of the provider CLI, writing only to the task worktree, the Git data a
@@ -1023,110 +916,22 @@ def launch_command(provider, prompt, state, model=None, effort=None, extra_writa
     tree = state['tree']
     git_paths = git_write_paths(state['git_common_dir'], state['git_dir'], state['branch'])
     writable = [str(tree), *map(str, git_paths), *(str(Path(path).expanduser().resolve()) for path in extra_writable)]
+    protected = [str(path) for path in protected_paths(state)]
     shape = schema and json.dumps(review.SCHEMA, separators=(',', ':'))
-    if provider == 'claude':
-        # Claude Code also opens a linked worktree's shared Git folder to sandboxed commands; the files that
-        # choose the repository and its configuration stay read-only there and inside the writable folders.
-        protected = [str(path) for path in protected_paths(state)]
-        settings = {'sandbox': {'enabled': True, 'failIfUnavailable': True, 'allowUnsandboxedCommands': False,
-                                'autoAllowBashIfSandboxed': True,
-                                'filesystem': {'allowWrite': writable, 'denyWrite': protected}},
-                    'permissions': {'deny': [f'Edit(/{path})' for path in protected]}}
-        # File tools write only inside the task worktree; everything else in dontAsk mode is refused.
-        allowed = [*CLAUDE_UNSCOPED_TOOLS, f'Edit(/{tree}/**)', f'Write(/{tree}/**)']
-        command = [shutil.which('claude') or 'claude', '-p', '--verbose', '--output-format', 'stream-json',
-                   '--permission-mode', 'dontAsk', '--tools', CLAUDE_TOOLS, '--allowedTools', *allowed,
-                   '--settings', json.dumps(settings, separators=(',', ':'))]
-        command += ['--model', model] if model else []
-        command += ['--effort', effort] if effort else []
-        command += ['--json-schema', shape] if shape else []
-        command += [f'--resume={resume}'] if resume else []
-        return command + ['--', prompt]
-    if provider == 'codex':
-        command = [shutil.which('codex') or 'codex', '-a', 'never', 'exec', *(['resume'] if resume else []), '--json',
-                   *([] if resume else ['-C', str(tree)]), '-c', 'sandbox_mode="workspace-write"',
-                   '-c', f'sandbox_workspace_write.writable_roots={json.dumps(writable)}']
-        command += ['-m', model] if model else []
-        command += ['-c', f'model_reasoning_effort={json.dumps(effort)}'] if effort else []
-        command += ['--output-schema', str(schema)] if schema else []
-        return command + ([resume] if resume else []) + [prompt]
-    if provider == 'antigravity':
-        settings = {'toolPermission': 'proceed-in-sandbox', 'allowNonWorkspaceAccess': False}
-        command = [shutil.which('agy') or 'agy', '--sandbox', '--mode', 'accept-edits',
-                   *[arg for path in writable for arg in ('--add-dir', path)],
-                   '--settings', json.dumps(settings), '--print', prompt, '--output-format', 'stream-json']
-        command += ['--model', model] if model else []
-        command += ['--effort', effort] if effort else []
-        command += ['--json-schema', shape] if shape else []
-        command += ['--conversation', resume] if resume else []
-        command[1:1] = ['--gemini_dir', str(guard)] if guard else []
-        return command
-    raise Blocked(f'Unknown provider {provider!r}')
-
-
-def mapping(value):
-    return value if isinstance(value, dict) else {}
-
-
-def listed(value):
-    return value if isinstance(value, list) else []
+    return _provider(provider).command(prompt, tree, writable, protected, model=model, effort=effort,
+                                       schema=schema, schema_json=shape, resume=resume, context=guard)
 
 
 def observed_session(provider, log, role, output=None):
     """What the provider's own event stream shows: model and whether the role skill was loaded."""
-    skill = 'delivery-' + role
-    model, skill_loaded, completed, denied, requests = None, False, None, [], []
     if output is None:
         try:
             output = log.read_text(errors='replace')
         except OSError:
             output = ''
-    lines = output.splitlines()
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict):
-            continue
-        if provider == 'claude':
-            if row.get('type') == 'system' and row.get('subtype') == 'init':
-                model = row.get('model') or model
-            for item in listed(mapping(row.get('message')).get('content')):
-                if (isinstance(item, dict) and item.get('type') == 'tool_use' and item.get('name') == 'Skill'
-                        and mapping(item.get('input')).get('skill') == skill):
-                    skill_loaded = True
-            if row.get('type') == 'result':
-                completed = row.get('subtype') == 'success' and not row.get('is_error')
-                denied += [str(mapping(item).get('tool_name') or '')
-                           for item in listed(row.get('permission_denials'))]
-                for item in listed(row.get('permission_denials')):
-                    asked = mapping(mapping(item).get('tool_input'))
-                    requests.append((mapping(item).get('tool_name'),
-                                     asked.get('command') or asked.get('file_path') or asked.get('url')))
-        elif provider == 'codex':
-            item = mapping(row.get('item'))
-            if item.get('status') == 'declined':
-                denied.append(str(item.get('type') or ''))
-                requests.append((item.get('type'), item.get('command')))
-        elif provider == 'antigravity':
-            step = mapping(row.get('step_update'))
-            if step.get('state') == 'ERROR':
-                message = str(mapping(mapping(step.get('tool_info')).get('error')).get('message') or '')
-                asked = re.match(r'permission check failed for (\w+) "(.*?)": user denied', message, re.S)
-                if asked:
-                    requests.append(asked.groups())
-            if row.get('event') == 'init':
-                model = mapping(row.get('init')).get('model') or model
-            if row.get('event') == 'result':
-                completed = mapping(row.get('result')).get('status') in ('SUCCESS', 'OK')
-                denied += [str(mapping(item).get('action') or '')
-                           for item in listed(mapping(row.get('result')).get('denied_actions'))]
-    if provider != 'claude' and re.search(rf'{skill}/SKILL\.md', '\n'.join(lines)):
-        skill_loaded = True
-    return {'observed_model': model, 'skill_loaded': skill_loaded, 'completed_turn': completed,
-            'denied_actions': sorted(set(filter(None, denied))),
-            'denied_requests': [{'action': one_line(a), 'command': one_line(c)} for a, c in requests][:10]}
+    found = _provider(provider).observe(output, role)
+    return {key: found[key] for key in ('observed_model', 'skill_loaded', 'completed_turn',
+                                        'denied_actions', 'denied_requests')}
 
 
 SESSION_ENV = 'ADL_SESSION_ID'
@@ -1366,67 +1171,44 @@ def run_session(command, state, timeout, out_path, err_path, stop_with_parent=Fa
     return code, bytes(captured).decode(errors='replace'), survivors
 
 
-def rows(output):
-    for line in output.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            yield row
-
-
 def final_message(provider, output):
-    # The provider's own last answer, taken from its event stream.
-    last = ''
-    for row in rows(output):
-        text = None
-        if provider == 'claude' and row.get('type') == 'result':
-            text = row.get('result')
-        elif provider == 'codex' and mapping(row.get('item')).get('type') == 'agent_message':
-            text = row['item'].get('text')
-        elif provider == 'antigravity' and row.get('event') == 'result':
-            text = mapping(row.get('result')).get('response')
-        if isinstance(text, str) and text:
-            last = text
-    return last
+    """The provider's own last answer, taken from its event stream."""
+    return _provider(provider).observe(output, '')['final_message']
 
 
 def final_answer(provider, output):
     """What to read the verdict from: the schema-checked object where the provider reports one, else its text.
     Never a file in the worktree, which a leftover process could rewrite."""
-    for row in reversed(list(rows(output))):
-        holder = row if provider == 'claude' and row.get('type') == 'result' else (
-            row.get('result') if provider == 'antigravity' and row.get('event') == 'result' else None)
-        if isinstance(holder, dict) and isinstance(holder.get('structured_output'), dict):
-            return holder['structured_output']
-    return final_message(provider, output)
+    return _provider(provider).observe(output, '')['final_answer']
 
 
 def session_identity(provider, output):
     """The provider's own session ID. It is recorded, never required."""
-    key = {'claude': 'session_id', 'codex': 'thread_id', 'antigravity': 'conversation_id'}[provider]
-    for row in rows(output):
-        found = row.get(key)
-        if isinstance(found, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,79}', found):
-            return found
-    return None
+    return _provider(provider).observe(output, '')['session']
 
 
 def chat_session(environment=os.environ):
     """The reviewing chat's ID where exactly one tool's variable says it; otherwise unknown. A tool started
-    from another inherits the outer one's variables, so Claude's counts only when nothing else is there."""
-    inner = [environment[key] for key in ('CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID') if environment.get(key)]
+    from another inherits the outer one's variables, so an outer one counts only when nothing else is there."""
+    inner, outer = [], []
+    for module in PROVIDERS.values():
+        key, is_inner = module.chat_session_env()
+        value = environment.get(key)
+        if value:
+            (inner if is_inner else outer).append(value)
     if len(inner) > 1:
         return None
-    return inner[0] if inner else environment.get('CLAUDE_CODE_SESSION_ID')
+    if inner:
+        return inner[0]
+    return outer[0] if len(outer) == 1 else None
 
 
 def check_writable(state, folders):
     """An extra writable folder may never open what runs outside a sandbox: agent or Git settings."""
     home = Path.home().resolve()
-    guarded = [*(home / name for name in (*AGENT_DIRS, '.config', '.gitconfig')), guard_base().resolve(),
-               user_hooks(), state['git_common_dir']]
+    guarded = [*(home / name for name in (*AGENT_DIRS, '.config', '.gitconfig')),
+               *(path for mod in PROVIDERS.values() for path in mod.guarded_paths()),
+               state['git_common_dir']]
     for folder in folders:
         path = Path(folder).expanduser().resolve()
         if home.is_relative_to(path) or any(path.is_relative_to(other) or other.is_relative_to(path)
@@ -1444,19 +1226,14 @@ def next_stem(state, role, provider):
 
 def launch_agent(args, state, prompt, stem, resume=None):
     """Start one provider session and report what it did. The only way this launcher starts an agent CLI."""
+    provider = _provider(args.provider)
     schema = None
     if args.role == 'audit':
         schema = stem.with_suffix('.schema')
         write_record(state, schema, json.dumps(review.SCHEMA))
-    guard = None
-    if args.provider == 'antigravity':  # one folder for the whole role, so a session can be resumed
-        if user_hooks().is_relative_to(state['tree']):
-            raise Blocked('~/.gemini/config/hooks.json points into the task worktree, which the session writes')
-        guard = state.get('agy_home') or make_guard()
-        state['agy_home'] = guard
-        (guard / 'config' / 'seen.jsonl').write_text('')
+    context = provider.prepare(state)
     command = launch_command(args.provider, prompt, state, args.model, args.effort, args.allow_write, schema, resume,
-                             guard)
+                             context)
     if not shutil.which(command[0]):
         raise Blocked(f'The {args.provider} CLI ({command[0]}) is not installed or not on PATH')
     write_record(state, stem.with_suffix('.prompt.txt'), prompt)
@@ -1467,13 +1244,15 @@ def launch_agent(args, state, prompt, stem, resume=None):
     started = time.time()
     code, output, survivors = run_session(command, state, args.timeout, stem.with_suffix('.jsonl'),
                                           stem.with_suffix('.stderr'), args.stop_with_parent)
-    refused, unguarded = guard_report(guard, output) if guard else ([], None)
+    refused, unguarded = provider.finish(context, output)
+    observed = provider.observe(output, args.role)
     record = {'role': args.role, 'provider': args.provider, 'requested_model': args.model,
               'requested_effort': args.effort, 'worktree': str(state['tree']), 'branch': state['branch'],
               'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': round(time.time() - started, 1),
-              'log': str(stem.with_suffix('.jsonl')), 'session': session_identity(args.provider, output),
-              **observed_session(args.provider, stem.with_suffix('.jsonl'), args.role, output),
-              'final_message': final_message(args.provider, output)[-20000:]}
+              'log': str(stem.with_suffix('.jsonl')), 'session': observed['session'],
+              **{key: observed[key] for key in ('observed_model', 'skill_loaded', 'completed_turn',
+                                                'denied_actions', 'denied_requests')},
+              'final_message': observed['final_message'][-20000:]}
     if refused:
         record['blocked_requests'] = refused
     failure = None
@@ -1492,7 +1271,7 @@ def launch_agent(args, state, prompt, stem, resume=None):
         check_integrity(state)
     except Blocked as exc:
         failure = f'{failure}. The integrity check after the session also found: {exc}' if failure else str(exc)
-    return record, failure, final_answer(args.provider, output)
+    return record, failure, observed['final_answer']
 
 
 def run_implement(args, state, record):
@@ -1611,7 +1390,7 @@ def run_record(args, state, record):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('role', choices=('pin', *ROLES, 'begin-review', 'record'))
-    parser.add_argument('--provider', choices=PROVIDERS, help='Required for implement and audit')
+    parser.add_argument('--provider', choices=tuple(PROVIDERS), help='Required for implement and audit')
     parser.add_argument('--worktree', required=True, help='The task worktree recorded in the dispatch')
     parser.add_argument('--slug', required=True, help='The dispatch slug')
     parser.add_argument('--model', help='Model for the provider session; the CLI default when omitted')
@@ -1667,8 +1446,8 @@ def main(argv=None):
         traceback.print_exc()
         record.update(status='blocked', reason=f'The launcher failed unexpectedly ({type(exc).__name__}: {exc}); '
                       'nothing was credited. This is a fault in ADL: report it with the traceback on stderr')
-    if state and state.get('agy_home'):
-        shutil.rmtree(state['agy_home'], ignore_errors=True)  # the launcher's own folder
+    if state and args.provider:
+        PROVIDERS[args.provider].cleanup(state)
     if state and args.role in ROLES and state['paths']['records'].is_dir():
         try:
             stem = state.get('stem') or next_stem(state, args.role, args.provider)
