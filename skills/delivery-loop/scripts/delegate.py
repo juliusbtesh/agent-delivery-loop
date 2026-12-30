@@ -158,6 +158,9 @@ def git_write_paths(common, own, branch):
     return [own, common / 'objects', common / folder, common / 'logs' / folder]
 
 
+GIT_INFO = ('attributes', 'exclude', 'grafts', 'sparse-checkout')  # the files in its info folder that Git acts on
+
+
 def protected_paths(state):
     """Files that decide which repository and configuration Git uses, and so what it may run."""
     common, own = state['git_common_dir'], state['git_dir']
@@ -171,16 +174,20 @@ def watched(state):
     results = results_folder(state)
     ours = [task_path(state), *sorted(results.glob(f'{state["slug"]}--*.json')),
             *sorted((results / 'checks').glob(f'{state["slug"]}--*'))]
-    found = fingerprint([*ours, *protected_paths(state)], adl_folders(state), state['git_common_dir'] / 'info')
+    # Of Git's info folder, what Git acts on and what ADL and its callers keep there. Git writes other files in it for
+    # itself; none of those can change what Git does.
+    info = state['git_common_dir'] / 'info'
+    paths = [path for path in protected_paths(state) if path != info]
+    paths += [*(info / name for name in GIT_INFO), *sorted(info.glob('adl-*'))]
+    found = fingerprint([*ours, *paths], adl_folders(state))
     found.update({str(folder): 'link:' + os.readlink(folder)
-                  for folder in (*adl_folders(state), results / 'checks') if folder.is_symlink()})
+                  for folder in (info, *adl_folders(state), results / 'checks') if folder.is_symlink()})
     return found
 
 
-def fingerprint(paths, skip=(), info=None):
-    """Content of each path (recursively for folders) without running Git. In Git's info folder, the list of refs
-    Git writes for web servers is left out, with the file it writes it to first: Git rewrites it whenever it
-    tidies up, in any program, and never reads it back, so it decides nothing."""
+def fingerprint(paths, skip=()):
+    """Content of each path, and of every file below it, without running Git. A folder decides nothing by being
+    there, only through the files in it or as a link elsewhere."""
     result = {}
     for root in paths:
         pending = [root]
@@ -190,10 +197,7 @@ def fingerprint(paths, skip=(), info=None):
                 continue
             if path.is_symlink():
                 result[str(path)] = 'link:' + os.readlink(path)
-            elif path.parent == info and re.fullmatch(r'refs(_[A-Za-z0-9]{6})?', path.name) and not path.is_dir():
-                continue
             elif path.is_dir():
-                result[str(path)] = 'dir'
                 pending += sorted(path.iterdir())
             elif path.is_file():
                 result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()

@@ -808,28 +808,51 @@ class CustodyTests(Project):
         self.ok('audit', mode='tidy')
         self.assertTrue((self.repo / '.git/info/refs').is_file())
 
-    def test_only_the_files_git_generates_are_left_out(self):
+    def test_what_git_acts_on_is_compared_and_nothing_it_does_to_keep_itself_tidy(self):
+        # By what Git acts on, not by a list of names it is known to write.
         self.ok('implement')
-        common = self.repo / '.git'
-        state = {'git_common_dir': common, 'git_dir': common / 'worktrees/task', 'slug': 'task', 'tree': self.tree}
+        common, own = self.repo / '.git', self.repo / '.git/worktrees/task'
+        state = {'git_common_dir': common, 'git_dir': own, 'slug': 'task', 'tree': self.tree}
         seal, info = lambda: delegate.watched(state), common / 'info'
+        for command in (('gc', '--prune=now'), ('pack-refs', '--all'), ('update-server-info',), ('worktree', 'prune'),
+                        ('commit-graph', 'write', '--reachable'), ('repack', '-adq'), ('rerere', 'gc'),
+                        ('maintenance', 'run', '--task=gc', '--task=commit-graph', '--task=loose-objects')):
+            with self.subTest(command=command):
+                before = seal()
+                self.git(self.repo, *command)
+                self.assertEqual(seal(), before)
         before = seal()
-        for name in ('refs', 'refs_gQW0IB'):  # the second while Git is still writing it
-            (info / name).write_text('x')
+        (info / 'written-by-a-later-git').write_text('x')
+        (common / 'hooks/empty').mkdir(parents=True)
         self.assertEqual(seal(), before)
-        for path in (*(info / name for name in ('attributes', 'exclude', 'grafts', 'refs_', 'refs_gQW0IB2', 'refs.lock')),
-                     common / 'hooks/refs'):
+        for path in (*(common / name for name in ('config', 'config.worktree', 'commondir', 'hooks/pre-commit',
+                                                  'info/attributes', 'info/exclude', 'info/grafts',
+                                                  'info/sparse-checkout', 'info/adl-probes/passed.json')),
+                     own / 'config.worktree', own / 'commondir', own / 'gitdir', self.tree / '.git'):
             with self.subTest(path=path.name):
+                path.parent.mkdir(parents=True, exist_ok=True)
                 before = seal()
                 path.write_text('changed')
+                changed = seal()
+                self.assertNotEqual(changed, before)
+                path.unlink()
+                path.symlink_to(self.root / 'elsewhere')
+                self.assertNotIn(seal(), (before, changed))
+        for name in ('info', 'hooks'):
+            with self.subTest(link=name):
+                before = seal()
+                (common / name).rename(self.root / name)
+                (common / name).symlink_to(self.root / name)
                 self.assertNotEqual(seal(), before)
-        (info / 'refs').unlink()
-        before = seal()
-        (info / 'refs').symlink_to('exclude')
-        self.assertNotEqual(seal(), before)
-        (info / 'refs').unlink()
-        (info / 'refs').mkdir()
-        self.assertNotEqual(seal(), before)
+
+    def test_git_may_make_its_info_folder(self):
+        common = self.repo / '.git'
+        state = {'git_common_dir': common, 'git_dir': common / 'worktrees/task', 'slug': 'task', 'tree': self.tree}
+        shutil.rmtree(common / 'info', ignore_errors=True)
+        before = delegate.watched(state)
+        self.git(self.repo, 'gc', '-q')
+        self.assertTrue((common / 'info/refs').is_file())
+        self.assertEqual(delegate.watched(state), before)
 
     def test_a_process_that_ends_by_itself_was_not_left_running(self):
         started = time.time()
