@@ -14,23 +14,36 @@ Fresh install: run `python3 scripts/install.py`, then `python3 scripts/install.p
 - `delivery-promote` is removed and the loop no longer merges. A finished task stays on its feature branch; merge it yourself or with your project's own process. `--upgrade` removes ADL's old links to the skill.
 - `ADL_POLICY.json` and `ADL_RELEASE.json` are no longer read. List checks in `ADL_CHECKS.json`.
 - `--confirm-verdict` and `--snapshot-runtime` are gone. The reviewer's answer is the set JSON shape.
-- Anything that read 3.x results must read the result files in the repository's `adl-results/` Git folder. PL has not been adapted yet.
+- Consumers of 3.x results need to adapt to the 4.0.0 result format. Results are local to the clone. Compatibility with Project Lead was not established in the recorded qualification.
 
 ### Tested platforms
 
-macOS 27.3.1 on Apple silicon with Python 3.10.5. Agent versions: Claude Code 2.1.325, Codex CLI 0.180.0, Antigravity CLI 1.6.5.
+The December 28 qualification documented in commit `c6c833a` used macOS 27.3.1 on Apple silicon with Python 3.10.5. Agent versions: Claude Code 2.1.325, Codex CLI 0.180.0, Antigravity CLI 1.6.5.
 
 - 96 tests of the skills, launcher and installer, and 158 benchmark tests. They drive the launcher with stand-in CLIs.
-- Three live implement-then-audit handoffs through `delegate.py` on a one-file task: Codex built and Claude Code reviewed, Claude Code built and Antigravity reviewed, Antigravity built and Codex reviewed. Each reviewer made its own commit. The skills were given to the agents by file path, because this version is not installed.
+- Three live implement-then-audit handoffs through `delegate.py` on a one-file task: Codex built and Claude Code reviewed, Claude Code built and Antigravity reviewed, Antigravity built and Codex reviewed. Each reviewer made its own commit. The skills were given to the agents by file path, because that candidate was not installed at the time.
+
+The subsequent provider modularization and session restriction changes, through `844f060`, postdate that recorded qualification. The counts above are historical observations.
+
+On December 31, 2026, all 307 offline tests passed in one run on a clean checkout of `844f060` using macOS 27.3.1 (Apple silicon) and Python 3.10.5. The run took place outside the caller's sandbox with the standard macOS per-user `TMPDIR` and a disposable `HOME` outside it. No personal credentials or live provider sessions were used.
+
+| Suite | Passed | Failures | Errors | Skipped | Elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Core (`tests`) | 131 | 0 | 0 | 0 | 318.751 s |
+| Benchmark (`benchmarks/tests`) | 158 | 0 | 0 | 0 | 95.648 s |
+| Handoff (`benchmarks/handoff_v1`) | 18 | 0 | 0 | 0 | 0.005 s |
+| Total | 307 | 0 | 0 | 0 | 414.404 s |
+
+Python emitted nonfatal resource warnings during the run. This offline run did not repeat the live handoffs or test a real upgrade.
 
 ### Known limits
 
 - Linux, WSL and native Windows are not tested. Bubblewrap confinement of project checks has only had its arguments checked.
-- Loading the 4.0.0 skills by name after an install, and upgrading from 3.x, were not run.
+- Loading the 4.0.0 skills by name after an install and a real 3.x-to-4.0.0 upgrade were not demonstrated in the recorded qualification.
 - A fix round, visual approval, `--no-commit`, timeouts and a chat review were not run live. No benchmark was run against real models.
 - When the caller is itself sandboxed on macOS, project checks cannot be confined again and run under the caller's sandbox alone. The result records this as `caller-sandbox`.
 - Results are kept in the clone's Git folder and do not travel with a push.
-- PL has not been adapted to read 4.0.0 results.
+- Project Lead compatibility requires independent verification against the 4.0.0 results; do not assume compatibility from the 3.x workflow.
 - Files outside the Git folder that its configuration names, such as `core.hooksPath` or an include, are not compared.
 
 ---
