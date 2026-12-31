@@ -1183,7 +1183,7 @@ class CustodyTests(Project):
     def test_the_real_codex_turns_the_extras_off_and_starts_where_they_are_not_set_up(self):
         flags = [part for setting in delegate.providers.codex.EXTRAS_OFF for part in ('-c', setting)]
         plugin = 'unified-computer-use'
-        on = '[features]\nmemories = true\n' + ''.join(
+        on = '[features]\nmemories = true\napps = true\n' + ''.join(
             f'[mcp_servers.{name}]\ncommand = "true"\n' for name in ('node_repl', 'computer-use', 'other')
         ) + f'[plugins."{plugin}@openai-bundled"]\nenabled = true\n'
         for name, config, left in (('on', on, {'other'}), ('empty', '', set())):
@@ -1206,7 +1206,7 @@ class CustodyTests(Project):
                 self.assertEqual(servers(), {'node_repl', 'computer-use', 'other', 'screen'})
             self.assertEqual(servers(*flags), left)
             features = {row.split()[0]: row.split()[-1] for row in ask(*flags, 'features', 'list').splitlines() if row}
-            self.assertEqual((features['memories'], features['computer_use']), ('false', 'false'))
+            self.assertEqual([features[name] for name in ('memories', 'computer_use', 'apps')], ['false'] * 3)
 
     def test_every_provider_is_given_the_answer_shape(self):
         state = delegate.open_task(str(self.tree), 'task')

@@ -8,9 +8,9 @@ SETTINGS_DIRS = ('.codex',)
 SANDBOX_NOTE = ''
 CHAT_SESSION_ENV = ('CODEX_THREAD_ID', True)
 # Off for the sessions started here, whatever the user's own Codex settings say: a JavaScript runner outside the
-# sandbox settings below, memories of other sessions, and control of the screen. A server needs a command even when it
+# sandbox settings below, memories of other sessions, control of the screen, and the apps connected to the account. A server needs a command even when it
 # is off, or Codex refuses to start where it is not set up. Quotes around a plugin's name would make Codex ignore it.
-EXTRAS_OFF = ('features.memories=false', 'features.computer_use=false',
+EXTRAS_OFF = ('features.memories=false', 'features.computer_use=false', 'features.apps=false',
               'mcp_servers.node_repl.command="node_repl"', 'mcp_servers.node_repl.enabled=false',
               'mcp_servers.computer-use.command="computer-use"', 'mcp_servers.computer-use.enabled=false',
               'plugins.computer-use@openai-bundled.enabled=false',
