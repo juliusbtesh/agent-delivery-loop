@@ -1172,6 +1172,42 @@ class CustodyTests(Project):
         agy = delegate.launch_command('antigravity', 'P', state)
         self.assertEqual([agy[i + 1] for i, arg in enumerate(agy) if arg == '--add-dir'], writable)
 
+    def test_codex_runs_without_its_extras_whatever_the_user_has_turned_on(self):
+        state = delegate.open_task(str(self.tree), 'task')
+        for resume in (None, 'session'):
+            argv = delegate.launch_command('codex', 'P', state, resume=resume)
+            given = [argv[i + 1] for i, arg in enumerate(argv) if arg == '-c']
+            self.assertTrue(set(delegate.providers.codex.EXTRAS_OFF) <= set(given), resume)
+
+    @unittest.skipUnless(shutil.which('codex'), 'needs the Codex CLI, which is only asked for its settings')
+    def test_the_real_codex_turns_the_extras_off_and_starts_where_they_are_not_set_up(self):
+        flags = [part for setting in delegate.providers.codex.EXTRAS_OFF for part in ('-c', setting)]
+        plugin = 'unified-computer-use'
+        on = '[features]\nmemories = true\n' + ''.join(
+            f'[mcp_servers.{name}]\ncommand = "true"\n' for name in ('node_repl', 'computer-use', 'other')
+        ) + f'[plugins."{plugin}@openai-bundled"]\nenabled = true\n'
+        for name, config, left in (('on', on, {'other'}), ('empty', '', set())):
+            home = self.root / name
+            files = home / 'plugins/cache/openai-bundled' / plugin / '1.0.0'
+            (files / '.codex-plugin').mkdir(parents=True)
+            (files / '.codex-plugin/plugin.json').write_text(
+                json.dumps({'name': plugin, 'version': '1.0.0', 'mcpServers': './.mcp.json'}))
+            (files / '.mcp.json').write_text(json.dumps({'mcpServers': {'screen': {'command': 'true'}}}))
+            (home / 'config.toml').write_text(config)
+
+            def ask(*argv):
+                done = subprocess.run(['codex', *argv], cwd=self.root, env=dict(os.environ, CODEX_HOME=str(home)),
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return done.stdout
+
+            servers = lambda *more: {s['name'] for s in json.loads(ask(*more, 'mcp', 'list', '--json')) if s['enabled']}
+            if config:
+                self.assertEqual(servers(), {'node_repl', 'computer-use', 'other', 'screen'})
+            self.assertEqual(servers(*flags), left)
+            features = {row.split()[0]: row.split()[-1] for row in ask(*flags, 'features', 'list').splitlines() if row}
+            self.assertEqual((features['memories'], features['computer_use']), ('false', 'false'))
+
     def test_every_provider_is_given_the_answer_shape(self):
         state = delegate.open_task(str(self.tree), 'task')
         schema = self.root / 'schema.json'
