@@ -1,6 +1,5 @@
 """Codex CLI provider add-on for delivery-loop's launcher."""
 import json
-import re
 import shutil
 
 from . import shared
@@ -47,7 +46,7 @@ def observe(output, role):
             text = item.get('text')
             if isinstance(text, str) and text:
                 last = text
-    skill_loaded = bool(re.search(rf'{skill}/SKILL\.md', '\n'.join(output.splitlines())))
+    skill_loaded = shared.skill_loaded(skill, output)
     return {'session': session, 'observed_model': None, 'skill_loaded': skill_loaded, 'completed_turn': None,
             'denied_actions': sorted(set(filter(None, denied))),
             'denied_requests': [{'action': shared.one_line(a), 'command': shared.one_line(c)}

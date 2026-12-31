@@ -573,7 +573,8 @@ def restore_dispatch(state, notes):
 
 
 def note(what, reason):
-    return {'what': what, 'reason': reason}
+    """The launcher's own remark on how this run went. Marked, so that nothing takes it for the reviewer's words."""
+    return {'what': what, 'reason': reason, 'housekeeping': True}
 
 
 # The implementer.

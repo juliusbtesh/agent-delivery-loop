@@ -388,6 +388,7 @@ class VerdictTests(Project):
         self.assertEqual([item['what'] for item in reply['follow_ups']],
                          ['No empty-state art', 'The label could be clearer.'])
         self.assertTrue(all(item['reason'] for item in reply['follow_ups']))
+        self.assertFalse([item for item in reply['follow_ups'] if 'housekeeping' in item], 'the words are the reviewer\'s')
 
     def test_bookkeeping_gaps_are_notes_not_stops(self):
         for mode, said in (('no-closure', None), ('left-file', 'left uncommitted')):
@@ -403,7 +404,10 @@ class VerdictTests(Project):
                     self.ok('implement')
                 reply = self.ok('audit', mode=mode)
                 self.assertEqual(reply['audited_commit'], self.head())
-                self.assertIn(said, json.dumps(reply['follow_ups']))
+                said, = [item for item in reply['follow_ups'] if said in item['what']]
+                self.assertIs(said['housekeeping'], True)
+                saved = json.loads(Path(reply['result_path']).read_text())
+                self.assertIn(said, saved['follow_ups'])
 
 
 class CommitTests(Project):
@@ -1374,6 +1378,17 @@ class PlatformTests(unittest.TestCase):
 
 
 class ObservedSessionTests(unittest.TestCase):
+    def test_a_skill_opened_together_with_another_counts_as_loaded(self):
+        def stream(command, text):
+            return json.dumps({'type': 'item.completed', 'item': {'type': 'command_execution', 'command': command,
+                                                                  'aggregated_output': text}}) + '\n'
+        both = stream('cat skills/{delivery-audit,agent-context}/SKILL.md', '---\nname: delivery-audit\ndescription: x\n')
+        other = stream('cat skills/{delivery-audit-extra,x}/SKILL.md', '---\nname: delivery-audit-extra\n')
+        for name in ('codex', 'antigravity'):
+            observe = delegate.PROVIDERS[name].observe
+            self.assertTrue(observe(both, 'audit')['skill_loaded'], name)
+            self.assertFalse(observe(other, 'audit')['skill_loaded'], name)
+
     def test_codex_model_stays_unknown_without_cli_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / 'audit.jsonl'
