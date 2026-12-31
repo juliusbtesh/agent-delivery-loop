@@ -191,7 +191,7 @@ def observe(output, role):
                 last = text
             if isinstance(result.get('structured_output'), dict):
                 structured = result['structured_output']
-    skill_loaded = shared.skill_loaded(skill, output)
+    skill_loaded = f'{skill}/SKILL.md' in output or shared.skill_read(skill, output)
     return {'session': session, 'observed_model': model, 'skill_loaded': skill_loaded, 'completed_turn': completed,
             'denied_actions': sorted(set(filter(None, denied))),
             'denied_requests': [{'action': shared.one_line(a), 'command': shared.one_line(c)}

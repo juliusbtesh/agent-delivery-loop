@@ -48,7 +48,7 @@ def command(prompt, tree, writable, protected, model=None, effort=None, schema=N
 
 def observe(output, role):
     skill = 'delivery-' + role
-    session, model, skill_loaded, completed = None, None, False, None
+    session, model, skill_loaded, completed = None, None, shared.skill_read(skill, output), None
     denied, requests, last, structured = [], [], '', None
     for row in shared.rows(output):
         if session is None:

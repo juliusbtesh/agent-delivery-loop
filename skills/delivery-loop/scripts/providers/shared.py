@@ -21,9 +21,10 @@ def one_line(value):
     return ' '.join(str(value or '').split())[:500]
 
 
-def skill_loaded(skill, output):
-    """Whether the output shows the skill file being opened, or its text however the path was written."""
-    return bool(re.search(rf'{skill}/SKILL\.md|name: {skill}(?![\w-])', output))
+def skill_read(skill, output):
+    """Whether the output holds the head of the skill file itself, however its path was written. Line breaks may be
+    escaped and lines numbered."""
+    return bool(re.search(rf'name: {skill}[\\\w\s\u2192]{{1,30}}description: ', output))
 
 
 def session_id(value):

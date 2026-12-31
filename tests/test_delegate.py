@@ -1383,11 +1383,17 @@ class ObservedSessionTests(unittest.TestCase):
             return json.dumps({'type': 'item.completed', 'item': {'type': 'command_execution', 'command': command,
                                                                   'aggregated_output': text}}) + '\n'
         both = stream('cat skills/{delivery-audit,agent-context}/SKILL.md', '---\nname: delivery-audit\ndescription: x\n')
-        other = stream('cat skills/{delivery-audit-extra,x}/SKILL.md', '---\nname: delivery-audit-extra\n')
-        for name in ('codex', 'antigravity'):
+        numbered = stream('Read', '     1\t---\n     2\tname: delivery-audit\n     3\tdescription: x\n')
+        other = stream('cat skills/{delivery-audit-extra,x}/SKILL.md',
+                       '---\nname: delivery-audit-extra\ndescription: x\n')
+        talk = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message',
+                                                              'text': 'I follow name: delivery-audit now.'}}) + '\n'
+        for name in ('claude', 'codex', 'antigravity'):
             observe = delegate.PROVIDERS[name].observe
             self.assertTrue(observe(both, 'audit')['skill_loaded'], name)
+            self.assertTrue(observe(numbered, 'audit')['skill_loaded'], name)
             self.assertFalse(observe(other, 'audit')['skill_loaded'], name)
+            self.assertFalse(observe(talk, 'audit')['skill_loaded'], name)
 
     def test_codex_model_stays_unknown_without_cli_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
