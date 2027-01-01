@@ -12,7 +12,53 @@ What code decides comes from fields with fixed values, never from the wording of
 - The builder, not the reviewer, marks the task done in the backlog.
 - Programs that call the launcher check `skills/delivery-loop/scripts/interface.json`, which says 2.
 
-Install, upgrade, platforms and limits are as for 4.0.0 below.
+### Coming from 3.x
+
+The [4.0.0 notes](#coming-from-3x-1) apply as well. Install and upgrade work as described [there](#install).
+
+### Tested platforms
+
+Everything below ran on one machine: macOS 27.3.1 on Apple silicon with Python 3.10.5. The offline suites drive the launcher with stand-in CLIs; no model takes part.
+
+**Offline tests, January 1, 2027, on clean clones of `61f741c`.** The release, `221749b`, differs from it only in one line of `benchmarks/README.md`. The core suite ran in four parallel parts, each test once, under the maintainer's own account.
+
+| Suite | Passed | Failures | Errors | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| Core (`tests`) | 135 | 0 | 0 | 0 |
+| Benchmark (`benchmarks/tests`) | 157 | 0 | 0 | 0 |
+| Handoff (`benchmarks/handoff_v1`) | 18 | 0 | 0 | 0 |
+| Total | 310 | 0 | 0 | 0 |
+
+**Project Lead, offline.** The adapter's own suite runs Project Lead `0197cb9` through the adapter `54c5edc` and this launcher (`61f741c`), with a stand-in for the provider CLI: 112 passed, 1 skipped. The adapter accepts only a launcher whose `interface.json` says 2. Project Lead's own 332 tests also passed, but they use a stand-in for ADL and say nothing about it.
+
+**Live handoffs, on development commits before the release.** Project Lead started both, each with one small invented task, accepted in its first round and committed by the reviewer.
+
+| Launcher commit | Builder | Reviewer | Skills the agents loaded by name |
+| --- | --- | --- | --- |
+| `dd32f33` (December 31) | Claude Code 2.1.325 | Codex CLI 0.180.0 | The installed 4.0.0 skills |
+| `3216e5f` (January 1) | Codex CLI 0.180.0 | Antigravity CLI 1.6.7 | The installed skills of the same commit |
+
+They cover the settings file and the strict JSON answer. They do not cover the last change of 5.0.0, that the builder marks the backlog and the commit must equal the reviewed work: it came later, and neither task had a backlog or project checks. That change is tested offline only.
+
+**Upgrade.** The installer did not change after 4.0.0. Its tests, part of the core suite, upgrade and roll back links in disposable folders. One real installation was moved by `--upgrade` from 3.1.0 to a 4.0.0 development commit on December 29 (`513ccea`), which removed the links to the retired skill, and has since been updated in place, by moving its checkout forward, to 5.0.0.
+
+### Known limits
+
+Not tested for 5.0.0:
+
+- A live handoff on the released commit, and a live task with a backlog or with project checks.
+- Live: a fix round, a repeated question after an unreadable answer, visual approval, `--no-commit`, a timeout and a chat review. They are covered offline only.
+- `--upgrade` or `--rollback` on a real installation from 3.x or 4.0.0 to 5.0.0 in a new folder.
+- A task started by 4.0.0 and continued with 5.0.0. Finish it with 4.0.0.
+- Earlier versions of the Project Lead adapter. Use one that asks for interface 2.
+- The benchmarks with real models, `runner.py rehearse`, and the repaired checklist scenarios beyond their offline tests.
+- Linux, WSL, native Windows, Intel Macs and other Python versions.
+
+Carried over from 4.0.0:
+
+- When the caller is itself sandboxed on macOS, project checks cannot be confined again and run under the caller's sandbox alone. The result records this as `caller-sandbox`.
+- Results are kept in the clone's Git folder and do not travel with a push.
+- Files outside the Git folder that its configuration names, such as `core.hooksPath` or an include, are not compared.
 
 ## 4.0.0
 

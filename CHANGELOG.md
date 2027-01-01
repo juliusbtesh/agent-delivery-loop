@@ -14,7 +14,7 @@
 
 - Provider settings folders are recognised by every name macOS would open them under, not only in another case.
 - Benchmarks no longer read a request for approval out of a message. Only the host's own permission events count, and the delivery checks decide the rest. Earlier results with `coordinator_prose` can still be shown.
-- The `checklist-audit` and `checklist-remediation` scenarios prepare their task with the launcher and read the result it saves, so they work with the current workflow again. Scores from before are not comparable.
+- The `checklist-audit` and `checklist-remediation` scenarios prepare their task with the launcher and read the result it saves, so they fit the current workflow again. This is checked by offline tests, not yet with real models. Scores from before are not comparable.
 
 ## 4.0.0
 

@@ -155,7 +155,7 @@ The skills respect repository instructions such as `AGENTS.md` and the user's cu
 
 ### Supported platforms
 
-The table describes intended platform compatibility, not a qualification claim. The recorded 4.0.0 tests used Apple silicon macOS; Linux, WSL and native Windows remain unverified. See [RELEASE.md](RELEASE.md#tested-platforms) for the recorded test scope and [known limits](RELEASE.md#known-limits).
+The table describes intended platform compatibility, not a qualification claim. The recorded 5.0.0 tests used one Apple silicon Mac; Linux, WSL and native Windows remain unverified. See [RELEASE.md](RELEASE.md#tested-platforms) for the recorded test scope and [known limits](RELEASE.md#known-limits).
 
 | Part | macOS, Linux, WSL | Native Windows |
 | --- | --- | --- |
