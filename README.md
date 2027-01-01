@@ -1,6 +1,6 @@
 # Agent Delivery Loop
 
-**5.0.0.** Hand over one task: a builder builds it, a fresh reviewer checks it, and passed work stays on its feature branch, ready for you. Models judge and code records, so nobody has to type an ID, round or commit exactly for reviewed work to count. See the [5.0.0 changes](CHANGELOG.md#500), [what 4.0 brought](#whats-new-in-40), and how to move from [4.0.0](RELEASE.md#coming-from-400) or [3.x](RELEASE.md#coming-from-3x).
+**5.0.1.** Hand over one task: a builder builds it, a fresh reviewer checks it, and passed work stays on its feature branch, ready for you. Models judge and code records, so nobody has to type an ID, round or commit exactly for reviewed work to count. See the [5.0 changes](CHANGELOG.md#500), [what 4.0 brought](#whats-new-in-40), and how to move from [4.0.0](RELEASE.md#coming-from-400) or [3.x](RELEASE.md#coming-from-3x).
 
 ## Try a synthetic handoff
 
@@ -37,7 +37,7 @@ To supply invented values directly, see the [offline reporting example](benchmar
 
 ## Release scope
 
-**5.0.0** covers one task from dispatch to an accepted commit on its feature branch, with separate builder and reviewer agents, the project's own checks, and one saved result. Your project handles integration and promotion separately. See [what was tested](RELEASE.md#tested-platforms), the [known limits](RELEASE.md#known-limits) and the [changelog](CHANGELOG.md).
+**5.0.1** covers one task from dispatch to an accepted commit on its feature branch, with separate builder and reviewer agents, the project's own checks, and one saved result. Your project handles integration and promotion separately. See [what was tested](RELEASE.md#tested-platforms), the [known limits](RELEASE.md#known-limits) and the [changelog](CHANGELOG.md).
 
 Nine portable [Agent Skills](https://agentskills.io/specification) for setting up a repository workflow, discovering worthwhile work, and moving a task from backlog to implementation to independent audit. An optional coordinator runs the handoff loop across separate agents.
 
@@ -256,6 +256,18 @@ Remove the personal skill links and optional command files that came from ADL. C
 Run `python3 -B -m unittest discover -s tests -v` from this repository. Set a Git identity for the test commits. The installer tests use disposable home directories: they check that every source skill is installed, repeat installs are safe, agent selection and optional aliases work, and conflicting files, directories and links are preserved. Windows symlink-specific tests are skipped where privileges may be required; Windows junction behavior needs verification on Windows.
 
 For skill instruction changes, validate frontmatter and relative references and exercise realistic requests in a disposable project. For benchmarks, use a clean skill revision or pass `--proposed-changes`. Run `python3 -B benchmarks/runner.py rehearse` with the [benchmark prerequisites](benchmarks/README.md). Include a small change that needs no new artifacts, an existing project with canonical docs, and unavailable diagram rendering. Report observed behavior and limits; valid Markdown alone does not establish that routing and scope decisions work.
+
+## Release a new version
+
+Finish the documents and the evidence before the tag, so that a download never says something else than the release page.
+
+1. Write the changelog, README and [release notes](RELEASE.md) for the version. For every result, name the commit it ran on and what changed since. List what was not tested, and claim nothing else.
+2. Run the tests on the commit to be released. A later commit may change only documents, and the notes name both commits.
+3. Check the whole difference and the commit messages for private paths, names and keys.
+4. Have the owner approve the version, the notes and the text of the release page.
+5. Only then tag that commit, push it, and publish the release page with the same evidence and limits. Other listings are made from the tag.
+
+A published tag is never moved. A mistake in its documents is corrected on the main branch and in a new patch version.
 
 ## Benchmark the delivery workflow
 

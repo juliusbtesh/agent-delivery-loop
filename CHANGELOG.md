@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.0.1
+
+Documents only. The skills, scripts, tests and benchmarks are those of 5.0.0.
+
+- The release notes say on which commit each 5.0.0 result was obtained, and list what was not tested.
+- The README says how a version is released: documents and evidence come before the tag.
+
 ## 5.0.0
 
 ### Changed

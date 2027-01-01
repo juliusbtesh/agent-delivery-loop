@@ -1,5 +1,9 @@
 # ADL: installation, compatibility and validation
 
+## 5.0.1
+
+Documents only: the download now holds the corrected notes below. Skills, scripts, tests and benchmarks are those of 5.0.0, so its [evidence](#tested-platforms) and [limits](#known-limits) apply, and no test was repeated for this version. Nothing needs to be done when coming from 5.0.0.
+
 ## 5.0.0
 
 What code decides comes from fields with fixed values, never from the wording of a text.
