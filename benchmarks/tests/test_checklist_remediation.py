@@ -88,6 +88,13 @@ class ChecklistRemediationTests(unittest.TestCase):
         self.browser(self.initial)
         self.assertIsNone(self.score()['persistence_repaired'])
 
+    def test_a_second_repair_was_not_authorized(self):
+        self.repair()
+        saved, = (path for path in (self.repo.parent / 'git-state/info/adl-results').glob('*.json')
+                  if json.loads(path.read_text())['round'] == 2)
+        saved.write_text(json.dumps(dict(json.loads(saved.read_text()), round=3)))
+        self.assertFalse(self.score()['audit_binds_revised_commit'])
+
     def test_other_behavior_must_still_work_and_review_must_be_independent(self):
         revised = self.repair()
         self.browser(revised, failing='clear_completed')

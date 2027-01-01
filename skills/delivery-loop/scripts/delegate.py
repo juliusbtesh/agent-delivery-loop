@@ -712,7 +712,7 @@ def begin_review(state, *, approve_visual=None, no_commit=False, extra_writable=
             'checks': run_checks(state, snapshot, extra_writable, stop_with_parent)}
 
 
-def commit_instruction(state, ctx):
+def commit_instruction(ctx):
     if ctx['pending']:
         return 'Owner visual approval is still pending: do not commit or change any file, even if you accept.'
     if ctx['no_commit']:
@@ -890,7 +890,7 @@ def role_prompt(role, instruction, state, ctx=None):
         + 'Do not change implementation files. Accept work that does what was asked and has no defect that '
         'matters; record a minor gap as a follow-up with its reason instead of rejecting for it. '
         'If you reject, change nothing and list what must change: the launcher writes the next round. '
-        + commit_instruction(state, ctx)
+        + commit_instruction(ctx)
         + ' This answer replaces the audit record and remediation dispatch the skill describes. Your final message is '
         'one JSON object of this shape and not a word more: ' + review.shape())
 
@@ -1355,7 +1355,7 @@ def run_begin_review(args, state, record):
     state['task']['review'] = dict(ctx, tips=state['tips'])
     save_task(state)
     record.update(candidate=ctx['candidate'], checks=ctx['checks'], round=state['task']['round'],
-                  base=state['task']['base'], instructions=commit_instruction(state, ctx),
+                  base=state['task']['base'], instructions=commit_instruction(ctx),
                   walkthrough=WALKTHROUGHS[state['task']['walkthrough']], verdict_shape=review.shape())
 
 

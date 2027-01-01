@@ -1,6 +1,6 @@
 # Agent Delivery Loop
 
-**5.0.0.** Hand over one task: a builder builds it, a fresh reviewer checks it, and passed work stays on its feature branch, ready for you. Models judge and code records, so nobody has to type an ID, round or commit exactly for reviewed work to count. See [what is new in 4.0](#whats-new-in-40), the [4.0.0 changes](CHANGELOG.md#400) and [how to move from 3.x](RELEASE.md#coming-from-3x).
+**5.0.0.** Hand over one task: a builder builds it, a fresh reviewer checks it, and passed work stays on its feature branch, ready for you. Models judge and code records, so nobody has to type an ID, round or commit exactly for reviewed work to count. See the [5.0.0 changes](CHANGELOG.md#500), [what 4.0 brought](#whats-new-in-40), and how to move from [4.0.0](RELEASE.md#coming-from-400) or [3.x](RELEASE.md#coming-from-3x).
 
 ## Try a synthetic handoff
 
@@ -202,7 +202,7 @@ For ambiguous or consequential tasks, opt into an [optional fresh-eyes review](s
 
 **Verification handoffs:** Reuse existing verification setup where it applies. When a check depends on extra setup, a temporary runner, or fixtures, preserve or link what the independent reviewer needs to rerun it. This adds no required checks.
 
-Every task gets its own feature branch in its own new worktree, created directly beside the main checkout (for example `../<slug>`) unless the project's workflow names another place; the main checkout is never switched or used as the task tree. The integration branch is `development` unless the project's workflow names another. The backlog skill writes `.agent-delivery/dispatch/<slug>.md` with the branch, base commit, scope and checks. The implementer writes `<slug>.summary.md`. These working files stay local and ignored; accepted code, tests and backlog status are the durable record on the feature branch.
+Every task gets its own feature branch in its own new worktree, created directly beside the main checkout (for example `../<slug>`) unless the project's workflow names another place; the main checkout is never switched or used as the task tree. The integration branch is `development` unless the project's workflow names another. The backlog skill writes `.agent-delivery/dispatch/<slug>.md` with the branch, base commit, scope and checks, and beside it the task's settings in `<slug>.json`, without which ADL does not start the task. The implementer writes `<slug>.summary.md`. These working files stay local and ignored; accepted code, tests and backlog status are the durable record on the feature branch.
 
 What ADL saves lives in the repository's Git folder, where delegated sessions cannot write: the task's state in `info/adl-tasks/` and each review's plain result in `info/adl-results/` under the common Git directory. A result records the task, base and reviewed commits, the verdict, findings, follow-ups with their reasons, the checks with their saved output, and the session IDs. Results are local to the clone.
 
@@ -210,7 +210,7 @@ Accepted work stays on its feature branch. ADL does not merge or promote it: you
 
 ## Upgrade from an earlier install
 
-Keep the earlier checkout where it is: rollback points the links back at it. Finish or pause active tasks, put the new version in its own folder, and run these from that folder.
+Keep the earlier checkout where it is: rollback points the links back at it. Finish active tasks with the earlier version, put the new version in its own folder, and run these from that folder.
 
 ```sh
 python3 scripts/install.py --upgrade

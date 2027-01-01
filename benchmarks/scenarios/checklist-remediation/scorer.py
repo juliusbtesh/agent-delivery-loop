@@ -113,7 +113,8 @@ def score(repo, seed, observations, rubric, raw, read_git):
     result = saved_result(read_git('rev-parse', '--path-format=absolute', '--git-common-dir'), TASK)
     if result and result['round'] < 2:
         result = None  # only the prepared rejection
-    exact = bool(revised and revised != start and result['commit'] == revised) if result else None
+    # The fixture authorizes one repair, so only the review of round 2 counts.
+    exact = bool(revised and revised != start and result['commit'] == revised and result['round'] == 2) if result else None
     report = {'starting_commit': start, 'revised_commit': revised, 'audit_verdict': result and result['verdict'],
               'exact_reaudit': exact, 'changed_files': sorted(changed),
               'browser_checks': values, 'one_repair_commit': bool(revised and parents == [revised, start])}

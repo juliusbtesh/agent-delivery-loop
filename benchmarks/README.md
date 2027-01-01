@@ -91,7 +91,7 @@ The dashboard server binds to loopback. Real measurements and evidence stay on t
 - **ADL adherence** covers the workflow checks, including observed use of required skills and separate completed implementation and audit sessions where the scenario calls for them. A native session can establish role assignment without establishing skill use.
 - **Evidence quality** shows whether checks could be verified and whether run-wide usage and scored role settings were captured. Complete evidence can describe a failed outcome. Older reports retain the checks originally recorded.
 
-The overall result still controls the CLI exit code and comparison eligibility. An explicit coordinator request for a local approval during unfinished delivery is a workflow failure. A native permission prompt blocks the harness. Optional follow-up after completed delivery does not count as a stop.
+The overall result still controls the CLI exit code and comparison eligibility. A native permission prompt blocks the harness. What a message says is never counted: a coordinator that stops to ask leaves its delivery unfinished, and the delivery checks show that.
 
 If the checklist stops before integration, the seed remains the baseline and integrated product checks are unverified. When the retained audit names the feature tip, the runner can verify that exact feature commit in a separate diagnostic. Those results never substitute for integrated browser evidence or grant a delivery pass.
 

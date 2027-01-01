@@ -339,24 +339,23 @@ class BlockedShapeTests(unittest.TestCase):
     def test_real_refusals_count_and_app_output_does_not(self):
         import skill_trace
         for text in ('Exit code 1\nln: x: Operation not permitted', 'mkdir: /x: Read-only file system', 'Exit code 1\ncp: y: Permission denied',
-                     'sandbox violation: deny file-write', 'This command requires approval',
-                     'Approval required: local command'):
+                     'sandbox violation: deny file-write'):
             self.assertTrue(skill_trace.blocked(text), text)
         for text in ('AssertionError: writes are not allowed in read mode', 'bash: ./test.sh: Permission denied',
-                     'the sandbox page shows a card',
+                     'the sandbox page shows a card', 'This command requires approval', 'Approval required: local command',
                      'Review whether owner visual approval is required before commit.\n'
                      'ls: .agent-delivery: No such file or directory', 'Exit code 1', ''):
             self.assertFalse(skill_trace.blocked(text), text)
 
     def test_claude_tool_errors_preserve_real_refusal_after_pinned_text(self):
         from claude_connector import friction_events
-        body = '---\nname: delivery-loop\n---\nThis command requires approval.'
+        body = '---\nname: delivery-loop\n---\nln: example: Operation not permitted'
         pinned = {'delivery-loop': body}
-        for line in ('ls: task: No such file or directory', 'Approval required: local command'):
+        for line in ('ls: task: No such file or directory', 'ln: task: Operation not permitted'):
             block = {'type': 'tool_result', 'is_error': True,
                      'content': [{'text': body}, {'text': line}]}
             event = friction_events([{'message': {'content': [block]}}], pinned=pinned)[0]
-            self.assertEqual(event['refusal'], line if line.startswith('Approval') else None)
+            self.assertEqual(event['refusal'], line if line.startswith('ln') else None)
 
     def test_claude_reports_the_revoked_subscription_from_terminal_result(self):
         from claude_connector import Claude

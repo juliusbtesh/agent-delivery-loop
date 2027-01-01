@@ -345,7 +345,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([read[0] for read in verified_skill_reads(item, checkout, pinned)], ['delivery-backlog'])
         self.assertEqual(verified_skill_reads(dict(item, aggregated_output='Partial'), checkout, pinned), [])
         self.assertEqual(verified_skill_reads(
-            dict(item, aggregated_output=output + '\nThis command requires approval'), checkout, pinned), [])
+            dict(item, aggregated_output=output + '\nln: example: Operation not permitted'), checkout, pinned), [])
         self.assertEqual(verified_skill_reads(
             dict(item, command=item['command'] + '; git branch -D other'), checkout, pinned), [])
 

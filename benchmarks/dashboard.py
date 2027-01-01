@@ -28,6 +28,7 @@ EVIDENCE = {
     'feature-browser/manifest.json': 'Feature commit and file hashes',
     'audit-snapshot-index.json': 'Audit handoff index',
     'audit-verdict.md': 'Independent audit verdict',
+    'audit-verdict.json': 'Independent audit result',
 }
 TOKENS = ('input', 'output', 'cached', 'uncached_input', 'cache_write', 'reasoning')
 UNKNOWN_FACT = 'unknown/unobserved'

@@ -421,7 +421,6 @@ class Codex:
                            and item.get('exit_code') not in (0, None))
         refusals = [diagnostic for item in failed_commands
                     if (diagnostic := skill_trace.refusal(item.get('aggregated_output'), pinned))]
-        messages = [item.get('text', '') for item in items if item.get('type') == 'agent_message']
         approval = any(event.get('type') in ('approval.requested', 'approval_required') or
                        'requestapproval' in str(event.get('method', '')).lower() for event in events)
         failure_messages = [

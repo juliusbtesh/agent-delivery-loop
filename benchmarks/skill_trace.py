@@ -21,11 +21,6 @@ def from_commands(commands, at=None):
 BLOCKED = re.compile(
     r'operation not permitted|read-only file system'
     r'|sandbox[- ](?:violation|denied|deny)|blocked by (?:the )?sandbox|sandbox-exec|denied by (?:the )?(?:sandbox|policy)'
-    # Authorization notices identify the command or tool. A document can
-    # discuss an approval requirement without the host requesting approval.
-    r'|^[ \t]*(?:(?:this|the) )?(?:command|action|operation|tool)'
-    r' (?:requires|needs) approval\b'
-    r'|^[ \t]*(?:error:\s*)?approval (?:is )?required(?=[:.!]|[ \t]*$|[ \t]+(?:to|for)\b)'
     # An OS refusal of a write names the command that wrote; app output that says the same does not.
     r'|^(?:ln|mkdir|cp|mv|touch|rm|install|tee|chmod): .*permission denied',
     re.I | re.M)
