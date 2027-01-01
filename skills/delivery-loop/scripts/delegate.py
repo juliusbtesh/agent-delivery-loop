@@ -40,6 +40,7 @@ import tempfile
 import threading
 import time
 import traceback
+import unicodedata
 from uuid import uuid4
 
 
@@ -77,6 +78,9 @@ SETTLE = 10  # seconds a process may still work in the worktree before it counts
 SHARED_AGENT_DIRS = ('.agents', '.agent')
 AGENT_DIRS = (*SHARED_AGENT_DIRS, *(name for mod in PROVIDERS.values() for name in mod.SETTINGS_DIRS))
 AGENT_FILES = ('.mcp.json',)
+AGENT_NAMES = {*AGENT_DIRS, *AGENT_FILES}
+# What a caller may rely on: the settings file, the strict verdict and the fields of the reply. Raised when one changes.
+INTERFACE = 2
 # A task never runs on a branch other work is integrated or released from.
 SHARED_BRANCHES = ('main', 'master', 'trunk', 'development', 'develop', 'staging', 'production')
 STATUS_LINE = re.compile(r'[\s>*+_-]*status[\s*_]*:', re.I)
@@ -223,7 +227,8 @@ def adl_folders(state):
 
 def handoff_paths(tree, slug):
     dispatch = tree / '.agent-delivery' / 'dispatch' / (slug + '.md')
-    return {'dispatch': dispatch, 'summary': dispatch.with_name(slug + '.summary.md'),
+    return {'dispatch': dispatch, 'settings': dispatch.with_name(slug + '.json'),
+            'summary': dispatch.with_name(slug + '.summary.md'),
             'audit': dispatch.with_name(slug + '.audit.md'),
             'records': dispatch.with_name(slug + '.delegation')}
 
@@ -358,6 +363,11 @@ def save_task(state):
     write_owned(task_path(state), (json.dumps(state['task'], indent=2) + '\n').encode())
 
 
+def fold(name):
+    """A name as the macOS filesystem matches it: without case, and across Unicode forms."""
+    return unicodedata.normalize('NFKC', name).casefold()
+
+
 def agent_config(tree):
     """Fingerprint of everything in the worktree an agent CLI loads by itself, links followed inside it.
     Names match without case because the macOS filesystem does. Installed packages are not searched: no CLI
@@ -383,10 +393,10 @@ def agent_config(tree):
 
     for folder, folders, files in os.walk(tree):
         for name in sorted([*folders, *files]):
-            if name.lower() in AGENT_DIRS or name.lower() in AGENT_FILES:
+            if fold(name) in AGENT_NAMES:
                 add(Path(folder) / name)
         folders[:] = [name for name in folders
-                      if name.lower() not in AGENT_DIRS and name not in ('.git', 'node_modules')]
+                      if fold(name) not in AGENT_NAMES and name not in ('.git', 'node_modules')]
     return found
 
 
@@ -405,41 +415,44 @@ def check_agent_config(state):
                       'is launched. Remove the change, or review this work in a chat')
 
 
-def declared_task_source(state):
-    """The backlog file the dispatch names, else BACKLOG.md, when it is a tracked file; else None."""
-    names = []
-    for line in state['dispatch'].decode(errors='replace').splitlines():
-        match = re.match(r'[\s>*+_-]*task source[\s*_]*:(.*)', line, re.I)
-        if match:
-            names += re.findall(r'[^\s`*#()\[\],;<>]+', match[1])[:1]
-    for name in [*names, 'BACKLOG.md']:
-        path = state['tree'] / name
-        if (not Path(name).is_absolute() and '..' not in Path(name).parts and path.is_file()
-                and path.resolve() == path
-                and git(state['tree'], '--literal-pathspecs', 'ls-files', '--', name) == name):
-            return name
-    return None
+WALKTHROUGHS = {
+    'default': 'Use the documented local walkthrough.',
+    'skip': 'Skip the live walkthrough and record the dispatch reason. Keep other required checks.',
+    'focused': 'Run a focused walkthrough of the affected controls, transitions and recovery in the dispatch.',
+    'full': 'Run the full journey end to end, including the dispatch’s recovery and replay paths.'}
 
 
-# The only ways to say no approval is needed: the bare statement as a whole line. No text may follow, because
-# free text can take the statement back.
-NO_VISUAL = re.compile(
-    r'(?:(?:owner )?visual (?:approval|review)(?: before commit)?\s*(?::|=|is)?\s*'
-    r'(?:not required|not needed|not necessary|none|no|n/a)'
-    r'|no (?:owner )?visual (?:approval|review)(?: is)?(?: needed| required)?)\.?', re.I)
+def read_settings(state):
+    """What was decided about this task, from the file beside its dispatch. Nothing is ever read out of the dispatch's
+    text, which is for the agents."""
+    path = state['paths']['settings']
+    data = read(path)
+    if data is None:
+        raise Blocked(f'This task has no settings. Write {path}: {SETTINGS_SHAPE}')
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        value = None
+    if not (isinstance(value, dict) and value.keys() == {'version', 'visual_approval', 'task_source', 'walkthrough'}
+            and type(value['version']) is int and value['version'] == 1 and type(value['visual_approval']) is bool
+            and isinstance(value['walkthrough'], str) and value['walkthrough'] in WALKTHROUGHS
+            and (value['task_source'] is None or isinstance(value['task_source'], str))):
+        raise Blocked(f'{path} must hold exactly these settings: {SETTINGS_SHAPE}')
+    source = value['task_source']
+    if source is not None:
+        file = state['tree'] / source
+        if (Path(source).is_absolute() or '..' in Path(source).parts or not file.is_file() or file.resolve() != file
+                or git(state['tree'], '--literal-pathspecs', 'ls-files', '--', source) != source):
+            raise Blocked(f'task_source in {path} is not a tracked file of this worktree: {source}')
+    return value
 
 
-def needs_visual(dispatch):
-    """True when any line speaks of visual approval or review, unless that whole line says none is needed.
-    Asking once too often costs an approval; missing a gate commits work the owner wanted to see first."""
-    for line in dispatch.decode(errors='replace').splitlines():
-        plain = re.sub(r'\s+', ' ', re.sub(r'[*_`]', '', line)).strip().lstrip('-+># ')
-        if re.search(r'visual (?:approval|review)', plain, re.I) and not NO_VISUAL.fullmatch(plain):
-            return True
-    return False
+SETTINGS_SHAPE = ('{"version": 1, "visual_approval": false, "task_source": null, "walkthrough": "default"}, where '
+                  'visual_approval is true or false, task_source is the path of the backlog file or null, and '
+                  'walkthrough is ' + ', '.join(WALKTHROUGHS))
 
 
-def new_task(state, task_source=None, visual=False, *, late=False):
+def new_task(state, *, late=False):
     """Where the task started. Taken before implementation; a chat review may take it late, without the
     guarantees that depend on having seen the untouched worktree."""
     tree = state['tree']
@@ -454,11 +467,10 @@ def new_task(state, task_source=None, visual=False, *, late=False):
                           + '); a task is pinned before it. Nothing was pinned or launched')
     base = git(tree, 'rev-parse', 'HEAD')
     load_checks(state, base)  # An unreadable list stops the task now, not after the work is done.
-    if task_source and not (tree / task_source).is_file():
-        raise Blocked(f'--task-source {task_source} is not a file in the worktree')
-    return {'format': 1, 'slug': state['slug'], 'branch': state['branch'], 'worktree': str(tree), 'base': base,
-            'task_source': task_source or declared_task_source(state),
-            'visual': bool(visual or needs_visual(state['dispatch'])), 'late': late,
+    settings = read_settings(state)
+    return {'format': 2, 'slug': state['slug'], 'branch': state['branch'], 'worktree': str(tree), 'base': base,
+            'task_source': settings['task_source'], 'visual': settings['visual_approval'],
+            'walkthrough': settings['walkthrough'], 'late': late,
             'agent_config': None if late else agent_config(tree), 'round': 1, 'builder': None, 'rejected': None,
             'pending_visual': None, 'review': None}
 
@@ -469,16 +481,17 @@ def load_task(state):
         return None
     try:
         task = json.loads(data)
-        assert task['format'] == 1 and task['base'] and isinstance(task['round'], int)
+        assert task['format'] == 2 and task['base'] and isinstance(task['round'], int)
     except (ValueError, KeyError, TypeError, AssertionError) as exc:
-        raise Blocked(f'The task state at {task_path(state)} is unreadable') from exc
+        raise Blocked(f'The task state at {task_path(state)} is unreadable or from another version of ADL; finish the '
+                      'task with the version that started it') from exc
     if (task['worktree'], task['branch']) != (str(state['tree']), state['branch']):
         raise Blocked(f'This task was pinned on {task["branch"]} in {task["worktree"]}; the owner must remove '
                       f'{task_path(state)} to start it again elsewhere')
     return task
 
 
-def open_task(worktree, slug, *, pin=True, task_source=None, visual=False, late=False):
+def open_task(worktree, slug, *, pin=True, late=False):
     """Check that the slug names a current dispatch in a task worktree, and load or start its state."""
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}', slug):
         raise Blocked('Use the dispatch slug, for example my-task')
@@ -508,7 +521,11 @@ def open_task(worktree, slug, *, pin=True, task_source=None, visual=False, late=
         if not pin:
             raise Blocked('This task was not pinned before implementation. Pin it with: python3 '
                           f'{Path(__file__).resolve()} pin --worktree {tree} --slug {slug}')
-        state['task'] = new_task(state, task_source, visual, late=late)
+        state['task'] = new_task(state, late=late)
+        save_task(state)
+    elif not state['task']['visual'] and read_settings(state)['visual_approval']:
+        # The owner asked for it after the start. Kept here, where no session can take it back.
+        state['task']['visual'] = True
         save_task(state)
     return state
 
@@ -691,9 +708,7 @@ def begin_review(state, *, approve_visual=None, no_commit=False, extra_writable=
         raise Blocked('The work changed since the owner was asked, so that visual approval does not apply')
     if approve_visual and task['pending_visual'] != candidate:
         raise Blocked('Nothing is waiting for that visual approval')
-    # The gate may have reached the dispatch after the task was pinned.
-    waiting = not approve_visual and bool(task['visual'] or task['pending_visual']
-                                          or needs_visual(state['dispatch']))
+    waiting = not approve_visual and bool(task['visual'] or task['pending_visual'])
     source = task['task_source'] and read(state['tree'] / task['task_source'])
     untracked = git(state['tree'], 'ls-files', '-z', '--others', '--exclude-standard').split('\0')
     return {'left_out': sorted(filter(runtime_cache, filter(None, untracked)))[:8],
@@ -867,31 +882,22 @@ def reject_failed_checks(state, ctx):
 
 # Sessions.
 
-def walkthrough_instruction(dispatch):
-    match = re.search(r'(?im)^[\s>*+_-]*(?:live )?walkthrough(?: mode| coverage)?[\s*_]*:[\s*_`]*(skip|focused|full)\b',
-                      dispatch.decode(errors='replace'))
-    return {'skip': 'Skip the live walkthrough and record the dispatch reason. Keep other required checks.',
-            'focused': 'Run a focused walkthrough of the affected controls, transitions and recovery in the dispatch.',
-            'full': 'Run the full journey end to end, including the dispatch’s recovery and replay paths.',
-            None: 'Use the documented local walkthrough.'}[match and match[1].lower()]
-
-
 def skill_instruction(provider, role):
     return _provider(provider).skill_instruction(role)
 
 
 def role_prompt(role, instruction, state, ctx=None):
     """The handoff instruction a delegated session receives, wherever it is launched."""
-    paths = state['paths']
+    paths, source = state['paths'], state['task']['task_source']
     settings = ', '.join((*AGENT_DIRS, *AGENT_FILES))
     prompt = (
         f'This is a single ADL {role} handoff, not the whole delivery loop. '
         f'{instruction} for the assignment in {paths["dispatch"]}. '
         f'Your only task worktree is {state["tree"]} on {state["branch"]}. Run project commands from that worktree. '
-        'Read the task source, the product brief and repository rules named by the dispatch. '
-        'For a backlog task, read the corresponding BACKLOG.md entry as well as the dispatch. '
+        'Read the product brief and repository rules named by the dispatch. '
+        + (f'The task comes from {source}: read its entry there too. ' if source else '') +
         'Follow any explicit supporting-skill requirements for the assigned deliverables and record what you used. '
-        f'{walkthrough_instruction(state["dispatch"])} Use stdout or the task scratch directory for temporary '
+        f'{WALKTHROUGHS[state["task"]["walkthrough"]]} Use stdout or the task scratch directory for temporary '
         'evidence. Do not start another agent, reinvoke the delegation launcher, integrate, push or promote. '
         f'Do not create, move or delete any other branch, and do not add or change agent settings ({settings}): '
         'ADL holds a task that does. '
@@ -909,8 +915,8 @@ def role_prompt(role, instruction, state, ctx=None):
         'matters; record a minor gap as a follow-up with its reason instead of rejecting for it. '
         'If you reject, change nothing and list what must change: the launcher writes the next round. '
         + commit_instruction(state, ctx)
-        + ' This answer replaces the audit record and remediation dispatch the skill describes. End with one JSON '
-        'object of this shape and nothing after it: ' + review.shape())
+        + ' This answer replaces the audit record and remediation dispatch the skill describes. Your final message is '
+        'one JSON object of this shape and not a word more: ' + review.shape())
 
 
 def launch_command(provider, prompt, state, model=None, effort=None, extra_writable=(), schema=None, resume=None,
@@ -921,7 +927,7 @@ def launch_command(provider, prompt, state, model=None, effort=None, extra_writa
     git_paths = git_write_paths(state['git_common_dir'], state['git_dir'], state['branch'])
     writable = [str(tree), *map(str, git_paths), *(str(Path(path).expanduser().resolve()) for path in extra_writable)]
     protected = [str(path) for path in protected_paths(state)]
-    shape = schema and json.dumps(review.SCHEMA, separators=(',', ':'))
+    shape = schema and Path(schema).read_text()
     return _provider(provider).command(prompt, tree, writable, protected, model=model, effort=effort,
                                        schema=schema, schema_json=shape, resume=resume, context=context)
 
@@ -1234,7 +1240,7 @@ def launch_agent(args, state, prompt, stem, resume=None):
     schema = None
     if args.role == 'audit':
         schema = stem.with_suffix('.schema')
-        write_record(state, schema, json.dumps(review.SCHEMA))
+        write_record(state, schema, json.dumps(review.SCHEMA, separators=(',', ':')))
     context = provider.prepare(state)
     command = launch_command(args.provider, prompt, state, args.model, args.effort, args.allow_write, schema, resume,
                              context)
@@ -1253,7 +1259,7 @@ def launch_agent(args, state, prompt, stem, resume=None):
     observed = provider.observe(output, args.role)
     record = {'role': args.role, 'provider': args.provider, 'requested_model': args.model,
               'requested_effort': args.effort, 'worktree': str(state['tree']), 'branch': state['branch'],
-              'slug': state['slug'], 'exit_code': code, 'elapsed_seconds': elapsed,
+              'slug': state['slug'], 'exit_code': code, 'timed_out': code is None, 'elapsed_seconds': elapsed,
               'log': str(stem.with_suffix('.jsonl')), 'session': observed['session'],
               **{key: observed[key] for key in ('observed_model', 'skill_loaded', 'completed_turn',
                                                 'denied_actions', 'denied_requests')},
@@ -1403,8 +1409,6 @@ def main(argv=None):
     parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT, help='Seconds to wait for the session')
     parser.add_argument('--allow-write', action='append', default=[], metavar='DIR',
                         help='Another directory the project\'s checks must write to (repeatable)')
-    parser.add_argument('--task-source', metavar='PATH', help='pin: the backlog file, when the dispatch does not say')
-    parser.add_argument('--visual', action='store_true', help='pin: the owner must approve this task visually')
     parser.add_argument('--approve-visual', metavar='CANDIDATE', help='The owner approved this pending candidate')
     parser.add_argument('--no-commit', action='store_true', help='Owner or project explicitly opted out of commit')
     parser.add_argument('--stop-with-parent', action='store_true',
@@ -1425,8 +1429,8 @@ def main(argv=None):
         bridge = os.environ.get(BRIDGE_ENV) if args.role in ROLES else None
         if bridge and args.approve_visual:
             raise Blocked('Benchmark bridge cannot grant visual approval')
-        state = open_task(args.worktree, args.slug, pin=args.role not in ('audit', 'record'), task_source=args.task_source,
-                          visual=args.visual, late=args.role == 'begin-review')
+        state = open_task(args.worktree, args.slug, pin=args.role not in ('audit', 'record'),
+                          late=args.role == 'begin-review')
         check_writable(state, args.allow_write)
         if args.role == 'pin':
             record.update(state['task'], status='pinned', pin=str(task_path(state)))

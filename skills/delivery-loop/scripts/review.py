@@ -28,19 +28,6 @@ def shape():
                        'follow_ups': [{'what': '...', 'reason': '...'}]})
 
 
-def objects(text):
-    """Every top-level JSON object in the text, whatever surrounds it."""
-    decoder, at = json.JSONDecoder(), text.find('{')
-    while at >= 0:
-        try:
-            value, end = decoder.raw_decode(text, at)
-        except (ValueError, RecursionError):
-            at = text.find('{', at + 1)
-            continue
-        yield value
-        at = text.find('{', end)
-
-
 def _clean(value):
     # Lone surrogates cannot be written to a UTF-8 record.
     return str(value).encode('utf-8', 'replace').decode('utf-8').strip()
@@ -49,22 +36,22 @@ def _clean(value):
 def _listed(value):
     values = value if isinstance(value, list) else [value] if value else []
     return [text for text in (_clean(v if isinstance(v, str) else json.dumps(v)) for v in values)
-            if text.strip('. ').lower() not in ('', 'none', 'n/a')]
+            if text]
 
 
 def parse(answer):
-    """(verdict record, None) or (None, what is wrong). `answer` is the provider's structured output or the
-    reviewer's text. Only the verdict is required; missing prose never stops a finished review."""
-    if isinstance(answer, dict):
-        found = [answer]
-    else:
-        found = [v for v in objects(str(answer or '')) if isinstance(v, dict) and 'verdict' in v]
-    if not found:
-        return None, 'there is no JSON object with a "verdict"'
-    said = {_clean(v.get('verdict', '')).lower().replace(' ', '_') for v in found}
-    if len(said) != 1 or not said <= set(VERDICTS):
+    """(verdict record, None) or (None, what is wrong). `answer` is the provider's structured output or the reviewer's
+    text, which must be the JSON object and nothing else: an object inside other words may be an example. Only the
+    verdict is required; missing prose never stops a finished review."""
+    value = answer
+    if not isinstance(answer, dict):
+        try:
+            value = json.loads(str(answer or ''))
+        except (ValueError, RecursionError):
+            return None, 'the answer is not one JSON object and nothing else'
+    if not isinstance(value, dict) or value.get('verdict') not in VERDICTS:
         return None, '"verdict" must be exactly one of ' + ', '.join(VERDICTS)
-    value, verdict = found[-1], said.pop()
+    verdict = value['verdict']
     follow_ups = []
     for item in value.get('follow_ups') if isinstance(value.get('follow_ups'), list) else []:
         row = item if isinstance(item, dict) else {'what': item}

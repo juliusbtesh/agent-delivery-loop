@@ -2,7 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- **Breaking:** what ADL decides about a task comes from a small settings file beside the dispatch (`<slug>.json`: visual approval, task source, walkthrough), never from the dispatch's words. A task without it does not start. `delivery-backlog` writes it. `pin --visual` and `pin --task-source` are gone. Finish tasks started by an earlier version with that version.
+- **Breaking:** the reviewer's answer must be the JSON object and nothing else. An object inside other text is asked for again.
+- Builders are told, and reviewers check, that code decides from fields with fixed values and never from the wording of free text.
+- Replies say `timed_out` as a field. `INTERFACE` in `delegate.py` numbers what callers may rely on.
+
 ### Fixed
+
+- Provider settings folders are recognised by every name macOS would open them under, not only in another case.
 
 - Delegated builders and reviewers are told not to ask to leave their sandbox, and to report a check that cannot run there.
 - Antigravity is refused when it asks to leave its sandbox, so the session carries on. It runs with a config folder of its own (under `~/.config/adl-agy`, removed afterwards) that it cannot write, linked to your hooks and skills. Your other Antigravity settings are not passed on: saved permission grants can let a command leave the sandbox, and MCP servers, plugins and sidecars run outside it. The refused request is recorded without its command. A session that ran commands without that guard is not used.

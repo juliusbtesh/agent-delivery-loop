@@ -23,7 +23,7 @@ Use the project's recorded evidence directory. When none exists, put review capt
 
 Keep raw captures, recordings, and tool output local and out of the task commit. Commit a curated artifact only when the project calls for durable evidence, using its documented location and a link from its delivery record. Use safe test data and check captures for sensitive content before sharing. Before removing a worktree, preserve any evidence still referenced by an active review or closeout record in the project's recorded location and verify the links.
 
-Capture alone does not create an approval gate. When the project or dispatch explicitly requires pre-commit visual approval, show the audited captures and report the technical verdict before closure. Keep the task open and uncommitted until the owner approves that audited state. If required evidence is unavailable, follow the stop rule below. If relevant changes follow approval, refresh affected evidence and obtain approval for the new audited state.
+Capture alone does not create an approval gate. When the task's settings require pre-commit visual approval, show the audited captures and report the technical verdict before closure. Keep the task open and uncommitted until the owner approves that audited state. If required evidence is unavailable, follow the stop rule below. If relevant changes follow approval, refresh affected evidence and obtain approval for the new audited state.
 
 ## Stop and report
 

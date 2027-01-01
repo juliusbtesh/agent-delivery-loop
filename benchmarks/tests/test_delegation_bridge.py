@@ -34,6 +34,7 @@ class BridgeTests(unittest.TestCase):
         (self.handoff / (self.slug + '.md')).write_text(
             f'# Dispatch: {self.slug} — Round 1\nFeature branch: feature/checklist\nTask source: BACKLOG.md#{self.slug}\n'
             f'Base: {runner.git(self.tree, "rev-parse", "HEAD")}\n')
+        self.write_settings()
         self.hosts = {}
         for role, provider in [('implement', 'openai'), ('audit', 'google')]:
             host = Mock(provider=provider, product='test-host', skill_directory='.agents/skills',
@@ -46,6 +47,10 @@ class BridgeTests(unittest.TestCase):
         self.bridge = DelegationBridge(self.repo, self.root / 'raw', time.monotonic() + 20,
                                        self.hosts, runner.git, self.run_stage, self.collect,
                                        assignments=self.assignments, expected_task=self.slug)
+
+    def write_settings(self, **changed):
+        (self.handoff / (self.slug + '.json')).write_text(json.dumps(
+            {'version': 1, 'visual_approval': False, 'task_source': 'BACKLOG.md', 'walkthrough': 'default', **changed}))
 
     def run_stage(self, command, cwd, deadline, log, *, cancel):
         role, = command
@@ -164,6 +169,7 @@ class BridgeTests(unittest.TestCase):
                         runner.git(self.tree, 'commit', '-m', 'Add a second valid task source')
                     source = 'OTHER.md' if case == 'wrong-file' else 'BACKLOG.md'
                     (self.handoff / (self.slug + '.md')).write_text(f'# Dispatch\nTask source: {source}#{slug}\n')
+                    self.write_settings(task_source=source)
                     with self.bridge:
                         code, reply = self.launch_role('implement')
                     self.assertEqual(code, 2, reply)
@@ -192,9 +198,9 @@ class BridgeTests(unittest.TestCase):
                 self.slug = 'checklist-reliability'
                 self.outcome = case
                 base = runner.git(self.tree, 'rev-parse', 'HEAD')
-                gate = 'Owner visual approval: required\n' if case == 'pending_visual' else ''
                 (self.handoff / (self.slug + '.md')).write_text(
-                    f'# Dispatch: {self.slug} — Round 1\nTask source: BACKLOG.md#{self.slug}\n' + gate)
+                    f'# Dispatch: {self.slug} — Round 1\nTask source: BACKLOG.md#{self.slug}\n')
+                self.write_settings(visual_approval=case == 'pending_visual')
                 with self.bridge:
                     code, implementation = self.launch_role('implement')
                     self.assertEqual(code, 0, implementation)
@@ -269,6 +275,7 @@ class BridgeTests(unittest.TestCase):
         (self.handoff / (self.slug + '.md')).write_text(
             f'# Dispatch: {self.slug} — Round 1\nFeature branch: feature/booking\nTask source: BACKLOG.md#{self.slug}\n'
             f'Base: {runner.git(self.tree, "rev-parse", "HEAD")}\n')
+        self.write_settings()
         deadline = time.monotonic() + 20
         raw = self.root / 'raw'
         self.bridge = DelegationBridge(self.repo, raw, deadline, self.hosts, runner.git,

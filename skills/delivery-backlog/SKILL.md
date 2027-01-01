@@ -44,7 +44,14 @@ When asked to prepare a task for implementation:
    A new worktree holds only tracked files. Before handing it to an agent, make it able to run the project's checks: install dependencies the way the project does, and copy the untracked local configuration the checks need from the main checkout (for example a registry config or a local environment file). Copy such files only into paths Git ignores, never print their contents, and never add them to a commit. Record what was installed and copied on the dispatch's `Worktree setup` line. If the checks cannot be made to run in the worktree, say so in the dispatch instead of leaving the agent to discover it.
 4. Identify affected module responsibilities and dependency boundaries. Record proposed new file locations and why they belong there, existing conventions to reuse, and any boundary change needing approval. Identify affected canonical documentation and diagrams, or state briefly why neither needs an update; do not require an artifact for every task. Route substantive authoring to `delivery-docs` and `delivery-diagrams` when applicable. When the task source or brief names documentation, a diagram or an evaluation as a deliverable, name the specialist skill for each (`delivery-docs`, `delivery-diagrams`, `delivery-evals`) in the dispatch's placement and artifacts section so the implementer does not have to infer it. Keep this within the selected task; unrelated documentation debt is a separate proposal. Decide how deeply this task should be audited and record it in the dispatch's `Audit depth` section. `delivery-audit` always runs its core steps; name which of its lenses the task warrants (product logic; architecture, reuse and efficiency; security; contract drift), at compact or full depth, and give the reason for each in a phrase. Base it on what the task touches, not on its size: a one-line change to who may do something warrants the security lens, and a large copy edit warrants none. Name the lenses that do not apply as well, so the auditor can tell a decision from an omission. When the task changes something another repository calls or consumes, say which repository and where its working copy is, so the contract can be checked from both sides. Say in the dispatch's `Tests` section what tests the task warrants and why, judged by the rules and boundaries it touches, not its size. The project's own testing rules take precedence, whether stricter or narrower. For quality-sensitive tasks, use `delivery-evals` to record baseline, cases, metrics and thresholds in the dispatch before implementation. When live walkthrough coverage is warranted, record the journey, expected transitions and recovery paths, plus which coverage is required for acceptance. The auditor reassesses coverage against the actual diff. If rendered evidence is requested or required, record visible states, applicable breakpoints and viewport sizes, evidence destination, and whether owner visual approval is required before commit. Carry forward project rules and explicit task opt-ins.
 5. Write `.agent-delivery/dispatch/<slug>.md` in the chosen worktree with the template below. Keep this directory ignored by Git: when the project's `.gitignore` does not already ignore `.agent-delivery/dispatch/` (a project that never ran `delivery-setup`), add it to the repository's local `.git/info/exclude` instead of editing the project's `.gitignore`. If an older active dispatch lacks branch or worktree fields, establish its actual checkout and baseline before adding them; do not move an in-progress task to a new branch or overwrite its summary blindly.
-6. Show the user the task scope, branch, base, worktree, audit depth, and handoff path. Dispatching does not implement, commit, push, or deploy the task.
+6. Write the task's settings beside the dispatch, in `.agent-delivery/dispatch/<slug>.json`. ADL acts only on these four values, never on the dispatch's words, and does not start a task without them:
+
+   ```json
+   {"version": 1, "visual_approval": false, "task_source": "BACKLOG.md", "walkthrough": "default"}
+   ```
+
+   `visual_approval` is `true` when the user or the project's workflow wants to approve the look before the commit. `task_source` is the tracked file whose task status the reviewer marks done, or `null`. `walkthrough` is `default`, `skip`, `focused` or `full`. They are fixed when the task starts; only `visual_approval` can still be turned on, from the next session on.
+7. Show the user the task scope, settings, branch, base, worktree, audit depth, and handoff path. Dispatching does not implement, commit, push, or deploy the task.
 
 ```md
 # Dispatch: <slug> — Round 1
@@ -57,8 +64,8 @@ Worktree: <absolute path of this task's own worktree; never the main checkout>
 Worktree setup: <dependencies installed and ignored local files copied, or "none needed">
 Pre-existing changes: <"none" or paths/statuses from git status before dispatch>
 Task source: <path and task identifier>
-Walkthrough: <skip, focused or full journey> — <reason and applicable paths>
-Owner visual approval: <required or not required, with nothing after it>
+Walkthrough: <reason for the setting, and applicable paths>
+Owner visual approval: <what the owner wants to see, or "none">
 
 ## Outcome
 <What must work when done>
