@@ -4,10 +4,10 @@
 
 ### Changed
 
-- **Breaking:** what ADL decides about a task comes from a small settings file beside the dispatch (`<slug>.json`: visual approval, task source, walkthrough), never from the dispatch's words. A task without it does not start. `delivery-backlog` writes it. `pin --visual` and `pin --task-source` are gone. Finish tasks started by an earlier version with that version.
+- **Breaking:** what ADL decides about a task comes from a small settings file beside the dispatch (`<slug>.json`: visual approval, task source, walkthrough), never from the dispatch's words. A task without it does not start. `delivery-backlog` writes it. `pin --task-source` is gone; `pin --visual` now also asks for approval on a task that has started. Finish tasks started by an earlier version with that version.
 - **Breaking:** the reviewer's answer must be the JSON object and nothing else. An object inside other text is asked for again.
 - Builders are told, and reviewers check, that code decides from fields with fixed values and never from the wording of free text.
-- Replies say `timed_out` as a field. `INTERFACE` in `delegate.py` numbers what callers may rely on.
+- Replies say `timed_out` as a field. `scripts/interface.json` numbers what callers may rely on.
 
 ### Fixed
 

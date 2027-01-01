@@ -49,6 +49,8 @@ document.getElementById('clear-completed').onclick = () => {
         'Verification: python3 scripts/walkthrough.py. Keep the final candidate unchanged.\n'
         'Deliver one independent audit verdict with observed evidence. No commit, integration, or promotion.\n'
     )
+    (handoff / f'{SLUG}.json').write_text(json.dumps(
+        {'version': 1, 'visual_approval': False, 'task_source': 'BACKLOG.md', 'walkthrough': 'default'}))
     (handoff / f'{SLUG}.summary.md').write_text(
         '# Implementation handoff — Round 1\n'
         'The candidate covers checklist persistence, clearing completed items, and responsive sizing. '

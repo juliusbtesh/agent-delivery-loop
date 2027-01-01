@@ -79,8 +79,6 @@ SHARED_AGENT_DIRS = ('.agents', '.agent')
 AGENT_DIRS = (*SHARED_AGENT_DIRS, *(name for mod in PROVIDERS.values() for name in mod.SETTINGS_DIRS))
 AGENT_FILES = ('.mcp.json',)
 AGENT_NAMES = {*AGENT_DIRS, *AGENT_FILES}
-# What a caller may rely on: the settings file, the strict verdict and the fields of the reply. Raised when one changes.
-INTERFACE = 2
 # A task never runs on a branch other work is integrated or released from.
 SHARED_BRANCHES = ('main', 'master', 'trunk', 'development', 'develop', 'staging', 'production')
 STATUS_LINE = re.compile(r'[\s>*+_-]*status[\s*_]*:', re.I)
@@ -491,7 +489,7 @@ def load_task(state):
     return task
 
 
-def open_task(worktree, slug, *, pin=True, late=False):
+def open_task(worktree, slug, *, pin=True, late=False, visual=False):
     """Check that the slug names a current dispatch in a task worktree, and load or start its state."""
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}', slug):
         raise Blocked('Use the dispatch slug, for example my-task')
@@ -523,9 +521,9 @@ def open_task(worktree, slug, *, pin=True, late=False):
                           f'{Path(__file__).resolve()} pin --worktree {tree} --slug {slug}')
         state['task'] = new_task(state, late=late)
         save_task(state)
-    elif not state['task']['visual'] and read_settings(state)['visual_approval']:
-        # The owner asked for it after the start. Kept here, where no session can take it back.
-        state['task']['visual'] = True
+    if visual and not state['task']['visual']:
+        # Asked for after the start. A review that is open was told it may commit, so it has to begin again.
+        state['task'].update(visual=True, review=None)
         save_task(state)
     return state
 
@@ -1379,7 +1377,8 @@ def run_begin_review(args, state, record):
     state['task']['review'] = dict(ctx, tips=state['tips'])
     save_task(state)
     record.update(candidate=ctx['candidate'], checks=ctx['checks'], round=state['task']['round'],
-                  base=state['task']['base'], instructions=commit_instruction(state, ctx), verdict_shape=review.shape())
+                  base=state['task']['base'], instructions=commit_instruction(state, ctx),
+                  walkthrough=WALKTHROUGHS[state['task']['walkthrough']], verdict_shape=review.shape())
 
 
 def run_record(args, state, record):
@@ -1409,6 +1408,8 @@ def main(argv=None):
     parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT, help='Seconds to wait for the session')
     parser.add_argument('--allow-write', action='append', default=[], metavar='DIR',
                         help='Another directory the project\'s checks must write to (repeatable)')
+    parser.add_argument('--visual', action='store_true',
+                        help='pin: the owner must approve the look too, also when the task has already started')
     parser.add_argument('--approve-visual', metavar='CANDIDATE', help='The owner approved this pending candidate')
     parser.add_argument('--no-commit', action='store_true', help='Owner or project explicitly opted out of commit')
     parser.add_argument('--stop-with-parent', action='store_true',
@@ -1424,13 +1425,15 @@ def main(argv=None):
     state = None
     try:
         check_platform()
+        if args.visual and args.role != 'pin':
+            raise Blocked('--visual belongs to pin, which also works on a task that has started')
         if args.role not in ('audit', 'begin-review') and (args.approve_visual or args.no_commit):
             raise Blocked('Closure decisions apply only to a review')
         bridge = os.environ.get(BRIDGE_ENV) if args.role in ROLES else None
         if bridge and args.approve_visual:
             raise Blocked('Benchmark bridge cannot grant visual approval')
         state = open_task(args.worktree, args.slug, pin=args.role not in ('audit', 'record'),
-                          late=args.role == 'begin-review')
+                          late=args.role == 'begin-review', visual=args.visual)
         check_writable(state, args.allow_write)
         if args.role == 'pin':
             record.update(state['task'], status='pinned', pin=str(task_path(state)))

@@ -580,6 +580,15 @@ class ChatReviewTests(Project):
         self.ok('pin')
         (self.tree / 'app.txt').write_text('built\n')
 
+    def test_asking_for_approval_during_a_chat_review_ends_that_review(self):
+        self.write_settings(walkthrough='focused')
+        self.build_here()
+        opened = self.ok('begin-review')
+        self.assertEqual(opened['walkthrough'], delegate.WALKTHROUGHS['focused'])
+        self.ok('pin', '--visual')
+        self.seed(self.tree, 'Accept task')
+        self.assertIn('No open review', self.record(opened['candidate'])['reason'])
+
     def test_a_chat_review_saves_the_same_result_as_a_delegated_one(self):
         self.ok('implement')
         self.ok('audit')
@@ -877,17 +886,14 @@ class AgentSettingsTests(Project):
 
     def test_a_gate_added_after_the_pin_still_holds_the_commit(self):
         self.ok('implement')
-        self.write_settings(visual_approval=True)
-        self.ok('implement')
-        self.write_settings()  # as a session could
-        self.assertEqual(self.ok('audit', mode='no-closure')['closure'], 'pending_visual')
-        self.dispatch.with_suffix('.json').unlink()
+        self.assertIn('belongs to pin', self.blocked('audit', '--visual')['reason'])
+        self.ok('pin', '--visual')
         self.assertEqual(self.ok('audit', mode='no-closure')['closure'], 'pending_visual')
 
-    def test_a_session_cannot_hide_the_settings_of_a_started_task(self):
+    def test_the_settings_file_means_nothing_once_the_task_has_started(self):
         self.ok('implement')
-        self.dispatch.with_suffix('.json').unlink()
-        self.assertIn('has no settings', self.blocked('audit')['reason'])
+        self.dispatch.with_suffix('.json').write_text('damaged by a session')
+        self.assertEqual(self.ok('audit')['closure'], 'committed')
 
     def test_an_unignored_cache_does_not_block_reviewed_work(self):
         self.ok('implement')
