@@ -1,6 +1,6 @@
 # Agent Delivery Loop
 
-**4.0.0.** Hand over one task: a builder builds it, a fresh reviewer checks it, and passed work stays on its feature branch, ready for you. Models judge and code records, so nobody has to type an ID, round or commit exactly for reviewed work to count. See [what is new in 4.0](#whats-new-in-40), the [4.0.0 changes](CHANGELOG.md#400) and [how to move from 3.x](RELEASE.md#coming-from-3x).
+**5.0.0.** Hand over one task: a builder builds it, a fresh reviewer checks it, and passed work stays on its feature branch, ready for you. Models judge and code records, so nobody has to type an ID, round or commit exactly for reviewed work to count. See [what is new in 4.0](#whats-new-in-40), the [4.0.0 changes](CHANGELOG.md#400) and [how to move from 3.x](RELEASE.md#coming-from-3x).
 
 ## Try a synthetic handoff
 
@@ -37,7 +37,7 @@ To supply invented values directly, see the [offline reporting example](benchmar
 
 ## Release scope
 
-**4.0.0** covers one task from dispatch to an accepted commit on its feature branch, with separate builder and reviewer agents, the project's own checks, and one saved result. Your project handles integration and promotion separately. See [what was tested](RELEASE.md#tested-platforms), the [known limits](RELEASE.md#known-limits) and the [changelog](CHANGELOG.md).
+**5.0.0** covers one task from dispatch to an accepted commit on its feature branch, with separate builder and reviewer agents, the project's own checks, and one saved result. Your project handles integration and promotion separately. See [what was tested](RELEASE.md#tested-platforms), the [known limits](RELEASE.md#known-limits) and the [changelog](CHANGELOG.md).
 
 Nine portable [Agent Skills](https://agentskills.io/specification) for setting up a repository workflow, discovering worthwhile work, and moving a task from backlog to implementation to independent audit. An optional coordinator runs the handoff loop across separate agents.
 

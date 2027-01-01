@@ -290,7 +290,6 @@ class Antigravity:
             'conversation_id': parent, 'launcher_blocker': error, 'completed_agent_turn': completed,
             'tool_calls': len(tools) if rows else None, 'approval_requested': native_approval,
             'interruptions': skill_trace.interruptions(approvals=1) if native_approval else None,
-            'prose_approval_request': skill_trace.terminal_approval(result.get('response')) if completed else None,
             'independent_sessions': [], 'model_id': settings.get('model'),
             'tokens': {key: (result.get('usage') or {}).get(field) for key, field in COUNTS.items()},
             'telemetry_source': 'Antigravity terminal result; aggregation from individual transcripts',

@@ -265,7 +265,7 @@ class DelegationBridge:
             if (stage['status'] != 'passed' or observed.get('launcher_blocker')
                     or not observed.get('completed_agent_turn') or not native_session
                     or not required_skill_evidence
-                    or observed.get('approval_requested') or observed.get('prose_approval_request')
+                    or observed.get('approval_requested')
                     or model != connector.settings['model']
                     or any(row.get('parent_thread_id') for row in (record['usage'] or {}).get('sessions', []))):
                 raise ValueError(observed.get('launcher_blocker') or

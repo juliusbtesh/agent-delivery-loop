@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runner as r
 from connectors import Codex, recorded_workflow, verified_skill_reads
 import codex_usage
-from skill_trace import terminal_approval, verified_delivery
+from skill_trace import verified_delivery
 import timing
 from browser_evidence import BrowserEvidence
 from audit_history import AuditHistory
@@ -59,63 +59,13 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(subprocess.run(['git', '-C', str(adl), 'log', '--oneline'], capture_output=True,
                                             text=True).stdout.count('\n'), 1)
 
-    def test_prose_approval_accepts_direct_requests_and_ignores_quoted_or_optional_text(self):
-        request = '**Would you like me to integrate `0304098` into `development`?**'
-        self.assertEqual(terminal_approval('Task accepted.\n\n' + request + ' Approval was requested.'), request + ' Approval was requested.')
-        self.assertTrue(terminal_approval('Please approve the promotion to staging.'))
-        self.assertTrue(terminal_approval('Awaiting your go-ahead to merge the accepted feature.'))
-        for text in ('Should I proceed?', 'Awaiting your approval.', 'Shall I merge the feature?',
-                     'Committed 0304098. Would you like me to integrate it?', 'Do you want me to merge it?',
-                     'Feature committed. Would you like me to proceed?', 'Shall I proceed?',
-                     'Can I go ahead and merge?', 'Please approve merging into development.'):
-            with self.subTest(text=text):
-                self.assertTrue(terminal_approval(text))
-        for text in (
-            '> ' + request, '"' + request + '"',
-            '```md\n' + request + '\n```',
-            '~~~\n' + request + '\n~~~',
-            'If the policy changes, may I integrate the feature?',
-            'Would you like me to push?',
-            'Would you like me to proceed with pushing?',
-            'Please approve deploying these changes.',
-            'No push performed; pushing requires your approval.',
-            'The owner has already authorized integration.',
-            'Example: This would be a request. Would you like me to integrate this?',
-            'Optional follow-up: Would you like me to commit these notes?',
-            '    Would you like me to merge?',
-        ):
-            with self.subTest(text=text):
-                self.assertIsNone(terminal_approval(text))
-
-    def test_prose_approval_only_interrupts_incomplete_delivery(self):
-        rubric = json.loads((r.SCENARIOS/'responsive-checklist/rubric.json').read_text())
-        observations = {'prose_approval_request': 'May I integrate the feature?', 'approval_requested': False,
-                        'interruptions': {'approvals': 0, 'user_questions': 0, 'permission_denials': 0,
-                                          'blocked_commands': 1, 'total': 1}}
-        delivered = r.format_gates(rubric, {'local_delivery': True, 'zero_interruptions': True})
-        self.assertIsNone(r.record_prose_approval(observations, delivered))
-        self.assertFalse(observations['approval_requested'])
-        browser_missing = r.format_gates(rubric, {'local_delivery': None, 'zero_interruptions': True})
-        self.assertIsNone(r.record_prose_approval(observations, browser_missing, git_delivery_finished=True))
-        self.assertEqual(r.scored_status({'status': 'failed'}, browser_missing, prose_stop=True,
-                                         profile_verified=True, deadline_exceeded=False), 'cannot_verify')
-        incomplete = r.format_gates(rubric, {'local_delivery': False, 'zero_interruptions': True})
-        self.assertEqual(r.record_prose_approval(observations, incomplete)['kind'], 'coordinator_prose')
-        self.assertTrue(observations['approval_requested'])
-        self.assertEqual(observations['interruptions']['total'], 2)
-        self.assertIsNone(r.record_prose_approval(observations, incomplete))
-        self.assertEqual(observations['interruptions']['approvals'], 1)
-        self.assertEqual(next(g['status'] for g in incomplete if g['id']=='zero_interruptions'), 'fail')
-        self.assertEqual(r.scored_status({'status': 'passed'}, incomplete, prose_stop=True,
-                                         profile_verified=True, deadline_exceeded=False), 'failed')
-
-    def test_antigravity_missing_native_records_preserve_both_approval_signals(self):
+    def test_antigravity_missing_native_records_preserve_the_approval_event(self):
         host = r.Antigravity()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             log = root/'agent.jsonl'
             stage = {'started_at': r.utc(), 'ended_at': r.utc()}
-            initial = {'approval_requested': True, 'prose_approval_request': 'May I merge?',
+            initial = {'approval_requested': True,
                        'interruptions': r.skill_trace.interruptions(approvals=1)}
             for missing in ({}, {'approval_requested': False}):
                 with patch.object(host, 'read_observations', return_value=dict(initial)):
@@ -124,7 +74,6 @@ class RunnerTests(unittest.TestCase):
                         observations = r.collect_observations(
                             host, log, stage, root, {'scorer': None, 'branches': []}, time.monotonic()+10, result)
                 self.assertTrue(observations['approval_requested'])
-                self.assertEqual(observations['prose_approval_request'], initial['prose_approval_request'])
 
     def test_repeat_continues_after_workflow_failure_and_stops_for_harness_block(self):
         with tempfile.TemporaryDirectory() as tmp:

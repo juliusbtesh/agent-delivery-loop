@@ -81,8 +81,6 @@ AGENT_FILES = ('.mcp.json',)
 AGENT_NAMES = {*AGENT_DIRS, *AGENT_FILES}
 # A task never runs on a branch other work is integrated or released from.
 SHARED_BRANCHES = ('main', 'master', 'trunk', 'development', 'develop', 'staging', 'production')
-STATUS_LINE = re.compile(r'[\s>*+_-]*status[\s*_]*:', re.I)
-CHECKBOX = re.compile(r'^(\s*(?:[-*+]|\d+\.)\s+\[)[ xX](\])')
 
 _SANDBOX_NOTES = [text for mod in PROVIDERS.values() if (text := mod.SANDBOX_NOTE)]
 _SANDBOX_EXTRA = f' ({"; ".join(_SANDBOX_NOTES)})' if _SANDBOX_NOTES else ''
@@ -707,24 +705,20 @@ def begin_review(state, *, approve_visual=None, no_commit=False, extra_writable=
     if approve_visual and task['pending_visual'] != candidate:
         raise Blocked('Nothing is waiting for that visual approval')
     waiting = not approve_visual and bool(task['visual'] or task['pending_visual'])
-    source = task['task_source'] and read(state['tree'] / task['task_source'])
     untracked = git(state['tree'], 'ls-files', '-z', '--others', '--exclude-standard').split('\0')
     return {'left_out': sorted(filter(runtime_cache, filter(None, untracked)))[:8],
-            'source': (source or b'').decode(errors='surrogateescape').strip(),
             'head': head, 'tree': snapshot, 'candidate': candidate, 'approved': bool(approve_visual),
             'pending': waiting and not no_commit, 'no_commit': no_commit,
             'checks': run_checks(state, snapshot, extra_writable, stop_with_parent)}
 
 
 def commit_instruction(state, ctx):
-    source = state['task']['task_source']
     if ctx['pending']:
         return 'Owner visual approval is still pending: do not commit or change any file, even if you accept.'
     if ctx['no_commit']:
         return 'The owner opted out of a commit: do not commit or change any file.'
     return (('The owner approved this exact work visually. ' if ctx['approved'] else '')
             + 'Only if you accept: '
-            + (f'mark this task\'s status done in {source} if it has one, then ' if source else '')
             + 'commit all of the reviewed work (not caches or build output) on this branch in one new commit, following the project\'s commit '
             'rules (nothing to commit is fine when it is committed already). Then give your answer.')
 
@@ -765,20 +759,14 @@ def save_result(state, ctx, verdict, commit, reviewer, notes):
 
 def check_commit(state, ctx):
     """The commit an accepted review may be credited with: the reviewed state itself, or one commit on it,
-    holding exactly the reviewed work. Only the task source may differ, for its status."""
+    holding exactly the reviewed work."""
     head = pinned_git(state, 'rev-parse', 'HEAD')
     if head != ctx['head']:
         if pinned_git(state, 'rev-list', '--parents', '-n', '1', head).split() != [head, ctx['head']]:
             raise Unready(f'the branch is at {head[:12]}, which is not one commit on the reviewed state '
                           f'{ctx["head"][:12]}; squash or amend into a single commit')
     committed = commit_tree(state, head)
-    source = state['task']['task_source']
-    before, after = ctx['tree'].get(source), committed.get(source)
-    if source and before != after and not (before and after and before[0] == after[0] and status_only(
-            ctx['source'], pinned_git(state, 'cat-file', 'blob', after[1]))):
-        raise Unready(f'commit {head[:12]} changes {source} beyond the task status; keep the file and change only '
-                      'its status line')
-    changed = [path for path in differences(ctx['tree'], committed) if path != source]
+    changed = differences(ctx['tree'], committed)
     if changed:
         what = 'the reviewed work is not committed' if head == ctx['head'] else (
             f'commit {head[:12]} does not hold exactly the reviewed work')
@@ -788,21 +776,13 @@ def check_commit(state, ctx):
     return head
 
 
-def status_only(before, after):
-    """True when the two texts of a backlog differ only in status lines, ticked boxes and blank lines."""
-    old, new = ([CHECKBOX.sub(r'\1 \2', line) for line in text.splitlines()
-                 if line.strip() and not STATUS_LINE.match(line)] for text in (before, after))
-    return old == new
-
-
-def source_notes(state, ctx, commit):
+def source_notes(state, commit):
     """Task status is bookkeeping: a status left as it was is noted, never a reason to discard reviewed work."""
     source = state['task']['task_source']
     if not source:
         return []
-    if commit_tree(state, commit).get(source) in (ctx['tree'].get(source),
-                                                  commit_tree(state, state['task']['base']).get(source)):
-        return [note(f'The review did not update the task status in {source}',
+    if commit_tree(state, commit).get(source) == commit_tree(state, state['task']['base']).get(source):
+        return [note(f'The work did not update the task status in {source}',
                      'check it says done, or mark it in a bookkeeping change')]
     return []
 
@@ -831,15 +811,11 @@ def complete_review(state, ctx, verdict, reviewer, extra=()):
             raise Blocked(f'The reviewer committed although this review may not: the branch moved from '
                           f'{ctx["head"][:12]} to {head[:12]}')
         changed = differences(before, after, keys=before.keys())
-        others = [path for path in changed if path != task['task_source']]
-        if others:
-            raise Blocked('The reviewer changed the work it reviewed: ' + ', '.join(others[:8]))
         if changed:
-            notes.append(note(f'The reviewer edited {task["task_source"]} without accepting a commit',
-                              'check its task status'))
+            raise Blocked('The reviewer changed the work it reviewed: ' + ', '.join(changed[:8]))
     else:
         commit = check_commit(state, ctx)
-        notes += source_notes(state, ctx, commit)
+        notes += source_notes(state, commit)
 
     document = review.audit_document(state['slug'], number, dict(verdict, follow_ups=notes), ctx['candidate'], commit)
     write_record(state, state['paths']['audit'], document)
@@ -901,7 +877,9 @@ def role_prompt(role, instruction, state, ctx=None):
         'ADL holds a task that does. '
         f'The task started at commit {state["task"]["base"]}. {SANDBOX_RULE} ')
     if role == 'implement':
-        return prompt + (f'Do not commit; the reviewer does. Write your summary to {paths["summary"]}: what you '
+        return prompt + ((f'Mark this task done in {source} if it has a status there: the change is reviewed with the '
+                          'work and is only committed when the review accepts it. ' if source else '') +
+                         f'Do not commit; the reviewer does. Write your summary to {paths["summary"]}: what you '
                          'changed, the checks you ran with their results, and anything not done. End your answer '
                          'with the same notes.')
     ran = ' '.join(f'{row["name"]}: passed (output in {row["log"]}).' for row in ctx['checks'])

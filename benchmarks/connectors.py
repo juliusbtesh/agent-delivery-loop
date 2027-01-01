@@ -450,7 +450,6 @@ class Codex:
             'independent_sessions': sorted(delegates),
             'delegation': delegation,
             'approval_requested': approval,
-            'prose_approval_request': skill_trace.terminal_approval(messages[-1]) if messages and turns else None,
             'skills_invoked': skill_trace.from_commands(
                 [item.get('command', '') for item in items if item.get('type') == 'command_execution']) if items else None,
             'skills_scope': 'coordinator only (SKILL.md reads in Codex exec events)',

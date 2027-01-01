@@ -218,7 +218,7 @@ class ClaudeConnectorTests(unittest.TestCase):
             ambiguous = Claude.read_observations(self.write_stream(tmp, rows))
             self.assertEqual(ambiguous['independent_sessions'], [])
 
-    def test_final_approval_is_separate_from_native_permission(self):
+    def test_only_a_native_event_counts_as_a_permission_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             question = '**Would you like me to integrate `0304098` into `development`?**'
             terminal = ('Task accepted, committed locally on `feature/checklist-reliability` (SHA `0304098`). '
@@ -229,7 +229,6 @@ class ClaudeConnectorTests(unittest.TestCase):
             log = self.write_stream(tmp, [final])
             seen = Claude.read_observations(log)
             self.assertFalse(seen['approval_requested'])
-            self.assertTrue(seen['prose_approval_request'].startswith(question))
             permission = {'type': 'system', 'subtype': 'session_state_changed', 'state': 'requires_action'}
             seen = Claude.read_observations(self.write_stream(tmp, [permission, final]))
             self.assertTrue(seen['approval_requested'])

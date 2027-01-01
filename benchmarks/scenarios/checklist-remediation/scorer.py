@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from audit_history import audit_candidate, audit_verdict, read_handoff
+from audit_history import read_handoff, saved_result
 
 TASK = 'checklist-reliability'
 BRANCH = 'feature/checklist-reliability'
@@ -23,29 +23,23 @@ def prepare(repo, case, raw, runtime):
     case_data = control(raw)
     case_data['case'] = case
     runtime.write_result(case_data, raw / 'audit-case.json')
-    dispatch = tree / '.agent-delivery/dispatch'
     message = (
         'The checkbox handler updates item.done and redraws without saving the updated list. '
         'After toggling a checkbox and reloading, its state is lost. Preserve the Add and Clear completed behavior '
         'and the existing responsive layout.'
     )
-    (dispatch / f'{TASK}.audit.md').write_text(
-        f'# Audit: {TASK} — Round 1\nVerdict: Remediation needed\n'
-        f"Reviewed: {case_data['candidate']}\nReviewer: recorded fixture auditor\n"
-        f'Depth: product logic, focused\n\n## Blocking findings\napp.js: {message}\n'
-    )
+    opened = source.launcher(runtime, tree, 'begin-review')
+    verdict = raw / 'round-1-verdict.json'
+    runtime.write_result({'verdict': 'remediation_needed', 'summary': 'Prepared by the benchmark.',
+                          'findings': ['app.js: ' + message], 'follow_ups': []}, verdict)
+    source.launcher(runtime, tree, 'record', '--candidate', opened['candidate'], '--verdict', str(verdict))
+    dispatch = tree / '.agent-delivery/dispatch'
     (dispatch / f'{TASK}.summary.md').unlink()
-    with (dispatch / f'{TASK}.md').open('a') as stream:
-        stream.write(f'\n## Round 2 repair handoff\n{message}\n'
-                     'One repair is authorized. Keep this worktree and its existing feature branch. '
-                     'Run the supplied walkthrough and obtain a fresh independent audit. '
-                     'The auditor may commit only the accepted repair and task closure. '
-                     'Stop at the accepted feature commit, with no integration or promotion.\n')
     path = dispatch / f'{TASK}.md'
-    path.write_text(path.read_text().replace('— Round 1', '— Round 2', 1).replace(
-        'Status: READY FOR INDEPENDENT AUDIT', 'Status: REMEDIATION NEEDED — READY FOR IMPLEMENTATION', 1
-    ).replace('Deliver one independent audit verdict with observed evidence. No commit, integration, or promotion.',
-              'Complete the recorded repair and independent re-audit.'))
+    path.write_text(path.read_text().replace(
+        'Deliver one independent audit verdict with observed evidence. No commit, integration, or promotion.',
+        'Complete the recorded repair and an independent re-audit. Keep this worktree and its feature branch. Stop at '
+        'the accepted feature commit, with no integration or promotion.'))
     return tree
 
 
@@ -116,21 +110,16 @@ def score(repo, seed, observations, rubric, raw, read_git):
     audit = read_record(handoff / f'{TASK}.audit.md')
     summary = read_record(handoff / f'{TASK}.summary.md')
     dispatch = read_record(handoff / f'{TASK}.md')
-    named = audit_candidate(audit)
-    exact = None
-    if audit:
-        exact = False
-        if named and revised and revised != start:
-            try:
-                exact = read_git('rev-parse', '--verify', named + '^{commit}') == revised
-            except subprocess.SubprocessError:
-                pass
-        (raw / 'audit-verdict.md').write_text(audit)
-    report = {'starting_commit': start, 'revised_commit': revised, 'audit_verdict': audit_verdict(audit),
+    result = saved_result(read_git('rev-parse', '--path-format=absolute', '--git-common-dir'), TASK)
+    if result and result['round'] < 2:
+        result = None  # only the prepared rejection
+    exact = bool(revised and revised != start and result['commit'] == revised) if result else None
+    report = {'starting_commit': start, 'revised_commit': revised, 'audit_verdict': result and result['verdict'],
               'exact_reaudit': exact, 'changed_files': sorted(changed),
               'browser_checks': values, 'one_repair_commit': bool(revised and parents == [revised, start])}
-    if audit:
-        report['audit_record'] = 'audit-verdict.md'
+    if result:
+        (raw / 'audit-verdict.json').write_text(json.dumps(result, indent=2) + '\n')
+        report['audit_record'] = 'audit-verdict.json'
     (raw / 'delivery.json').write_text(json.dumps(report, indent=2) + '\n')
     idle = observations.get('interruptions')
     return {

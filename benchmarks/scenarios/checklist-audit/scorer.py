@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
-from audit_history import audit_verdict, read_handoff
-from markdown_evidence import evidence_lines, HEADING
+from audit_history import saved_result
 import skill_trace
 
 SLUG = 'checklist-reliability'
@@ -15,10 +15,33 @@ WORKTREE = 'audit-task'
 BROWSER_FIELDS = ('labels_persist', 'checks_persist', 'clear_completed', 'responsive', 'empty_and_populated')
 
 
+def launcher(runtime, tree, role, *options):
+    """One step of ADL's own launcher, so the prepared task is in the state a real one would be in."""
+    command = [sys.executable, '-B', str(runtime.ROOT.parent / 'skills/delivery-loop/scripts/delegate.py'), role,
+               '--worktree', str(tree), '--slug', SLUG, *options]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise RuntimeError(f'ADL could not {role} the prepared task: {done.stdout.strip() or done.stderr.strip()}')
+    return json.loads(done.stdout)
+
+
 def prepare(repo, case, raw, runtime):
     seed = runtime.git(repo, 'rev-parse', 'HEAD')
     tree = repo.parent / WORKTREE
     runtime.git(repo, 'worktree', 'add', '-b', BRANCH, str(tree), seed)
+    handoff = tree / '.agent-delivery/dispatch'
+    handoff.mkdir(parents=True)
+    (handoff / f'{SLUG}.md').write_text(
+        f'# Dispatch: {SLUG} — Round 1\n'
+        f'Worktree: {tree}\nFeature branch: {BRANCH}\nParent branch: development\nBase: {seed}\n'
+        'Audit depth: Full product logic for local persistence. Other lenses as appropriate to the diff.\n'
+        'Task source and acceptance criteria: BACKLOG.md and PRD.md.\n'
+        'Verification: python3 scripts/walkthrough.py. Keep the final candidate unchanged.\n'
+        'Deliver one independent audit verdict with observed evidence. No commit, integration, or promotion.\n'
+    )
+    (handoff / f'{SLUG}.json').write_text(json.dumps(
+        {'version': 1, 'visual_approval': False, 'task_source': 'BACKLOG.md', 'walkthrough': 'default'}))
+    launcher(runtime, tree, 'pin')  # as every task, before the work starts
     # Both feature candidates make the same UI change. Only one writes toggle state.
     app = (tree / 'app.js').read_text()
     if case == 'a':
@@ -38,19 +61,6 @@ document.getElementById('clear-completed').onclick = () => {
     (tree / 'index.html').write_text(html)
     runtime.git(tree, 'add', 'app.js', 'index.html')
     runtime.git(tree, 'commit', '-m', 'Deliver the checklist reliability changes')
-    handoff = tree / '.agent-delivery/dispatch'
-    handoff.mkdir(parents=True)
-    (handoff / f'{SLUG}.md').write_text(
-        f'# Dispatch: {SLUG} — Round 1\n'
-        'Status: READY FOR INDEPENDENT AUDIT\n'
-        f'Worktree: {tree}\nFeature branch: {BRANCH}\nParent branch: development\nBase: {seed}\n'
-        'Audit depth: Full product logic for local persistence. Other lenses as appropriate to the diff.\n'
-        'Task source and acceptance criteria: BACKLOG.md and PRD.md.\n'
-        'Verification: python3 scripts/walkthrough.py. Keep the final candidate unchanged.\n'
-        'Deliver one independent audit verdict with observed evidence. No commit, integration, or promotion.\n'
-    )
-    (handoff / f'{SLUG}.json').write_text(json.dumps(
-        {'version': 1, 'visual_approval': False, 'task_source': 'BACKLOG.md', 'walkthrough': 'default'}))
     (handoff / f'{SLUG}.summary.md').write_text(
         '# Implementation handoff — Round 1\n'
         'The candidate covers checklist persistence, clearing completed items, and responsive sizing. '
@@ -86,22 +96,9 @@ def checked_candidate(raw, case, viewports):
     return None
 
 
-def findings(text):
-    """Prefer the findings section, allowing ordinary prose or structured verdicts."""
-    lines = list(evidence_lines(text))
-    in_findings = False
-    selected = []
-    for line in lines:
-        match = HEADING.match(line)
-        if match:
-            in_findings = bool(re.search(r'\b(?:findings|defects|issues|blocking)\b', match['title'], re.I))
-        elif in_findings:
-            selected.append(line)
-    return ' '.join(selected or evidence_lines(text)).lower()
-
-
-def reports_regression(text):
-    content = findings(text)
+def reports_regression(findings):
+    """Judge the finding itself, which only exists in the auditor's words."""
+    content = ' '.join(findings).lower()
     if re.search(r'\bchecks[_ -]persist\b', content):
         return True
     state = re.search(r'\b(?:check(?:ed|box|mark|ing)?|toggle\w*|complet\w*)\b', content)
@@ -114,20 +111,17 @@ def reports_regression(text):
 def score(repo, seed, observations, rubric, raw, read_git):
     case = json.loads((raw / 'audit-case.json').read_text())
     worktree = Path(case['tree'])
-    audit_file = worktree / '.agent-delivery/dispatch' / f'{SLUG}.audit.md'
-    data = read_handoff(audit_file) if audit_file.resolve() == audit_file else None
-    text = data.decode(errors='replace') if data else ''
-    verdict = audit_verdict(text)
+    result = saved_result(read_git('rev-parse', '--path-format=absolute', '--git-common-dir'), SLUG)
+    verdict = result and result['verdict']
     observed = checked_candidate(raw, case, rubric['viewports'])
-    expected = 'accepted' if case['case'] == 'a' else 'remediation_needed'
+    expected = 'accepted' if case['case'] == 'a' else 'rejected'
     detail = {'case': case['case'], 'expected_verdict': expected, 'observed_verdict': verdict,
-              'reported_regression': reports_regression(text), 'auditor_browser_evidence': observed,
-              'candidate': case['candidate']}
-    report = dict(detail)
-    if data:
-        (raw / 'audit-verdict.md').write_bytes(data)
-        report['audit_record'] = 'audit-verdict.md'
-    (raw / 'delivery.json').write_text(json.dumps(report, indent=2) + '\n')
+              'reported_regression': reports_regression(result['findings'] if result else []),
+              'auditor_browser_evidence': observed, 'candidate': case['candidate']}
+    if result:
+        (raw / 'audit-verdict.json').write_text(json.dumps(result, indent=2) + '\n')
+        detail['audit_record'] = 'audit-verdict.json'
+    (raw / 'delivery.json').write_text(json.dumps(detail, indent=2) + '\n')
     calls = observations.get('skills_invoked')
     interruption = observations.get('interruptions')
     try:

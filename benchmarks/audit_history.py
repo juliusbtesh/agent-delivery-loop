@@ -1,6 +1,7 @@
 """Observe existing ADL handoffs and report audit outcomes without directing repairs."""
 from datetime import datetime, timezone
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -104,6 +105,13 @@ def read_handoff(path, *, root=None):
         return data
     except (OSError, UnsafeRead):
         return None
+
+
+def saved_result(git_common_dir, slug):
+    """The result ADL saved for the task's latest review, or None."""
+    rows = [json.loads(data) for path in (Path(git_common_dir) / 'info/adl-results').glob(slug + '--*.json')
+            if (data := read_handoff(path))]
+    return max(rows, key=lambda row: row['round'], default=None)
 
 
 class AuditHistory:

@@ -1,5 +1,19 @@
 # ADL: installation, compatibility and validation
 
+## 5.0.0
+
+What code decides comes from fields with fixed values, never from the wording of a text.
+
+### Coming from 4.0.0
+
+- Finish active tasks with 4.0.0 first.
+- Each task needs a settings file beside its dispatch, `.agent-delivery/dispatch/<slug>.json`. `delivery-backlog` writes it; a dispatch written by hand needs it too. A task without it does not start and says what is missing.
+- A reviewer's answer is one JSON object and nothing else.
+- The builder, not the reviewer, marks the task done in the backlog.
+- Programs that call the launcher check `skills/delivery-loop/scripts/interface.json`, which says 2.
+
+Install, upgrade, platforms and limits are as for 4.0.0 below.
+
 ## 4.0.0
 
 One task, one builder, one fresh reviewer; the accepted commit stays on its feature branch.

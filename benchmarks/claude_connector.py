@@ -184,8 +184,6 @@ class Claude:
             'model_id': main_model[0]['model'] if len(main_model) == 1 else None,
             'approval_requested': any(row.get('subtype') == 'session_state_changed'
                                       and row.get('state') == 'requires_action' for row in rows),
-            'prose_approval_request': skill_trace.terminal_approval(final.get('result'))
-            if final.get('subtype') == 'success' and not final.get('is_error') else None,
             'permission_denials': len(final.get('permission_denials') or []),
             'provider_api_retries_observed': sum(row.get('subtype') == 'api_retry' for row in rows),
         }

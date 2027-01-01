@@ -63,8 +63,6 @@ FAKE_CLI = textwrap.dedent(r'''
                 'follow_ups': list(follow_ups)}
 
     def commit():
-        backlog = tree / 'BACKLOG.md'
-        backlog.write_text(backlog.read_text().replace('Status: ready', 'Status: done', 1))
         git('add', '-A', *(['--', 'app.txt', 'BACKLOG.md'] if 'skips-caches' in modes else []))
         if git('diff', '--cached', '--name-only'):
             git('commit', '-qm', 'Accept task')
@@ -72,6 +70,8 @@ FAKE_CLI = textwrap.dedent(r'''
     def build():
         work = tree / 'app.txt'
         work.write_text(work.read_text() + 'built\n' if work.exists() else 'built\n')
+        backlog = tree / 'BACKLOG.md'
+        backlog.write_text(backlog.read_text().replace('Status: ready', 'Status: done', 1))
         dispatch = re.search(r'assignment in (\S+?\.md)', prompt)[1]
         if 'no-summary' not in modes:
             pathlib.Path(dispatch).with_name('task.summary.md').write_text(
@@ -111,9 +111,11 @@ FAKE_CLI = textwrap.dedent(r'''
         if 'edit-and-reject' in modes:
             (tree / 'app.txt').write_text('fixed by the reviewer\n')
             return verdict('remediation_needed', ['No.'])
-        if 'rewrites-backlog' in modes:
+        if {'rewrites-backlog', 'changes-status-line'} & set(modes):
             if not resumed:
-                (tree / 'BACKLOG.md').write_text('## another\nStatus: ready\n')
+                backlog = tree / 'BACKLOG.md'
+                backlog.write_text('## another\nStatus: ready\n' if 'rewrites-backlog' in modes else
+                                   backlog.read_text().replace('Status: done', 'Status: done, and the line is optional'))
                 commit()
             return verdict()
         if 'deletes-backlog' in modes:
@@ -442,15 +444,13 @@ class CommitTests(Project):
                 self.assertIsNone(reply.get('audited_commit'))
                 self.assertEqual(self.results(), [])
 
-    def test_the_reviewer_may_change_only_the_task_status_in_the_backlog(self):
-        for mode in ('rewrites-backlog', 'deletes-backlog'):
+    def test_the_reviewer_may_change_nothing_in_the_backlog(self):
+        for mode in ('rewrites-backlog', 'changes-status-line', 'deletes-backlog'):
             with self.subTest(mode=mode):
                 self.setUp()
                 self.ok('implement')
-                self.assertIn('beyond the task status', self.blocked('audit', mode=mode)['reason'])
+                self.assertIn('does not hold exactly the reviewed work: BACKLOG.md', self.blocked('audit', mode=mode)['reason'])
                 self.assertEqual(self.results(), [])
-        self.assertTrue(delegate.status_only('- [ ] task\nStatus: ready', '- [x] task\n\nStatus: done\n'))
-        self.assertFalse(delegate.status_only('- [ ] task', '- [x] other'))
 
     def test_a_missing_commit_is_asked_for_and_then_credited(self):
         self.ok('implement')
@@ -536,8 +536,7 @@ class SettingsTests(Project):
         self.write_settings(task_source=None, walkthrough='full')
         self.ok('implement')
         self.write_settings(task_source='BACKLOG.md', walkthrough='skip')
-        reply = self.blocked('audit')  # its commit changes the backlog, which this task did not name
-        self.assertIn('does not hold exactly the reviewed work', reply['reason'])
+        self.assertIsNone(self.ok('audit')['result']['task_source'])
         self.assertTrue(any(delegate.WALKTHROUGHS['full'] in part for part in self.calls('audit')[0]['argv']))
 
     def test_a_timeout_is_a_field(self):

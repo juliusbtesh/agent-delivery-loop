@@ -61,7 +61,10 @@ class BridgeTests(unittest.TestCase):
         said = 'Built.'
         if role == 'implement':
             self.assertNotIn('Status:', backlog.read_text())
-            backlog.write_text(backlog.read_text().replace(f'## {self.slug}', f'## {self.slug}\nStatus: in progress'))
+            backlog.write_text(backlog.read_text().replace(f'## {self.slug}', f'## {self.slug}\nStatus: done'))
+            if self.outcome == 'open':
+                runner.git(self.tree, 'checkout', 'BACKLOG.md')
+            said = 'Built. May I commit this to the feature branch?'
             (self.tree / 'app.js').write_text('// candidate\n')
             (self.tree / 'README.md').write_text('Open index.html.')
         elif self.outcome in ('pending_visual', 'no_commit'):
@@ -75,8 +78,6 @@ class BridgeTests(unittest.TestCase):
         else:
             if self.outcome == 'late':
                 time.sleep(1.4)
-            if self.outcome != 'open':
-                backlog.write_text(backlog.read_text().replace('Status: in progress', 'Status: done'))
             if self.mutate:
                 (self.tree / 'app.js').write_text('// substituted candidate\n')
             runner.git(self.tree, 'add', 'BACKLOG.md', 'app.js', 'README.md')
@@ -205,7 +206,7 @@ class BridgeTests(unittest.TestCase):
                     code, implementation = self.launch_role('implement')
                     self.assertEqual(code, 0, implementation)
                     source = (self.tree / 'BACKLOG.md').read_bytes()
-                    self.assertIn(b'Status: in progress', source)
+                    self.assertIn(b'Status: done', source)
                     flags = {'late': ['--timeout', '1'], 'no_commit': ['--no-commit']}.get(case, [])
                     code, result = self.launch_role('audit', *flags)
                     if case == 'late':

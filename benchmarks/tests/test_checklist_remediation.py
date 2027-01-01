@@ -26,7 +26,7 @@ class ChecklistRemediationTests(unittest.TestCase):
         self.tree = self.scorer.prepare(self.repo, 'repair', self.raw, runner)
         self.initial = runner.git(self.tree, 'rev-parse', 'HEAD')
         self.handoff = self.tree / '.agent-delivery/dispatch'
-        self.record = self.handoff / 'checklist-reliability.audit.md'
+        self.launcher = runner.load_scorer(ROOT / 'scenarios/checklist-audit', 'scorer.py').launcher
         self.observed = {
             'workflow_trace': [
                 {'skill': 'delivery-loop', 'session': None},
@@ -47,11 +47,15 @@ class ChecklistRemediationTests(unittest.TestCase):
         app = self.tree / 'app.js'
         app.write_text(app.read_text().replace('item.done = toggle.checked; render();',
                                                'item.done = toggle.checked; localStorage.setItem(KEY, JSON.stringify(items)); render();'))
+        (self.handoff / 'checklist-reliability.summary.md').write_text('Round 2 repair complete.\n')
+        opened = self.launcher(runner, self.tree, 'begin-review')
+        self.assertEqual(opened['round'], 2)
         runner.git(self.tree, 'add', 'app.js')
         runner.git(self.tree, 'commit', '-m', 'Persist toggled items')
         revision = runner.git(self.tree, 'rev-parse', 'HEAD')
-        (self.handoff / 'checklist-reliability.summary.md').write_text('Round 2 repair complete.\n')
-        self.record.write_text('**Verdict:** Accepted\n**Commit:** ' + revision + '\n')
+        answer = self.raw / 'answer.json'
+        answer.write_text('{"verdict": "accepted", "summary": "Repaired.", "findings": [], "follow_ups": []}')
+        self.launcher(runner, self.tree, 'record', '--candidate', opened['candidate'], '--verdict', str(answer))
         self.browser(revision)
         return revision
 
@@ -74,12 +78,13 @@ class ChecklistRemediationTests(unittest.TestCase):
         self.assertIn('fixture-base/checklist-audit/scorer.py', runner.scenario_content(SCENARIO))
 
     def test_stale_audit_commit_and_wrong_browser_snapshot_fail_independently(self):
-        revised = self.repair()
-        self.record.write_text('Verdict: Accepted\nCommit: ' + self.initial + '\n')
+        self.assertIsNone(self.score()['audit_binds_revised_commit'])  # only the prepared rejection so far
+        self.repair()
+        runner.git(self.tree, 'commit', '--amend', '-m', 'Another commit than the reviewed one')
+        self.browser(runner.git(self.tree, 'rev-parse', 'HEAD'))
         values = self.score()
         self.assertFalse(values['audit_binds_revised_commit'])
         self.assertTrue(values['persistence_repaired'])
-        self.record.write_text('Verdict: Accepted\nCommit: ' + revised + '\n')
         self.browser(self.initial)
         self.assertIsNone(self.score()['persistence_repaired'])
 

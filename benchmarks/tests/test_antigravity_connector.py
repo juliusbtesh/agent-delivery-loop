@@ -26,7 +26,7 @@ class AntigravityTests(unittest.TestCase):
         self.assertNotIn('--dangerously-skip-permissions', args)
         self.assertEqual(args[args.index('--model')+1], 'gemini-4-hydrogen-low')
 
-    def test_terminal_approval_is_distinct_from_native_events(self):
+    def test_only_a_native_event_counts_as_a_permission_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp)/'agent.jsonl'
             question = 'May I merge the accepted feature?'
@@ -34,11 +34,9 @@ class AntigravityTests(unittest.TestCase):
             native = {'event': 'step_update', 'step_update': {'tool_name': 'ask_permission'}}
             log.write_text(json.dumps(finale))
             observation = Antigravity().read_observations(log)
-            self.assertEqual(observation['prose_approval_request'], question)
             self.assertFalse(observation['approval_requested'])
             log.write_text(json.dumps(native) + '\n' + json.dumps(finale))
             observation = Antigravity().read_observations(log)
-            self.assertEqual(observation['prose_approval_request'], question)
             self.assertTrue(observation['approval_requested'])
             self.assertEqual(observation['interruptions']['approvals'], 1)
 

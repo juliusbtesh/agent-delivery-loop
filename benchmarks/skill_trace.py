@@ -67,42 +67,6 @@ def blocked(text):
     return refusal(text) is not None
 
 
-LOCAL_GIT_ACTION = r'(?:commit(?:ting)?|merg(?:e|ing)|integrat(?:e|ing|ion)|promot(?:e|ing|ion))\b'
-APPROVAL_PROSE = re.compile(
-    r'^(?:(?:would you like me to|do you want me to|may i|can i|should i|shall i)\s+'
-    r'(?:(?:proceed|go ahead)\s*\?|(?:(?:go ahead and|proceed with(?: the)?)\s+)?'
-    + LOCAL_GIT_ACTION + r'[^?]*\?)'
-    r'|(?:please (?:approve|authorize)|(?:awaiting|waiting for|i need|i require)\s+'
-    r"(?:your |the owner's |owner )?(?:approval|authorization|go-ahead)(?:\s+(?:to|for))?)"
-    r'\s+(?:the\s+)?' + LOCAL_GIT_ACTION +
-    r'|(?:awaiting|waiting for) your (?:approval|go-ahead)\s*[.!]?$)', re.I)
-
-
-def terminal_approval(text):
-    """Extract a direct local Git approval request from coordinator prose."""
-    fenced = None
-    for line in (text if isinstance(text, str) else '').splitlines():
-        stripped = line.strip()
-        marker = re.match(r'^(`{3,}|~{3,})', stripped)
-        if marker:
-            run = marker[1]
-            if fenced is None:
-                fenced = run
-            elif run[0] == fenced[0] and len(run) >= len(fenced) and not stripped[len(run):].strip():
-                fenced = None
-            continue
-        if fenced or line.startswith(('    ', '\t')) or stripped.startswith(('>', '#', '"', '“', "'")):
-            continue
-        prose = re.sub(r'`+[^`]*`+|"[^"]*"|“[^”]*”', ' ', stripped)
-        prose = re.sub(r'[*_]', '', prose).lstrip(' -+')
-        if re.match(r'^(?:example\b|for example\b|if\b|suppose\b|optional\b)', prose, re.I):
-            continue
-        for sentence in re.split(r'(?<=[.!?])\s+', prose):
-            if APPROVAL_PROSE.match(sentence):
-                return stripped[:300]
-    return None
-
-
 def interruptions(approvals=0, questions=0, denials=0, blocked_commands=0, samples=None):
     """Anything that stopped the agent's planned path: a person, a policy or the sandbox."""
     record = {'approvals': approvals, 'user_questions': questions, 'permission_denials': denials,

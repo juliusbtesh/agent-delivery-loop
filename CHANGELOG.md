@@ -1,17 +1,20 @@
 # Changelog
 
-## Unreleased
+## 5.0.0
 
 ### Changed
 
 - **Breaking:** what ADL decides about a task comes from a small settings file beside the dispatch (`<slug>.json`: visual approval, task source, walkthrough), never from the dispatch's words. A task without it does not start. `delivery-backlog` writes it. `pin --task-source` is gone; `pin --visual` now also asks for approval on a task that has started. Finish tasks started by an earlier version with that version.
 - **Breaking:** the reviewer's answer must be the JSON object and nothing else. An object inside other text is asked for again.
+- **Breaking:** the builder marks the task done in its backlog as part of the work, so the review covers it. An accepted commit holds exactly the reviewed work, the backlog included; the reviewer may no longer change a status line.
 - Builders are told, and reviewers check, that code decides from fields with fixed values and never from the wording of free text.
 - Replies say `timed_out` as a field. `scripts/interface.json` numbers what callers may rely on.
 
 ### Fixed
 
 - Provider settings folders are recognised by every name macOS would open them under, not only in another case.
+- Benchmarks no longer read a request for approval out of a message. Only the host's own permission events count, and the delivery checks decide the rest. Earlier results with `coordinator_prose` can still be shown.
+- The `checklist-audit` and `checklist-remediation` scenarios prepare their task with the launcher and read the result it saves, so they work with the current workflow again. Scores from before are not comparable.
 
 ## 4.0.0
 

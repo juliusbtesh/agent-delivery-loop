@@ -50,7 +50,7 @@ When asked to prepare a task for implementation:
    {"version": 1, "visual_approval": false, "task_source": "BACKLOG.md", "walkthrough": "default"}
    ```
 
-   `visual_approval` is `true` when the user or the project's workflow wants to approve the look before the commit. `task_source` is the tracked file whose task status the reviewer marks done, or `null`. `walkthrough` is `default`, `skip`, `focused` or `full`. They are fixed when the task starts. To ask for the owner's approval after that, run `delegate.py pin --visual` for the task; a review that is open then begins again.
+   `visual_approval` is `true` when the user or the project's workflow wants to approve the look before the commit. `task_source` is the tracked file whose task status the builder marks done with the work, or `null`. `walkthrough` is `default`, `skip`, `focused` or `full`. They are fixed when the task starts. To ask for the owner's approval after that, run `delegate.py pin --visual` for the task; a review that is open then begins again.
 7. Show the user the task scope, settings, branch, base, worktree, audit depth, and handoff path. Dispatching does not implement, commit, push, or deploy the task.
 
 ```md

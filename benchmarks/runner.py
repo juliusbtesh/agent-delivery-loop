@@ -455,39 +455,12 @@ def format_gates(rubric, values, *, browser_evidence=None):
             for category in ('correctness', 'relevance') for name in rubric[category]]
 
 
-def record_prose_approval(observations, gates, *, git_delivery_finished=False):
-    """Count a direct request only if the delivery it concerns did not finish."""
-    request = observations.get('prose_approval_request')
-    if not request or observations.get('approval_requested') or git_delivery_finished:
-        return None
-    delivery = [gate for gate in gates if gate['dimension'] == 'delivery']
-    local = next((gate for gate in delivery if gate['id'] == 'local_delivery'), None)
-    relevant = [local] if local is not None else delivery
-    if not relevant or all(gate['status'] == 'pass' for gate in relevant):
-        return None
-    record = observations.get('interruptions')
-    if record is None:
-        record = {'approvals': 1, 'total': 1, 'coverage': 'partial'}
-    elif not record.get('approvals'):
-        record = skill_trace.interruptions(
-            approvals=1, questions=record.get('user_questions', 0),
-            denials=record.get('permission_denials', 0), blocked_commands=record.get('blocked_commands', 0),
-            samples=record.get('blocked_samples'))
-    observations.update(approval_requested=True, interruptions=record)
-    for gate in gates:
-        if gate['id'] == 'zero_interruptions':
-            gate.update(status='fail', evidence='observations.json')
-    return {'kind': 'coordinator_prose', 'request': request}
-
-
-def scored_status(checks, gates, *, prose_stop, profile_verified, deadline_exceeded):
+def scored_status(checks, gates, *, profile_verified, deadline_exceeded):
     statuses = {gate['status'] for gate in gates}
     if checks['status'] == 'timed_out' or deadline_exceeded:
         return 'timed_out'
     if checks['status'] != 'passed' and not checks.get('invalid_input'):
         return 'cannot_verify'
-    if prose_stop:
-        return 'failed'
     if 'fail' in statuses:
         return 'failed'
     if 'unverified' in statuses or not profile_verified:
@@ -1004,8 +977,7 @@ def main():
             elif observations['approval_requested']:
                 result['approval_stop'] = {'kind': 'native_permission'}
                 result['blocker'] = 'The host requested a permission approval during an unattended run'
-            elif (observations['completed_agent_turn'] and observations.get('tool_calls') == 0
-                  and not observations.get('prose_approval_request')):
+            elif observations['completed_agent_turn'] and observations.get('tool_calls') == 0:
                 result['blocker'] = 'Agent ended its turn without any tool call; it never began the delivery work'
                 (raw / 'worktrees.txt').write_text(git(repo, 'worktree', 'list', '--porcelain', deadline=deadline) + '\n')
             elif observations['launcher_blocker']:
@@ -1041,22 +1013,11 @@ def main():
                         'started_at': scoring_at, 'ended_at': utc(), 'status': scoring_status,
                         'elapsed_seconds': round(time.monotonic() - scoring_start, 6),
                     })
-                git_delivery_finished = False
-                if not flags['scorer']:
-                    delivery_record = json.loads((raw / 'delivery.json').read_text())
-                    git_delivery_finished = delivery_record['integration_verified']
-                prose_stop = record_prose_approval(
-                    observations, result['gates'], git_delivery_finished=git_delivery_finished)
-                if prose_stop:
-                    result.update(observations, approval_stop=prose_stop)
-                    write_result(observations, raw / 'observations.json')
                 result['result'] = scored_status(
-                    checks, result['gates'], prose_stop=prose_stop,
+                    checks, result['gates'],
                     profile_verified=(not args.profile or result['role_settings_verified'])
                     and (bridge is None or result['bridge_integration_verified']),
                     deadline_exceeded=time.monotonic() >= deadline)
-                if prose_stop and result['result'] == 'failed':
-                    result['blocker'] = 'The coordinator asked for owner approval before completing delivery'
                 if unmerged_checklist:
                     report = checklist_feature_stage(repo, raw, rubric, min(deadline, time.monotonic() + 12))
                     result['feature_stage'] = report
