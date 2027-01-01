@@ -1,6 +1,6 @@
 # ADR 0001: Provider Add-ons
 
-Status: Accepted (ADL 4.1.0)
+Status: Accepted (ADL 4.0.0)
 
 ## Why
 

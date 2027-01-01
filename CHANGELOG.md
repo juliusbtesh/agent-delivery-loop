@@ -13,24 +13,6 @@
 
 - Provider settings folders are recognised by every name macOS would open them under, not only in another case.
 
-- Delegated builders and reviewers are told not to ask to leave their sandbox, and to report a check that cannot run there.
-- Antigravity is refused when it asks to leave its sandbox, so the session carries on. It runs with a config folder of its own (under `~/.config/adl-agy`, removed afterwards) that it cannot write, linked to your hooks and skills. Your other Antigravity settings are not passed on: saved permission grants can let a command leave the sandbox, and MCP servers, plugins and sidecars run outside it. The refused request is recorded without its command. A session that ran commands without that guard is not used.
-- Git tidying up in the background during or after a session no longer holds the task, as a changed Git file or as a process left running. It is turned off for ADL's own Git commands and in sessions and checks; your Git settings are not changed.
-- Project checks can no longer read your home folder, your environment variables or, on macOS, the keychain. A check that needs a tool folder that is not on `PATH` needs it listed in `~/.config/check-folders`.
-- Codex sessions run without `node_repl`, memories, computer use and the apps connected to your ChatGPT account, whatever your own Codex settings say. Your settings are not changed.
-- A request a provider denied is recorded with its command (`denied_requests`).
-- Antigravity can read, not write, the folders in `~/.config/check-folders`, so it can run checks whose tools are in your home folder.
-
-## 4.1.0
-
-### Changed
-
-- Split provider-specific launch, stream parsing, settings folders and Antigravity's sandbox guard out of
-  `skills/delivery-loop/scripts/delegate.py` into plain-function add-ons under
-  `skills/delivery-loop/scripts/providers/` (`claude.py`, `codex.py`, `antigravity.py`). Behaviour is unchanged.
-- Added `docs/adr/0001-provider-add-ons.md` and pinned launcher sibling and provider files in benchmark
-  `wrapper_sha256`.
-
 ## 4.0.0
 
 ### Changed
@@ -40,6 +22,11 @@
 - Projects list their checks in `ADL_CHECKS.json`; ADL runs them and saves the real output.
 - Chat and native reviews save the same result file as delegated ones.
 - The delivery loop ends with accepted work on its feature branch. It does not merge or promote.
+- Split provider-specific launch, stream parsing, settings folders and Antigravity's sandbox guard out of
+  `skills/delivery-loop/scripts/delegate.py` into plain-function add-ons under
+  `skills/delivery-loop/scripts/providers/` (`claude.py`, `codex.py`, `antigravity.py`). Behaviour is unchanged.
+- Added `docs/adr/0001-provider-add-ons.md` and pinned launcher sibling and provider files in benchmark
+  `wrapper_sha256`.
 
 ### Removed
 
@@ -50,6 +37,14 @@
 
 - Agent settings planted in a task worktree can no longer run when a later provider CLI starts.
 - The launcher no longer needs `ps` or `lsof` on the caller's `PATH`.
+- Delegated builders and reviewers are told not to ask to leave their sandbox, and to report a check that cannot run there.
+- Antigravity is refused when it asks to leave its sandbox, so the session carries on. It runs with a config folder of its own (under `~/.config/adl-agy`, removed afterwards) that it cannot write, linked to your hooks and skills. Your other Antigravity settings are not passed on: saved permission grants can let a command leave the sandbox, and MCP servers, plugins and sidecars run outside it. The refused request is recorded without its command. A session that ran commands without that guard is not used.
+- Git tidying up in the background during or after a session no longer holds the task, as a changed Git file or as a process left running. It is turned off for ADL's own Git commands and in sessions and checks; your Git settings are not changed.
+- Project-check isolation was tightened for home-directory access, inherited environment and the macOS keychain. See the release notes for platform and caller-sandbox limitations. A check that needs a tool folder outside `PATH` must have that folder listed in `~/.config/check-folders`.
+- Codex sessions run without `node_repl`, memories, computer use and the apps connected to your ChatGPT account, whatever your own Codex settings say. Your settings are not changed.
+- Provider denial records (`denied_requests`) distinguish denied requests from other session output. Recorded command detail depends on the provider and request type.
+- Antigravity can read, not write, the approved check folders.
+- Refined session custody, Git integrity checks, skill-load evidence and attribution of launcher notes; ordinary Git housekeeping is distinguished from session changes.
 
 ### Also since 3.1.0
 
